@@ -16,7 +16,7 @@ START = int(datetime(2025, 6, 1, 1, tzinfo=UTC).timestamp())
 FIT_EPOCH = 631065600
 
 
-def make_fit(start=START, distance=10000, duration=3600, hr=142, sport=1, variant=0):
+def make_fit(start=START, distance=10000, duration=3600, hr=142, sport=1, variant=0, workout=False):
     raw = bytearray()
 
     def definition(local, message, fields):
@@ -44,6 +44,11 @@ def make_fit(start=START, distance=10000, duration=3600, hr=142, sport=1, varian
         )
     definition(2, 18, [(2, 4, 0x86), (5, 1, 0), (6, 1, 0), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86)])
     record(2, "IBBIII", stamp, sport, 0, duration * 1000, duration * 1000, distance * 100)
+    if workout:
+        definition(3, 26, [(8, 16, 7)])  # workout.wkt_name
+        record(3, "16s", b"Threshold")
+        definition(4, 27, [(1, 1, 0), (2, 4, 0x86), (3, 1, 0), (4, 4, 0x86)])
+        record(4, "BIBI", 0, 600000, 1, 4)  # 600 seconds, HR zone 4
     header = struct.pack("<BBHI4s", 12, 0x10, 2100, len(raw), b".FIT")
     return bytes(header + raw + struct.pack("<H", compute_crc(header + raw)))
 
@@ -137,7 +142,7 @@ class FakeExecutor:
         self.calls = []
         self.fail_at = None
 
-    def call(self, name, config, prompt, schema):
+    def call(self, name, config, prompt, schema, *, context=None):
         data = json.loads(prompt)["data"]
         if schema is BaselineReportOutput:
             return schema(headline="基线", summary="完成初始化", recommendations=["保持规律"])

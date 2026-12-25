@@ -586,6 +586,7 @@ def calibrate(parsed, summary, profile):
         subtype=actual_type,
         lap_details=lap_details,
     )
+    metrics["workout_steps"] = parsed.get("workout_steps", [])
     hr_ratio = sum(pt["dt"] for pt in points if pt["hr"]) / max(1, duration)
     grade_letter = "A" if hr_ratio >= 0.85 and anchor else "B" if hr_ratio >= 0.5 or anchor else "C"
     step = max(1, math.ceil(len(points) / 1500))

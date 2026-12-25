@@ -204,6 +204,7 @@ def aggregate_period(store, period: dict) -> dict:
 
     return {
         **period,
+        "activity_ids": [row["activity_id"] for row in rows],
         "run_count": len(rows),
         "scored_count": scored_count,
         "total_distance_km": total_km,

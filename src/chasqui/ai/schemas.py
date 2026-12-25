@@ -7,6 +7,13 @@ from chasqui.config import Model
 Score = Annotated[float, Field(ge=0, le=100)]
 
 
+def scores_for_prompt(snapshot):
+    """Carry forward scores without turning a previous model's commentary into evidence."""
+    if snapshot is None:
+        return None
+    return {key: value for key, value in snapshot.items() if key != "update_reasoning"}
+
+
 class Quality(Model):
     heart_rate_control: Score
     pacing_stability: Score

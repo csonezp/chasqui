@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from chasqui.ai.call_log import call_context
 from chasqui.ai.providers import Executor
 from chasqui.ai.schemas import SingleEvaluationOutput
 from chasqui.config import MASK, PROVIDERS, SECTIONS, Files, Model, ProviderName, PublicError, dump, now
@@ -405,6 +406,7 @@ def create_app(directory=None, web_dir=None):
         name = body.provider or ai["active"]
         config = ai["providers"][name]
         start = time.monotonic()
+        context = call_context("provider_test")
         try:
             result = executor.call(
                 name,
@@ -437,12 +439,15 @@ def create_app(directory=None, web_dir=None):
                     }
                 ),
                 SingleEvaluationOutput,
+                context=context,
             )
             guard(result, None, 0)
-        except Exception:
+        except Exception as exc:
+            files.ai_audit(name, "failed", time.monotonic() - start, 1, context=context, detail=type(exc).__name__)
             store.put("probe:" + name, {})
             raise PublicError("样例调用未通过，请检查安装、授权、模型和 JSON 契约", 422) from None
         latency = round(time.monotonic() - start, 2)
+        files.ai_audit(name, "valid", latency, 1, context=context)
         store.put("probe:" + name, {"fingerprint": digest(config), "at": now(), "latency_s": latency})
         return {"ok": True, "provider": name, "latency_s": latency}
 

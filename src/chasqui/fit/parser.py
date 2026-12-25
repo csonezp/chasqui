@@ -20,6 +20,17 @@ def number(value):
     return float(value) if isinstance(value, (float, int)) and isfinite(value) else None
 
 
+def workout_step(frame):
+    step = {}
+    for field in frame.fields:
+        if field.def_num not in (0, 1, 2, 3, 4, 5, 6, 7, 254) or not field.name:
+            continue
+        if not isinstance(field.value, str) and number(field.value) is None:
+            continue
+        step[field.name] = {"value": field.value, "unit": field.units} if field.units else field.value
+    return step
+
+
 def subtype(value):
     label = str(value or "").lower()
     if "trail" in label or "ultra" in label:
@@ -111,14 +122,7 @@ def read_fit(path):
                     if fields.get("wkt_name"):
                         workout_name = str(fields["wkt_name"]).strip()[:120]
                 elif frame.name == "workout_step":
-                    workout_steps.append(
-                        {
-                            "intensity": str(fields.get("intensity") or ""),
-                            "duration_type": str(fields.get("duration_type") or ""),
-                            "duration_value": number(fields.get("duration_value")),
-                            "target_type": str(fields.get("target_type") or ""),
-                        }
-                    )
+                    workout_steps.append(workout_step(frame))
                 elif frame.name == "unknown_140":
                     if (val := number(fields.get("unknown_7"))) and val > 0:
                         est_vo2 = val * 3.5 / 65536.0

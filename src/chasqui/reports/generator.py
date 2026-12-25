@@ -8,7 +8,8 @@ from uuid import uuid4
 import httpx
 from pydantic import ValidationError
 
-from chasqui.ai.schemas import PeriodicReportOutput
+from chasqui.ai.call_log import call_context
+from chasqui.ai.schemas import PeriodicReportOutput, scores_for_prompt
 from chasqui.config import PublicError, dump, now
 from chasqui.db.repositories import enqueue_card
 from chasqui.reports.aggregator import aggregate_period, resolve_period
@@ -131,20 +132,30 @@ class ReportService:
     def _interpret(self, ctx, report_id: str, stats: dict, ai: dict, provider_name: str, notify: bool) -> dict:
         provider_cfg = ai["providers"][provider_name]
         model_name = provider_cfg.get("model") or ""
+        report_data = dict(stats)
+        key_runs = stats.get("key_runs", [])
+        activity_ids = report_data.pop("activity_ids", [run["activity_id"] for run in key_runs])
+        report_data["key_runs"] = [{k: v for k, v in run.items() if k != "headline"} for run in key_runs]
+        for key in ("ability_start", "ability_end"):
+            report_data[key] = scores_for_prompt(stats.get(key))
+        context = call_context(stats["report_type"] + "_report", task_id=ctx.task_id,
+                               report_id=report_id, activity_ids=activity_ids)
         payload = {
             "coach": ai["coach"],
             "instructions": ai["prompt"],
             "data": {
                 "task": "周期训练复盘报告",
-                **stats,
+                **report_data,
             },
         }
         started = time.monotonic()
         try:
-            result = self.executor.call(provider_name, provider_cfg, dump(payload), PeriodicReportOutput)
-            self.store.files.ai_audit(provider_name, "valid", time.monotonic() - started, 1)
+            result = self.executor.call(provider_name, provider_cfg, dump(payload), PeriodicReportOutput,
+                                        context=context)
+            self.store.files.ai_audit(provider_name, "valid", time.monotonic() - started, 1, context=context)
         except (PublicError, ValidationError, httpx.HTTPError, ValueError, OSError, RuntimeError) as exc:
-            self.store.files.ai_audit(provider_name, "provider_error", time.monotonic() - started, 1)
+            self.store.files.ai_audit(provider_name, "provider_error", time.monotonic() - started, 1,
+                                      context=context, detail=type(exc).__name__)
             err_msg = str(exc) if isinstance(exc, PublicError) else f"解读生成失败：{type(exc).__name__}"
             with self.store.write() as conn:
                 conn.execute(

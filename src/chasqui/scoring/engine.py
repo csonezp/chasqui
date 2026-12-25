@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from chasqui.ai.call_log import call_context
 from chasqui.ai.local_algo import PRESETS, score_local
 from chasqui.ai.providers import BASE_PROMPT
 from chasqui.ai.schemas import (
@@ -15,11 +16,12 @@ from chasqui.ai.schemas import (
     SingleEvaluationOutput,
     WindowBatchEvaluationOutput,
     WindowBatchReviewOnlyOutput,
+    scores_for_prompt,
 )
 from chasqui.config import PublicError, atomic_write, dump, now
 from chasqui.db.repositories import enqueue_card
 from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate
-from chasqui.fit.parser import read_fit
+from chasqui.fit.parser import NotRunning, read_fit
 from chasqui.garmin.dedup import digest
 
 ORDER = "start_time_local,start_time_utc,activity_id"
@@ -331,19 +333,32 @@ class Engine:
             version = stage["revision"]
         else:
             version = item["calibration_version"]
-        return json.loads(
+        metrics = json.loads(
             self.store.one(
                 "SELECT metrics_json FROM activity_metrics WHERE activity_id=? AND calibration_version=?",
                 (identity, version),
             )["metrics_json"]
         )
+        if "workout_steps" not in metrics:
+            # Older metric revisions predate workout-step storage. Keep their original calibration.
+            try:
+                parsed = read_fit(self.store.files.root / item["raw_fit_path"])
+            except (NotRunning, PublicError, OSError):
+                metrics["workout_steps"] = None
+            else:
+                metrics["workout_steps"] = parsed["workout_steps"]
+                if not metrics.get("workout_name"):
+                    metrics["workout_name"] = parsed["session_meta"].get("workout_name")
+        return metrics
 
-    def ask(self, config, payload, schema, validate, ctx):
+    def ask(self, config, payload, schema, validate, ctx, *, mode, run_id, activity_ids):
         hint = ""
         provider = config["provider_config"]
         for attempt in range(provider["retries"] + 1):
             ctx.check()
             started = time.monotonic()
+            context = call_context(mode, task_id=ctx.task_id, scoring_run_id=run_id,
+                                   activity_ids=activity_ids, attempt=attempt + 1)
             try:
                 result = self.executor.call(
                     config["provider"],
@@ -357,27 +372,44 @@ class Engine:
                         }
                     ),
                     schema,
+                    context=context,
                 )
                 checked = validate(result)
-                self.store.files.ai_audit(config["provider"], "valid", time.monotonic() - started, attempt + 1)
+                self.store.files.ai_audit(config["provider"], "valid", time.monotonic() - started, attempt + 1,
+                                          context=context)
                 return checked
             except (ValueError, ValidationError) as exc:
-                self.store.files.ai_audit(
-                    config["provider"], "invalid_output", time.monotonic() - started, attempt + 1
-                )
                 hint = (
                     "检查 JSON 字段：" + ", ".join(".".join(map(str, err["loc"])) for err in exc.errors()[:8])
                     if isinstance(exc, ValidationError)
                     else f"请修正评分护栏校验错误：{exc}"
                 )
-            except Exception:
+                self.store.files.ai_audit(config["provider"], "invalid_output", time.monotonic() - started,
+                                          attempt + 1, context=context, detail=hint)
+            except Exception as exc:
                 self.store.files.ai_audit(
-                    config["provider"], "provider_error", time.monotonic() - started, attempt + 1
+                    config["provider"], "provider_error", time.monotonic() - started, attempt + 1,
+                    context=context, detail=type(exc).__name__,
                 )
                 hint = "请按指定 Schema 返回完整 JSON"
             if attempt < provider["retries"]:
                 ctx.sleep(provider["cooldown_s"])
         raise NeedsAI("评分未通过：请检查 Provider 配置、配额或返回格式；本轮已保留断点")
+
+    def pre_run_suggestion(self, previous_activity, started_at):
+        # Only a review with locked scores may see optional advice from a published version.
+        row = self.store.one(
+            """SELECT e.activity_id, e.created_at AS generated_at, r.published_at,
+            json_extract(e.output_json,'$.ai_review.next_workout_suggestion') AS next_workout_suggestion
+            FROM activity_evaluations e JOIN scoring_runs r USING(scoring_run_id)
+            WHERE e.activity_id=? AND r.status='published' AND r.published_at < ?
+            AND e.created_at < ? ORDER BY r.published_at DESC, e.rowid DESC LIMIT 1""",
+            (previous_activity["activity_id"], started_at, started_at),
+        )
+        if row and row["next_workout_suggestion"]:
+            return {**row, "activity_started_at": previous_activity["start_time_utc"],
+                    "reference_weight": "very_low", "scoring_weight": 0, "user_confirmed": False}
+        return None
 
     def score(self, ctx, mode, ids, params):
         run_id = self.freeze(ctx, mode, ids, params)
@@ -385,6 +417,7 @@ class Engine:
         if run["status"] == "published":
             return
         config = json.loads(run["frozen_config_json"])
+        review_only = config["provider"] != "local_algo" and config.get("collaboration_mode") == "algo_score_ai_review"
         selected = json.loads(run["frozen_activity_ids_json"])
         history = json.loads(run["frozen_inputs_json"])
         positions = {item["activity_id"]: idx for idx, item in enumerate(history)}
@@ -489,7 +522,6 @@ class Engine:
 
                 def excerpt(entry):
                     prev_out = entry["previous_output"]
-                    prev_review = (prev_out or {}).get("ai_review") or {}
                     dist_m = entry["calibrated_distance_m"] or 0.0
                     pace_s = entry.get("avg_pace_s_per_km")
                     if pace_s is None and dist_m > 0 and entry["moving_duration_s"]:
@@ -510,37 +542,25 @@ class Engine:
                         else None,
                         "run_type_label_zh": (prev_out or {}).get("run_type_label_zh"),
                         "single_scores": prev_out["single_scores"] if prev_out else None,
-                        "headline": prev_review.get("headline"),
                     }
 
                 prior_same_type = [entry for entry in prior if entry["run_subtype"] == item["run_subtype"]]
-                last_scored_entry = next(
-                    (entry for entry in reversed(prior) if entry.get("previous_output")),
-                    None,
-                )
-                last_coach_suggestion = None
-                if last_scored_entry:
-                    last_rev = (last_scored_entry["previous_output"] or {}).get("ai_review") or {}
-                    if last_rev.get("next_workout_suggestion") or last_rev.get("recovery_tip"):
-                        last_coach_suggestion = {
-                            "date": last_scored_entry["start_time_local"][:10],
-                            "title": last_scored_entry["title"],
-                            "next_workout_suggestion": last_rev.get("next_workout_suggestion", ""),
-                            "recovery_tip": last_rev.get("recovery_tip", ""),
-                        }
 
                 packet = {
                     "activity_id": identity,
                     "title": item["title"],
+                    "start_time_utc": item["start_time_utc"],
+                    "start_time_local": item["start_time_local"],
                     "subtype": item["run_subtype"],
                     "distance_m": item["calibrated_distance_m"],
                     "duration_s": item["moving_duration_s"],
                     "precomputed_facts": _build_precomputed_facts(item, metrics, prior_same_type),
                     "metrics": {**metrics, **loads[identity]},
-                    "prior": previous,
+                    "prior": scores_for_prompt(previous),
                     "trail_count_90d": count,
                     "recent_history_summary": recent_history_summary,
-                    "last_coach_suggestion": last_coach_suggestion,
+                    "last_coach_suggestion": self.pre_run_suggestion(prior[-1], item["start_time_utc"])
+                    if review_only and prior else None,
                     "recent": [excerpt(entry) for entry in prior_same_type][-5:],
                     "earlier_today": [
                         excerpt(entry) for entry in prior if entry["start_time_local"][:10] == day.isoformat()
@@ -587,8 +607,6 @@ class Engine:
                     pkt["algo_baseline"] = _baseline_brief(
                         base_dict, local_preset, locked=(collab_mode == "algo_score_ai_review")
                     )
-
-            review_only = config["provider"] != "local_algo" and collab_mode == "algo_score_ai_review"
 
             active_preset = (
                 (config["provider_config"].get("model") or "balanced_v1")
@@ -676,6 +694,7 @@ class Engine:
                     target_schema,
                     validate,
                     ctx,
+                    mode=mode, run_id=run_id, activity_ids=chunk,
                 )
             except NeedsAI:
                 with self.store.write() as conn:
@@ -727,13 +746,14 @@ class Engine:
                 {
                     "task": "历史初始化基线报告",
                     "count": len(selected),
-                    "latest": last,
+                    "latest": scores_for_prompt(last),
                     "from": history[positions[selected[0]]]["start_time_local"],
                     "to": history[positions[selected[-1]]]["start_time_local"],
                 },
                 BaselineReportOutput,
                 lambda output: output.model_dump(),
                 ctx,
+                mode="baseline", run_id=run_id, activity_ids=selected,
             )
         ctx.check()
         self.publish(ctx, run_id, mode, selected, staged, baseline, params, config.get("previous_latest"))

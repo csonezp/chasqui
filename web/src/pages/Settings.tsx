@@ -982,7 +982,7 @@ function SettingsForm({
                 <div className="min-w-0 flex-1">
                   <h3 className="text-sm font-bold text-ink">算法与 AI 评分协同方式</h3>
                   <p className="mt-0.5 text-xs text-ink-subtle">
-                    使用 LLM API 或本地 CLI 引擎时生效；每次评估都会额外注入零心算配速事实表、近 5 次同类型对比与上次教练建议记忆。
+                    使用 LLM API 或本地 CLI 引擎时生效。评分依据本次训练和你的课表，结合配速事实表及近 5 次同类型活动；历史 AI 建议仅供参考。
                   </p>
                 </div>
                 <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-ink-muted">

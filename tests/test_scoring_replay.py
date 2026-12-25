@@ -70,8 +70,8 @@ def test_invalid_window_retries_without_partial_curve(store, tmp_path):
     fake, manager, ctx = prepare(store)
     original = fake.call
 
-    def reorder(*args):
-        value = original(*args)
+    def reorder(*args, **kwargs):
+        value = original(*args, **kwargs)
         value.items.reverse()
         return value
 

@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import FakeExecutor, evaluation, seed
+from conftest import FakeExecutor, evaluation, make_fit, seed
 from fastapi.testclient import TestClient
 
 from chasqui.ai.local_algo import score_local
@@ -13,6 +13,7 @@ from chasqui.ai.schemas import (
     WindowReviewItem,
 )
 from chasqui.config import dump
+from chasqui.garmin.dedup import ingest
 from chasqui.scoring.engine import Engine, NeedsAI
 from chasqui.server.app import create_app
 from chasqui.server.task_manager import Context, TaskManager
@@ -26,7 +27,7 @@ class InspectingExecutor:
         self.prompts = []
         self.schemas = []
 
-    def call(self, name, config, prompt, schema):
+    def call(self, name, config, prompt, schema, *, context=None):
         packet = json.loads(prompt)
         self.prompts.append(packet)
         self.schemas.append(schema)
@@ -88,7 +89,7 @@ class InspectingExecutor:
         return SingleEvaluationOutput.model_validate(evaluation(data.get("prior")))
 
 
-def test_algo_anchored_injects_baseline_facts_memory_and_blocks_hallucination(store, tmp_path):
+def test_algo_anchored_injects_facts_without_past_advice_and_blocks_hallucination(store, tmp_path):
     ids = seed(store, tmp_path, 2)
     assert store.settings("ai")["collaboration_mode"] == "algo_anchored"
 
@@ -102,7 +103,7 @@ def test_algo_anchored_injects_baseline_facts_memory_and_blocks_hallucination(st
     assert len(bad_exec.prompts) == 2
     assert "偏离本地算法基线" in bad_exec.prompts[1]["correction"]
 
-    # 2. Well-behaved anchored LLM passes & receives baseline, zero-mental-math facts, and coach memory!
+    # A historical replay carries measured facts but cannot turn later advice into a prior plan.
     good_exec = InspectingExecutor(hallucinate=False)
     manager2 = TaskManager(store, None, None, Engine(store, good_exec))
     tid2 = manager2.submit("full_replay")["task_id"]
@@ -116,10 +117,12 @@ def test_algo_anchored_injects_baseline_facts_memory_and_blocks_hallucination(st
     assert first_data["precomputed_facts"]["avg_pace_fmt"] == "6:00/km"
     assert first_data["last_coach_suggestion"] is None
 
-    # Second run gets rich recent comparison + previous coach suggestion memory!
     assert second_data["precomputed_facts"]["vs_recent_5_same_type"]["sample_count"] == 1
     assert second_data["recent"][0]["pace_fmt"] == "6:00/km"
-    assert second_data["last_coach_suggestion"]["next_workout_suggestion"] == "明天轻松恢复跑 35 分钟"
+    assert second_data["last_coach_suggestion"] is None
+    assert "明天轻松恢复跑 35 分钟" not in dump(second_data)
+    assert "update_reasoning" not in second_data["prior"]
+    assert "headline" not in second_data["recent"][0]
 
     ev_row = store.one("SELECT scoring_version FROM activity_evaluations WHERE activity_id=? AND is_current=1", (ids[0],))
     assert ev_row["scoring_version"] == "1.0+algo_anchored"
@@ -161,6 +164,53 @@ def test_algo_score_ai_review_locks_deterministic_scores_for_single_and_window(s
     assert exec_win.schemas == [WindowBatchReviewOnlyOutput]
     saved_w = store.one("SELECT output_json FROM activity_evaluations WHERE activity_id=? AND is_current=1", (ids[2],))
     assert json.loads(saved_w["output_json"])["ai_review"]["headline"] == "AI 批量私教点评 #3"
+
+
+def test_only_locked_review_can_see_advice_published_before_start(store, tmp_path):
+    ids = seed(store, tmp_path, 2)
+    spy = InspectingExecutor()
+    manager = TaskManager(store, None, None, Engine(store, spy))
+
+    def score_one(identity):
+        task_id = manager.submit("single")["task_id"]
+        manager.engine.score(Context(manager, task_id), "single", [identity], {})
+        return store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (task_id,))["scoring_run_id"]
+
+    previous = score_one(ids[0])
+    store.update("ai", {"collaboration_mode": "algo_score_ai_review"})
+    score_one(ids[1])
+    assert spy.prompts[-1]["data"]["last_coach_suggestion"] is None  # Backfill took place after both runs.
+    with store.write() as conn:
+        conn.execute("UPDATE activity_evaluations SET created_at='2025-06-01T02:15:00+00:00' WHERE scoring_run_id=?",
+                     (previous,))
+        conn.execute("UPDATE scoring_runs SET published_at='2025-06-01T02:16:00+00:00' WHERE scoring_run_id=?",
+                     (previous,))
+    score_one(ids[1])
+    memory = spy.prompts[-1]["data"]["last_coach_suggestion"]
+    assert memory["activity_id"] == ids[0] and memory["published_at"] < spy.prompts[-1]["data"]["start_time_utc"]
+    assert memory["scoring_weight"] == 0 and memory["reference_weight"] == "very_low"
+    store.update("ai", {"collaboration_mode": "algo_anchored"})
+    score_one(ids[1])
+    assert spy.prompts[-1]["data"]["last_coach_suggestion"] is None
+
+
+@pytest.mark.parametrize("legacy_metrics", [False, True])
+def test_fit_workout_targets_reach_scoring_input(store, tmp_path, legacy_metrics):
+    path = tmp_path / "workout.fit"
+    path.write_bytes(make_fit(workout=True))
+    identity, _ = ingest(store, path, {}, "garmin_zip")
+    if legacy_metrics:
+        with store.write() as conn:
+            conn.execute("UPDATE activity_metrics SET metrics_json=json_remove(metrics_json, '$.workout_steps', '$.workout_name')")
+    spy = InspectingExecutor()
+    manager = TaskManager(store, None, None, Engine(store, spy))
+    tid = manager.submit("single")["task_id"]
+    manager.engine.score(Context(manager, tid), "single", [identity], {})
+    metrics = spy.prompts[-1]["data"]["metrics"]
+    assert metrics["workout_name"] == "Threshold"
+    step, = metrics["workout_steps"]
+    assert step["duration_time"] == {"value": 600, "unit": "s"}
+    assert step["target_hr_zone"] == 4
 
 
 def test_pure_ai_omits_algo_baseline_and_settings_api_persists_mode(tmp_path):

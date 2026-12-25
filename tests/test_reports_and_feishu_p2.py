@@ -1,7 +1,8 @@
 import json
 from datetime import UTC, datetime
 
-from conftest import START, make_fit
+import httpx
+from conftest import START, make_fit, seed
 
 from chasqui.ai.providers import Executor
 from chasqui.ai.schemas import PeriodicReportOutput
@@ -19,7 +20,7 @@ class FlakyReportExecutor:
         self.should_fail = should_fail
         self.calls = []
 
-    def call(self, name, config, prompt, schema):
+    def call(self, name, config, prompt, schema, *, context=None):
         self.calls.append(name)
         if self.should_fail:
             raise PublicError("模拟模型超时", 502)
@@ -34,7 +35,7 @@ class FlakyReportExecutor:
 
 
 def _dummy_ctx():
-    return type("C", (), {"event": lambda *a, **k: None, "stop": lambda *a: False})()
+    return type("C", (), {"task_id": "synthetic-report-task", "event": lambda *a, **k: None, "stop": lambda *a: False})()
 
 
 def test_seiler_80_20_denominator_and_hr_coverage_ratio(store, tmp_path):
@@ -78,6 +79,25 @@ def test_empty_period_skips_model_call(store):
     detail = get_report(store, res["report_id"])
     assert detail["ai_provider"] == "none"
     assert detail["summary_metrics"]["run_count"] == 0
+
+
+def test_periodic_report_log_links_all_activities_and_retry_task(store, tmp_path):
+    ids = seed(store, tmp_path, 5)
+    replies = [httpx.Response(503, text="temporary error"), httpx.Response(200, json={
+        "choices": [{"message": {"content": FlakyReportExecutor().call(None, None, None, None).model_dump_json()}}]
+    })]
+    service = ReportService(store, Executor(store, httpx.MockTransport(lambda request: replies.pop(0))))
+    ctx = _dummy_ctx()
+    first = service.generate(ctx, "weekly", target_date="2025-06-01", notify=False)
+    assert first["status"] == "interpretation_failed"
+    ctx.task_id = "retry-task"
+    assert service.retry_interpretation(ctx, first["report_id"])["status"] == "ready"
+    requests = [json.loads(p.read_bytes()) for p in (store.files.root / "logs/llm").rglob("request.json")]
+    assert {r["task_id"] for r in requests} == {"synthetic-report-task", "retry-task"}
+    for request in requests:
+        assert request["activity_ids"] == ids and request["report_id"] == first["report_id"]
+        packet = json.loads(request["request"]["messages"][1]["content"])["data"]
+        assert len(packet["key_runs"]) == 4 and all("headline" not in run for run in packet["key_runs"])
 
 
 def test_stats_interpretation_decoupling_retry_revisions_and_provider_override(store, tmp_path):

@@ -58,6 +58,7 @@ class Files:
             "uploads_tmp",
             "ai_workdir",
             "logs",
+            "logs/llm",
         ):
             path = self.root / name
             path.mkdir(exist_ok=True, mode=0o700)
@@ -79,7 +80,10 @@ class Files:
                 values.pop(name, None)
             atomic_write(self.secrets, dump(values).encode())
 
-    def ai_audit(self, provider, status, elapsed, attempt):
+    def llm_log_dir(self, context):
+        return self.root / "logs" / "llm" / context["started_at"][:10] / context["call_id"]
+
+    def ai_audit(self, provider, status, elapsed, attempt, *, context=None, detail=None):
         entry = {
             "time": now(),
             "provider": provider,
@@ -87,6 +91,13 @@ class Files:
             "elapsed_s": round(elapsed, 2),
             "attempt": attempt,
         }
+        if context is not None and provider != "local_algo":
+            entry.update(context)
+            if detail:
+                entry["detail"] = detail
+            directory = self.llm_log_dir(context)
+            if directory.is_dir():
+                atomic_write(directory / "validation.json", dump(entry).encode())
         path = self.root / "logs" / "ai.jsonl"
         with self.lock:
             if path.exists() and path.stat().st_size >= 2_000_000:
