@@ -1,0 +1,35 @@
+services:
+  chasqui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: chasqui:local
+    container_name: chasqui
+    restart: unless-stopped
+    # 安全默认：仅映射至宿主机回环地址 127.0.0.1:8080。
+    # 若需局域网/NAS 远程访问：
+    #   1. 先在本机打开控制台「系统设置 -> 系统」启用单用户访问密码（至少 8 位）；
+    #   2. 建议优先使用 Tailscale Serve / 反向代理 HTTPS 转发至 127.0.0.1:8080，
+    #      或按需修改 ports 并在 CHASQUI_ALLOWED_HOSTS 中显式加入你的局域网域名/IP。
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      CHASQUI_DATA: /data
+      CHASQUI_WEB: /app/web/dist
+      # 局域网/Tailscale 访问时在此显式列出允许的 Host（逗号分隔），例如：
+      # CHASQUI_ALLOWED_HOSTS: "nas.local,100.64.0.12"
+      CHASQUI_ALLOWED_HOSTS: ""
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

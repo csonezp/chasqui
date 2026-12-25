@@ -1,0 +1,1705 @@
+import { useMemo, useState } from "react";
+import {
+  api,
+  type AuthSession,
+  COLLABORATION_MODES,
+  type Command,
+  daysUntil,
+  type Diagnostics,
+  formatBytes,
+  formatDateTime,
+  type Goal,
+  LOCAL_ALGO_PRESETS,
+  prefix,
+  type ProfileReferenceSync,
+  PROVIDER_META,
+  type ProviderName,
+  type ProviderProbe,
+  providers,
+  type Settings,
+  STATES,
+  STORAGE_LABELS,
+  useData,
+  WEEKDAY_OPTIONS,
+  WS_STATUS_LABELS,
+} from "../api";
+import {
+  BellIcon,
+  CalendarIcon,
+  CheckCircleIcon,
+  CpuIcon,
+  DownloadIcon,
+  LockIcon,
+  LogOutIcon,
+  PlusIcon,
+  SendIcon,
+  ServerIcon,
+  ShieldIcon,
+  SparklesIcon,
+  TrashIcon,
+  UserIcon,
+  WatchIcon,
+} from "../components/Icons";
+import {
+  PasswordInput,
+  StatusPill,
+  statusTone,
+  ToggleSwitch,
+} from "../components/UiPrimitives";
+
+type Props = {
+  command: Command;
+  tab: string;
+  setTab: (tab: string) => void;
+};
+
+const COACH_PERSONAS = [
+  {
+    value: "专业严谨且有鼓励感的私教",
+    title: "专业鼓励型私教（默认）",
+    desc: "结构清晰、基于数据给出正向反馈与下一步建议",
+  },
+  {
+    value: "硬核数据极客",
+    title: "硬核数据极客",
+    desc: "聚焦生理阈值、效率因子、解耦率与量化训练负荷",
+  },
+  {
+    value: "严厉督促教练",
+    title: "严厉督促教练",
+    desc: "直指配速漂移、偷懒或顶心率问题，强调纪律执行",
+  },
+];
+
+const API_PRESETS = [
+  { label: "OpenAI", url: "https://api.openai.com/v1" },
+  { label: "DeepSeek", url: "https://api.deepseek.com/v1" },
+  { label: "本地 Ollama", url: "http://127.0.0.1:11434/v1" },
+];
+
+export default function SettingsPage(props: Props) {
+  const settings = useData<Settings>("/settings");
+  if (!settings.data) {
+    return (
+      <section className="surface-card p-8 text-center text-sm text-ink-muted">
+        {settings.error?.message || "正在读取本地系统配置…"}
+      </section>
+    );
+  }
+  return <SettingsForm {...props} initial={settings.data} />;
+}
+
+function SettingsForm({
+  initial,
+  tab,
+  setTab,
+  command,
+}: Props & { initial: Settings }) {
+  const [profile, setProfile] = useState(initial.profile);
+  const initialPace = initial.profile.threshold_pace;
+  const [paceMin, setPaceMin] = useState(
+    initialPace != null && initialPace > 0 ? String(Math.floor(Math.round(initialPace) / 60)) : ""
+  );
+  const [paceSec, setPaceSec] = useState(
+    initialPace != null && initialPace > 0
+      ? String(Math.round(initialPace) % 60).padStart(2, "0")
+      : ""
+  );
+  const [zonesText, setZonesText] = useState(initial.profile.zones.join(", "));
+  const [ai, setAI] = useState(initial.ai);
+  const [editingProvider, setEditingProvider] = useState<ProviderName>(initial.ai.active);
+  const [testingAI, setTestingAI] = useState(false);
+
+  const [feishu, setFeishu] = useState(initial.feishu);
+  const [whitelistText, setWhitelistText] = useState(initial.feishu.allowlist.join("\n"));
+
+  // Phase 2: FIT device profile sync & web auth password state
+  const [syncingRef, setSyncingRef] = useState(false);
+  const [refPreview, setRefPreview] = useState<ProfileReferenceSync | null>(null);
+  const [currentPwd, setCurrentPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+
+  const probes = useData<ProviderProbe[]>("/ai/providers/probe", 0);
+  const authSession = useData<AuthSession>("/auth/session", 0, tab === "系统");
+  const diag = useData<Diagnostics>("/diagnostics", tab === "系统" ? 5000 : 0, tab === "系统");
+
+  const currentProviderCfg = ai.providers[editingProvider];
+  const currentProbe = probes.data?.find((p) => p.provider === editingProvider);
+
+  const patchProvider = <K extends keyof Settings["ai"]["providers"][ProviderName]>(
+    key: K,
+    value: Settings["ai"]["providers"][ProviderName][K]
+  ) => {
+    setAI((prev) => ({
+      ...prev,
+      providers: {
+        ...prev.providers,
+        [editingProvider]: {
+          ...prev.providers[editingProvider],
+          [key]: value,
+        },
+      },
+    }));
+  };
+
+  const updateGoal = (index: number, key: keyof Goal, value: string | number) => {
+    setProfile((prev) => ({
+      ...prev,
+      goals: prev.goals.map((g, i) => (i === index ? { ...g, [key]: value } : g)),
+    }));
+  };
+
+  async function saveAI(): Promise<Settings["ai"]> {
+    const saved = await api<Settings["ai"]>("/settings/ai", "PUT", ai);
+    setAI(saved);
+    return saved;
+  }
+
+  async function saveFeishu(): Promise<Settings["feishu"]> {
+    const saved = await api<Settings["feishu"]>("/settings/feishu", "PUT", {
+      ...feishu,
+      allowlist: whitelistText.split(/[\s,，]+/).filter(Boolean),
+    });
+    setFeishu(saved);
+    return saved;
+  }
+
+  // Computed live HR Zone preview (custom or %HRR auto)
+  const previewZones = useMemo(() => {
+    const parsed = zonesText
+      .split(/[\s,，]+/)
+      .filter(Boolean)
+      .map(Number);
+    if (parsed.length === 4 && parsed.every((n) => Number.isFinite(n))) {
+      return { custom: true, bounds: parsed };
+    }
+    const rest = profile.rest_hr || 60;
+    const max = profile.max_hr || 190;
+    const hrr = Math.max(20, max - rest);
+    return {
+      custom: false,
+      bounds: [0.6, 0.7, 0.8, 0.9].map((r) => Math.round(rest + hrr * r)),
+    };
+  }, [zonesText, profile.rest_hr, profile.max_hr]);
+
+  const storageEntries = useMemo(() => {
+    if (!diag.data) return [];
+    const items = [
+      ...Object.entries(diag.data.storage),
+      ["SQLite", diag.data.sqlite_bytes || 0] as [string, number],
+    ];
+    const total = items.reduce((s, [, v]) => s + v, 0) || 1;
+    const colors = ["#2563EB", "#0D9488", "#F59E0B", "#E85D3F"];
+    return items.map(([key, bytes], idx) => ({
+      key,
+      label: STORAGE_LABELS[key] ?? key,
+      bytes,
+      pct: (bytes / total) * 100,
+      color: colors[idx % colors.length],
+    }));
+  }, [diag.data]);
+
+  const navTabs = [
+    { id: "档案", subtitle: "心率阈值与备赛目标", icon: <UserIcon size={16} /> },
+    { id: "AI", subtitle: "5 引擎热切换与私教风格", icon: <CpuIcon size={16} /> },
+    { id: "飞书", subtitle: "推卡渠道与长连接指令", icon: <BellIcon size={16} /> },
+    { id: "系统", subtitle: "健康状态、存储与诊断", icon: <ServerIcon size={16} /> },
+  ];
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Left Navigation Rail (Horizontal on mobile) */}
+      <aside className="surface-card lg:col-span-3 p-2.5">
+        <p className="hidden lg:block px-3 pt-1.5 pb-2 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
+          系统设置 / SETTINGS
+        </p>
+        <div className="grid grid-cols-4 lg:grid-cols-1 gap-1">
+          {navTabs.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-label={item.id}
+                onClick={() => setTab(item.id)}
+                className={`flex items-center justify-center lg:justify-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${
+                  active
+                    ? "bg-coral-soft text-coral font-semibold"
+                    : "text-ink-muted hover:bg-slate-50 hover:text-ink"
+                }`}
+              >
+                <span aria-hidden="true">{item.icon}</span>
+                <span className="min-w-0">
+                  <span className="block text-sm leading-tight">{item.id}</span>
+                  <span
+                    aria-hidden="true"
+                    className={`hidden lg:block text-[11px] mt-0.5 truncate ${
+                      active ? "text-coral/80" : "text-ink-subtle"
+                    }`}
+                  >
+                    {item.subtitle}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+      {/* Main Settings Content Panel */}
+      <section className="surface-card lg:col-span-9 p-5 sm:p-6 space-y-6">
+        {/* TAB 1: PROFILE */}
+        {tab === "档案" && (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-ink">个人训练档案</h2>
+                <p className="mt-0.5 text-xs text-ink-subtle">
+                  用于心率区间切分、负荷估算与备赛倒计时；默认仅在本地计算，勾选下方授权后才会注入 AI 上下文。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary text-xs py-1.5"
+                disabled={syncingRef}
+                onClick={async () => {
+                  setSyncingRef(true);
+                  try {
+                    await command("已从近期 FIT 提取手表生理心率参考（可确认后保存）", async () => {
+                      const res = await api<ProfileReferenceSync>("/garmin/profile/sync", "POST");
+                      setRefPreview(res);
+                      setProfile((prev) => ({
+                        ...prev,
+                        max_hr: res.max_hr ?? prev.max_hr,
+                        rest_hr: res.rest_hr ?? prev.rest_hr,
+                        threshold_hr: res.threshold_hr ?? prev.threshold_hr,
+                      }));
+                      if (res.zones && res.zones.length === 4) {
+                        setZonesText(res.zones.join(", "));
+                      }
+                    });
+                  } finally {
+                    setSyncingRef(false);
+                  }
+                }}
+              >
+                <WatchIcon size={14} />
+                {syncingRef ? "正在提取…" : "从手表 FIT 拉取心率参考"}
+              </button>
+            </div>
+
+            {refPreview && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  已按 <strong className="font-mono">{refPreview.from_date}</strong> 佳明 FIT 内嵌设备参考填充表单：
+                  {refPreview.max_hr ? ` 最大心率 ${refPreview.max_hr}` : ""}
+                  {refPreview.rest_hr ? ` · 静息心率 ${refPreview.rest_hr}` : ""}
+                  {refPreview.threshold_hr ? ` · 阈值心率 ${refPreview.threshold_hr}` : ""}
+                  {refPreview.ftp_w ? ` · FTP ${refPreview.ftp_w}W` : ""}
+                </span>
+                <span className="text-[11px] font-semibold text-emerald-700">
+                  请检查后点击底部「保存档案」生效
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+              <div>
+                <label htmlFor="profile-max-hr" className="field-label">
+                  最大心率
+                </label>
+                <input
+                  id="profile-max-hr"
+                  type="number"
+                  min={60}
+                  max={240}
+                  className="field-input font-mono tabular-nums"
+                  value={profile.max_hr}
+                  onChange={(e) => setProfile({ ...profile, max_hr: Number(e.target.value) })}
+                />
+              </div>
+              <div>
+                <label htmlFor="profile-rest-hr" className="field-label">
+                  静息心率
+                </label>
+                <input
+                  id="profile-rest-hr"
+                  type="number"
+                  min={25}
+                  max={130}
+                  className="field-input font-mono tabular-nums"
+                  value={profile.rest_hr}
+                  onChange={(e) => setProfile({ ...profile, rest_hr: Number(e.target.value) })}
+                />
+              </div>
+              <div>
+                <label htmlFor="profile-threshold-hr" className="field-label">
+                  乳酸阈值心率
+                </label>
+                <input
+                  id="profile-threshold-hr"
+                  type="number"
+                  min={50}
+                  max={235}
+                  placeholder="可选"
+                  className="field-input font-mono tabular-nums"
+                  value={profile.threshold_hr ?? ""}
+                  onChange={(e) =>
+                    setProfile({
+                      ...profile,
+                      threshold_hr: e.target.value === "" ? null : Number(e.target.value),
+                    })
+                  }
+                />
+              </div>
+              <div>
+                <span className="field-label">乳酸阈值配速（分:秒 /km）</span>
+                <div className="flex items-center rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-sm text-ink transition hover:border-slate-300 focus-within:border-coral focus-within:ring-2 focus-within:ring-coral/15">
+                  <input
+                    id="profile-threshold-pace-min"
+                    aria-label="乳酸阈值配速（分）"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder="4"
+                    className="w-full min-w-0 bg-transparent text-center font-mono tabular-nums placeholder:text-slate-400 focus:outline-none"
+                    value={paceMin}
+                    onChange={(e) => setPaceMin(e.target.value.replace(/\D/g, "").slice(0, 2))}
+                  />
+                  <span className="px-1 font-mono font-bold text-slate-400 select-none">:</span>
+                  <input
+                    id="profile-threshold-pace-sec"
+                    aria-label="乳酸阈值配速（秒）"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder="30"
+                    className="w-full min-w-0 bg-transparent text-center font-mono tabular-nums placeholder:text-slate-400 focus:outline-none"
+                    value={paceSec}
+                    onChange={(e) => setPaceSec(e.target.value.replace(/\D/g, "").slice(0, 2))}
+                    onBlur={() => {
+                      if (paceSec !== "") {
+                        const clamped = Math.min(59, Number(paceSec));
+                        setPaceSec(String(clamped).padStart(2, "0"));
+                      } else if (paceMin !== "") {
+                        setPaceSec("00");
+                      }
+                    }}
+                  />
+                  <span className="pl-1 font-mono text-xs text-slate-400 select-none shrink-0">
+                    /km
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* HR Zones input + live visual preview */}
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="profile-zones" className="text-xs font-bold text-ink">
+                  五区间分界（4 个 bpm，留空按心率储备 %HRR 自动推算）
+                </label>
+                <StatusPill tone={previewZones.custom ? "coral" : "info"}>
+                  {previewZones.custom ? "自定义区间" : "自动 %HRR 区间"}
+                </StatusPill>
+              </div>
+              <input
+                id="profile-zones"
+                className="field-input font-mono"
+                value={zonesText}
+                placeholder="例如：135, 148, 161, 174"
+                onChange={(e) => setZonesText(e.target.value)}
+              />
+              <div className="grid grid-cols-5 gap-1.5 text-center font-mono text-[11px] tabular-nums">
+                {[
+                  { z: "Z1 恢复", range: `< ${previewZones.bounds[0]}`, cls: "bg-slate-200/80 text-slate-700" },
+                  { z: "Z2 有氧", range: `${previewZones.bounds[0]}–${previewZones.bounds[1]}`, cls: "bg-blue-100/80 text-blue-800" },
+                  { z: "Z3 节奏", range: `${previewZones.bounds[1]}–${previewZones.bounds[2]}`, cls: "bg-emerald-100/80 text-emerald-800" },
+                  { z: "Z4 阈值", range: `${previewZones.bounds[2]}–${previewZones.bounds[3]}`, cls: "bg-amber-100/90 text-amber-900" },
+                  { z: "Z5 无氧", range: `≥ ${previewZones.bounds[3]}`, cls: "bg-coral-soft text-coral" },
+                ].map((item) => (
+                  <div key={item.z} className={`rounded-lg px-1.5 py-1.5 ${item.cls}`}>
+                    <span className="block font-sans text-[10px] font-semibold">{item.z}</span>
+                    <span className="block font-bold mt-0.5">{item.range}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="profile-notes" className="field-label">
+                近期疲劳、伤病或训练背景备注
+              </label>
+              <textarea
+                id="profile-notes"
+                rows={3}
+                className="field-input"
+                placeholder="例如：右小腿比目鱼肌轻微紧绷，近期以有氧打底为主，避免连续高强度…"
+                value={profile.notes}
+                onChange={(e) => setProfile({ ...profile, notes: e.target.value })}
+              />
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+              <ToggleSwitch
+                checked={profile.share_profile}
+                onChange={(checked) => setProfile({ ...profile, share_profile: checked })}
+                label="允许向当前 AI Provider 发送个人档案、备注与备赛目标"
+                description="关闭时仅发送本次跑步的校准特征与历史基线；开启后 AI 可结合备赛倒计时与伤病备注给出更贴合的私教建议。"
+              />
+            </div>
+
+            {/* Race Goals */}
+            <div className="space-y-3 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-ink">备赛目标</h3>
+                  <p className="text-xs text-ink-subtle">自动计算开赛倒计时，用于日常训练建议与周报评估</p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary text-xs py-1.5"
+                  onClick={() =>
+                    setProfile({
+                      ...profile,
+                      goals: [
+                        ...profile.goals,
+                        {
+                          name: "",
+                          date: "",
+                          type: "road",
+                          distance_km: 21.1,
+                          elevation_m: 0,
+                          target: "",
+                        },
+                      ],
+                    })
+                  }
+                >
+                  <PlusIcon size={14} />
+                  添加赛事
+                </button>
+              </div>
+
+              {profile.goals.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 py-5 text-center text-xs text-ink-subtle">
+                  暂未设置备赛目标，点击右上角「添加赛事」录入你的下一场比赛。
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {profile.goals.map((goal, idx) => {
+                    const left = daysUntil(goal.date);
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-ink">
+                              目标赛事 #{idx + 1}
+                            </span>
+                            {left != null && (
+                              <StatusPill tone={left >= 0 ? "coral" : "neutral"}>
+                                {left > 0 ? `距开赛 ${left} 天` : left === 0 ? "就在今天" : "已过赛期"}
+                              </StatusPill>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-ghost text-xs text-rose-600 hover:bg-rose-50 py-1 px-2"
+                            onClick={() =>
+                              setProfile({
+                                ...profile,
+                                goals: profile.goals.filter((_, i) => i !== idx),
+                              })
+                            }
+                          >
+                            <TrashIcon size={13} />
+                            移除
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                          <label className="block">
+                            <span className="field-label">赛事名称</span>
+                            <input
+                              className="field-input"
+                              value={goal.name}
+                              placeholder="如 2026 上海半马"
+                              onChange={(e) => updateGoal(idx, "name", e.target.value)}
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="field-label">比赛日期</span>
+                            <input
+                              type="date"
+                              className="field-input font-mono"
+                              value={goal.date}
+                              onChange={(e) => updateGoal(idx, "date", e.target.value)}
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="field-label">赛事类型</span>
+                            <select
+                              className="field-input"
+                              value={goal.type}
+                              onChange={(e) => updateGoal(idx, "type", e.target.value)}
+                            >
+                              <option value="road">路跑</option>
+                              <option value="trail">越野</option>
+                            </select>
+                          </label>
+                          <label className="block">
+                            <span className="field-label">距离（km）</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              min={0}
+                              className="field-input font-mono"
+                              value={goal.distance_km}
+                              onChange={(e) => updateGoal(idx, "distance_km", Number(e.target.value))}
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="field-label">爬升（m）</span>
+                            <input
+                              type="number"
+                              min={0}
+                              className="field-input font-mono"
+                              value={goal.elevation_m}
+                              onChange={(e) => updateGoal(idx, "elevation_m", Number(e.target.value))}
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="field-label">目标成绩</span>
+                            <input
+                              className="field-input font-mono"
+                              value={goal.target}
+                              placeholder="如 1:35:00"
+                              onChange={(e) => updateGoal(idx, "target", e.target.value)}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() =>
+                  command("档案已保存", async () => {
+                    let thresholdPace: number | null = null;
+                    if (paceMin !== "" || paceSec !== "") {
+                      const mins = paceMin === "" ? 0 : Number(paceMin);
+                      const secs = paceSec === "" ? 0 : Number(paceSec);
+                      if (secs < 0 || secs > 59) {
+                        throw new Error("乳酸阈值配速的秒数需在 0–59 之间");
+                      }
+                      const total = mins * 60 + secs;
+                      if (total <= 0) {
+                        throw new Error("请输入大于 0 的乳酸阈值配速");
+                      }
+                      thresholdPace = total;
+                      setPaceMin(String(mins));
+                      setPaceSec(String(secs).padStart(2, "0"));
+                    }
+                    await api("/settings/profile", "PUT", {
+                      ...profile,
+                      threshold_pace: thresholdPace,
+                      zones: zonesText
+                        .split(/[\s,，]+/)
+                        .filter(Boolean)
+                        .map(Number),
+                    });
+                    setProfile((prev) => ({ ...prev, threshold_pace: thresholdPace }));
+                  })
+                }
+              >
+                <CheckCircleIcon size={15} />
+                保存档案
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* TAB 2: AI PROVIDERS */}
+        {tab === "AI" && (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-ink">AI 与本地算法评分引擎</h2>
+                <p className="mt-0.5 text-xs text-ink-subtle">
+                  支持 4 个 AI Provider 与 1 个内置离线专业运动算法引擎独立保存、随时热切换；AI 通道绝不发送原始 FIT 或秒级 GPS。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-semibold text-ink-muted">
+                  <span>全局生效 Provider</span>
+                  <select
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                    value={ai.active}
+                    onChange={(e) => {
+                      const next = e.target.value as ProviderName;
+                      setAI({ ...ai, active: next });
+                      setEditingProvider(next);
+                    }}
+                  >
+                    {providers.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-ink-muted">
+                  <span>周期报告专用引擎</span>
+                  <select
+                    aria-label="周期报告专用 Provider"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                    value={ai.report_provider ?? ""}
+                    onChange={(e) =>
+                      setAI({
+                        ...ai,
+                        report_provider: e.target.value
+                          ? (e.target.value as ProviderName)
+                          : null,
+                      })
+                    }
+                  >
+                    <option value="">跟随全局生效引擎</option>
+                    {providers.map((name) => (
+                      <option key={name} value={name}>
+                        {PROVIDER_META[name].label} ({name})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {/* 4-Provider Visual Status Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {providers.map((name) => {
+                const meta = PROVIDER_META[name];
+                const probe = probes.data?.find((p) => p.provider === name);
+                const isActive = ai.active === name;
+                const isEditing = editingProvider === name;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => setEditingProvider(name)}
+                    className={`rounded-xl border p-3.5 text-left transition ${
+                      isEditing
+                        ? "border-coral bg-coral-soft/45 shadow-card"
+                        : "border-slate-200 bg-white hover:border-slate-300"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-ink">{meta.label}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                          {meta.badge}
+                        </span>
+                      </div>
+                      {isActive && <StatusPill tone="coral">当前生效</StatusPill>}
+                    </div>
+                    <p className="mt-1 text-xs text-ink-muted">{meta.desc}</p>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <StatusPill tone={probe?.available ? "success" : "neutral"} dot>
+                        {probe?.available ? "已安装 / 可执行" : "未探测 / 待配置"}
+                      </StatusPill>
+                      <StatusPill tone={probe?.tested ? "success" : "warning"}>
+                        {probe?.tested
+                          ? `样例通过 · ${probe.latency_s ?? "—"}s`
+                          : "样例未验证"}
+                      </StatusPill>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Editing Config Panel */}
+            <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-ink">
+                    配置 {PROVIDER_META[editingProvider].label}
+                    <span className="ml-2 font-mono text-xs font-normal text-ink-subtle">
+                      ({editingProvider})
+                    </span>
+                  </h3>
+                  {currentProbe?.executable && (
+                    <p className="mt-0.5 font-mono text-[11px] text-ink-subtle">
+                      探测路径：{currentProbe.executable}
+                    </p>
+                  )}
+                </div>
+                {ai.active !== editingProvider && (
+                  <button
+                    type="button"
+                    className="btn-secondary py-1 px-3 text-xs"
+                    onClick={() => setAI({ ...ai, active: editingProvider })}
+                  >
+                    设为全局生效引擎
+                  </button>
+                )}
+              </div>
+
+              {editingProvider === "local_algo" ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <label className="block">
+                      <span className="field-label">模型名称（算法偏好预设）</span>
+                      <select
+                        className="field-input text-xs font-medium"
+                        value={currentProviderCfg.model || "balanced_v1"}
+                        onChange={(e) => patchProvider("model", e.target.value)}
+                      >
+                        {LOCAL_ALGO_PRESETS.map((preset) => (
+                          <option key={preset.value} value={preset.value}>
+                            {preset.label} ({preset.value})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3.5 py-2.5 text-xs text-emerald-950">
+                      <p className="font-bold">100% 本地确定性运行 · 零延迟零配额消耗</p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-emerald-900">
+                        无需联网或任何 API Key，全量重评数百条历史记录仅需数秒，且完全遵守防漂移护栏与恢复跑保护机制。
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {LOCAL_ALGO_PRESETS.map((preset) => {
+                      const active = (currentProviderCfg.model || "balanced_v1") === preset.value;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => patchProvider("model", preset.value)}
+                          className={`rounded-xl border p-3 text-left transition ${
+                            active
+                              ? "border-coral bg-coral-soft/50"
+                              : "border-slate-200 bg-white hover:border-slate-300"
+                          }`}
+                        >
+                          <p className="text-xs font-bold text-ink">{preset.label}</p>
+                          <p className="mt-0.5 text-[11px] text-ink-muted leading-relaxed">
+                            {preset.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-2">
+                    <p className="text-xs font-bold text-ink">内建运动科学文献模型</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-ink-muted leading-relaxed">
+                      <p>• <strong className="text-ink">Daniels &amp; Gilbert (1979/2014)</strong>：VO₂ 动力学、VDOT 与逆向 5K/10K/半马/全马完赛区间预测</p>
+                      <p>• <strong className="text-ink">Swain (1997, ACSM) / Firstbeat</strong>：亚极量 %HRR ≈ %VO₂R 修正有效跑力</p>
+                      <p>• <strong className="text-ink">Minetti (2002)</strong>：坡度能量代谢等强配速（GAP）与越野 VAM 爬坡标定</p>
+                      <p>• <strong className="text-ink">Friel &amp; Coggan</strong>：效率因子 EF、有氧解耦 Pw:Hr、跑步功率 NP / IF / VI / rTSS</p>
+                      <p>• <strong className="text-ink">Banister (1991) &amp; Gabbett (2016)</strong>：指数 TRIMP、ATL/CTL/TSB 与 ACWR 疲劳风险</p>
+                      <p>• <strong className="text-ink">Seiler (2010) &amp; Moore (2016)</strong>：80/20 强度意图识别与步频/触地/垂直步幅比经济性</p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <label className="block">
+                      <span className="field-label">模型名称</span>
+                      <input
+                        className="field-input font-mono text-xs"
+                        value={currentProviderCfg.model}
+                        placeholder={
+                          editingProvider === "llm_api"
+                            ? "例如 gpt-4.1-mini / deepseek-chat"
+                            : "留空使用 CLI 默认模型"
+                        }
+                        onChange={(e) => patchProvider("model", e.target.value)}
+                      />
+                    </label>
+
+                    {editingProvider === "llm_api" ? (
+                      <>
+                        <label className="block">
+                          <span className="field-label">兼容 API Base URL</span>
+                          <input
+                            className="field-input font-mono text-xs"
+                            value={currentProviderCfg.base_url}
+                            onChange={(e) => patchProvider("base_url", e.target.value)}
+                          />
+                          <span className="mt-1.5 flex flex-wrap gap-1">
+                            {API_PRESETS.map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => patchProvider("base_url", preset.url)}
+                                className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10px] text-ink-muted hover:border-coral hover:text-coral"
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </span>
+                        </label>
+                        <div>
+                          <label htmlFor="llm-api-key" className="field-label">
+                            API Key（本机脱敏保存）
+                          </label>
+                          <PasswordInput
+                            id="llm-api-key"
+                            value={currentProviderCfg.api_key}
+                            onChange={(v) => patchProvider("api_key", v)}
+                            placeholder="sk-..."
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <label className="block">
+                        <span className="field-label">CLI 可执行路径（留空自动探测 PATH）</span>
+                        <input
+                          className="field-input font-mono text-xs"
+                          placeholder={currentProbe?.executable || "由服务端 PATH 自动探测"}
+                          value={currentProviderCfg.executable}
+                          onChange={(e) => patchProvider("executable", e.target.value)}
+                        />
+                      </label>
+                    )}
+
+                    {editingProvider === "traecli" && (
+                      <label className="block">
+                        <span className="field-label">CLI Profile（可选 -p 参数）</span>
+                        <input
+                          className="field-input font-mono text-xs"
+                          value={currentProviderCfg.profile}
+                          placeholder="留空忽略用户配置"
+                          onChange={(e) => patchProvider("profile", e.target.value)}
+                        />
+                      </label>
+                    )}
+
+                    {editingProvider !== "llm_api" && (
+                      <label className="block">
+                        <span className="field-label">附加参数（安全白名单）</span>
+                        <select
+                          className="field-input font-mono text-xs"
+                          value={(currentProviderCfg.extra_args || []).join(" ")}
+                          onChange={(e) =>
+                            patchProvider(
+                              "extra_args",
+                              e.target.value ? e.target.value.split(" ") : []
+                            )
+                          }
+                        >
+                          <option value="">使用默认值</option>
+                          {(editingProvider === "antigravity"
+                            ? [
+                                "--effort low",
+                                "--effort medium",
+                                "--effort high",
+                                "--effort xhigh",
+                                "--effort max",
+                              ]
+                            : ["--color never", "--color auto"]
+                          ).map((flag) => (
+                            <option key={flag} value={flag}>
+                              {flag}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                    <label className="block">
+                      <span className="field-label">超时（秒）</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={1200}
+                        className="field-input font-mono tabular-nums"
+                        value={currentProviderCfg.timeout_s}
+                        onChange={(e) => patchProvider("timeout_s", Number(e.target.value))}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="field-label">串行冷却（秒）</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={120}
+                        className="field-input font-mono tabular-nums"
+                        value={currentProviderCfg.cooldown_s}
+                        onChange={(e) => patchProvider("cooldown_s", Number(e.target.value))}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="field-label">最大重试（0–2）</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={2}
+                        className="field-input font-mono tabular-nums"
+                        value={currentProviderCfg.retries}
+                        onChange={(e) => patchProvider("retries", Number(e.target.value))}
+                      />
+                    </label>
+                    {editingProvider === "llm_api" && (
+                      <label className="block">
+                        <span className="field-label">温度（Temperature）</span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={0}
+                          max={2}
+                          className="field-input font-mono tabular-nums"
+                          value={currentProviderCfg.temperature}
+                          onChange={(e) => patchProvider("temperature", Number(e.target.value))}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Algorithm & AI Scoring Collaboration Mode */}
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-bold text-ink">算法与 AI 评分协同方式</h3>
+                  <p className="mt-0.5 text-xs text-ink-subtle">
+                    使用 LLM API 或本地 CLI 引擎时生效；每次评估都会额外注入零心算配速事实表、近 5 次同类型对比与上次教练建议记忆。
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-ink-muted">
+                  基线预设：{ai.providers.local_algo?.model || "balanced_v1"}
+                </span>
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="算法与 AI 评分协同方式"
+                className="grid grid-cols-1 md:grid-cols-3 gap-2.5"
+              >
+                {COLLABORATION_MODES.map((mode) => {
+                  const selected = (ai.collaboration_mode || "algo_anchored") === mode.value;
+                  return (
+                    <button
+                      key={mode.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setAI({ ...ai, collaboration_mode: mode.value })}
+                      className={`rounded-xl border p-3.5 text-left transition flex flex-col justify-between ${
+                        selected
+                          ? "border-coral bg-coral-soft/50 shadow-card"
+                          : "border-slate-200 bg-slate-50/40 hover:border-slate-300 hover:bg-white"
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-bold text-ink">{mode.title}</span>
+                          <StatusPill tone={selected ? "coral" : "neutral"}>
+                            {mode.badge}
+                          </StatusPill>
+                        </div>
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+                          {mode.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {ai.active === "local_algo" && (
+                <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-ink-subtle">
+                  提示：当前全局生效引擎为「本地专业算法引擎」，所有分数与评语均由本地离线算法直接产出；切换至任意 AI 引擎时，上方协同方式将自动生效。
+                </p>
+              )}
+            </div>
+
+            {/* Coach Persona & Prompt */}
+            <div className="space-y-3">
+              <p className="text-sm font-bold text-ink">私教人设与自定义提示词</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {COACH_PERSONAS.map((persona) => (
+                  <button
+                    key={persona.value}
+                    type="button"
+                    onClick={() => setAI({ ...ai, coach: persona.value })}
+                    className={`rounded-xl border p-3 text-left transition ${
+                      ai.coach === persona.value
+                        ? "border-coral bg-coral-soft/50"
+                        : "border-slate-200 bg-white hover:border-slate-300"
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-ink">{persona.title}</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">
+                      {persona.desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+              <label className="block">
+                <span className="field-label">附加自定义评分指令（可选）</span>
+                <textarea
+                  rows={3}
+                  className="field-input"
+                  placeholder="例如：更看重夏训心率控制，对高温高湿环境下配速略慢适当宽容…"
+                  value={ai.prompt}
+                  onChange={(e) => setAI({ ...ai, prompt: e.target.value })}
+                />
+              </label>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={testingAI}
+                onClick={async () => {
+                  setTestingAI(true);
+                  try {
+                    await command("真实样例已通过 JSON Schema 和评分护栏", async () => {
+                      await saveAI();
+                      await api("/ai/providers/test", "POST", { provider: editingProvider });
+                    });
+                  } finally {
+                    setTestingAI(false);
+                  }
+                }}
+              >
+                <SparklesIcon size={15} />
+                {testingAI ? "正在运行样例校验…" : "保存并测试样例"}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={testingAI}
+                onClick={() =>
+                  command("AI 配置已保存；新任务立即生效", async () => {
+                    await saveAI();
+                  })
+                }
+              >
+                <CheckCircleIcon size={15} />
+                保存引擎配置
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* TAB 3: FEISHU */}
+        {tab === "飞书" && (
+          <>
+            <div className="border-b border-slate-100 pb-4">
+              <h2 className="text-base font-bold text-ink">飞书推送与长连接指令</h2>
+              <p className="mt-0.5 text-xs text-ink-subtle">
+                支持群机器人 Webhook 单向推卡，或自建应用私聊 + WebSocket 长连接收发指令（全程免公网 IP）。
+              </p>
+            </div>
+
+            {/* Channel Mode Radio Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {(
+                [
+                  ["off", "关闭推送", "仅在本地 Web 控制台查看分析结果"],
+                  ["webhook", "群机器人 Webhook", "配置最快，支持加签单向推送交互卡片"],
+                  ["app_bot", "自建应用私聊", "支持私聊战报卡 + 手机发「同步」指令触发"],
+                ] as const
+              ).map(([mode, title, desc]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setFeishu({ ...feishu, mode })}
+                  className={`rounded-xl border p-3.5 text-left transition ${
+                    feishu.mode === mode
+                      ? "border-coral bg-coral-soft/50"
+                      : "border-slate-200 bg-white hover:border-slate-300"
+                  }`}
+                >
+                  <p className="text-xs font-bold text-ink">{title}</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">{desc}</p>
+                </button>
+              ))}
+            </div>
+
+            {feishu.mode === "webhook" && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-4">
+                <div>
+                  <label htmlFor="fs-webhook" className="field-label">
+                    Webhook 推送地址
+                  </label>
+                  <PasswordInput
+                    id="fs-webhook"
+                    value={feishu.webhook}
+                    onChange={(v) => setFeishu({ ...feishu, webhook: v })}
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                  />
+                </div>
+                <div>
+                  <label htmlFor="fs-secret" className="field-label">
+                    安全加签密钥（可选）
+                  </label>
+                  <PasswordInput
+                    id="fs-secret"
+                    value={feishu.signing_secret}
+                    onChange={(v) => setFeishu({ ...feishu, signing_secret: v })}
+                    placeholder="机器人安全设置中的签名校验密钥"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="fs-dashboard-w" className="field-label">
+                    看板详情跳转地址（可选，如局域网或 Tailscale URL）
+                  </label>
+                  <input
+                    id="fs-dashboard-w"
+                    className="field-input font-mono text-xs"
+                    value={feishu.dashboard_url}
+                    placeholder="http://100.x.x.x:8080"
+                    onChange={(e) => setFeishu({ ...feishu, dashboard_url: e.target.value })}
+                  />
+                </div>
+              </div>
+            )}
+
+            {feishu.mode === "app_bot" && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-4">
+                  <label className="block">
+                    <span className="field-label">应用 App ID</span>
+                    <input
+                      className="field-input font-mono text-xs"
+                      value={feishu.app_id}
+                      placeholder="cli_xxxxxxxxxxxx"
+                      onChange={(e) => setFeishu({ ...feishu, app_id: e.target.value })}
+                    />
+                  </label>
+                  <div>
+                    <label htmlFor="fs-app-secret" className="field-label">
+                      应用 App Secret
+                    </label>
+                    <PasswordInput
+                      id="fs-app-secret"
+                      value={feishu.app_secret}
+                      onChange={(v) => setFeishu({ ...feishu, app_secret: v })}
+                      placeholder="应用凭证密钥"
+                    />
+                  </div>
+                  <label className="block">
+                    <span className="field-label">默认接收人 Open ID</span>
+                    <input
+                      className="field-input font-mono text-xs"
+                      value={feishu.open_id}
+                      placeholder="ou_xxxxxxxxxxxx"
+                      onChange={(e) => setFeishu({ ...feishu, open_id: e.target.value })}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="field-label">看板详情跳转地址（可选）</span>
+                    <input
+                      className="field-input font-mono text-xs"
+                      value={feishu.dashboard_url}
+                      placeholder="http://100.x.x.x:8080"
+                      onChange={(e) => setFeishu({ ...feishu, dashboard_url: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                {/* Long-connection command panel */}
+                <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <ToggleSwitch
+                      checked={feishu.ws_enabled}
+                      onChange={(checked) => setFeishu({ ...feishu, ws_enabled: checked })}
+                      label="启用飞书长连接消息指令（免公网 IP）"
+                      description="在飞书开发者后台开启「使用长连接接收事件」，订阅 im.message.receive_v1 并发布版本"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                    <span>支持指令：</span>
+                    {["同步", "sync", "拉取最新", "状态", "status", "周报", "weekly", "帮助", "help"].map((cmd) => (
+                      <code
+                        key={cmd}
+                        className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-ink"
+                      >
+                        {cmd}
+                      </code>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="block sm:col-span-2">
+                      <span className="field-label">
+                        允许发送指令的用户 Open ID 白名单（每行一个）
+                      </span>
+                      <textarea
+                        rows={3}
+                        className="field-input font-mono text-xs"
+                        placeholder="ou_xxxxxxxxxxxxxxxx"
+                        value={whitelistText}
+                        onChange={(e) => setWhitelistText(e.target.value)}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="field-label">防连点冷却（秒）</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={86400}
+                        className="field-input font-mono tabular-nums"
+                        value={feishu.cooldown_s}
+                        onChange={(e) => setFeishu({ ...feishu, cooldown_s: Number(e.target.value) })}
+                      />
+                      <span className="mt-1 block text-[11px] text-ink-subtle">
+                        默认 120 秒，防止重复触发佳明拉取
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Weekly / Monthly Scheduled Periodic Report Push (Default OFF) */}
+            <div className="rounded-2xl border border-slate-200/90 bg-slate-50/50 p-4 space-y-4">
+              <div className="flex items-center gap-2">
+                <CalendarIcon size={16} className="text-coral" />
+                <div>
+                  <h3 className="text-xs font-bold text-ink">周报 / 月报定时自动生成与推卡</h3>
+                  <p className="text-[11px] text-ink-subtle">
+                    默认关闭，开启后在独立报告后台队列执行，不阻塞日常 Garmin 同步与打分。
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-3">
+                  <ToggleSwitch
+                    checked={Boolean(feishu.weekly_report_enabled)}
+                    onChange={(checked) =>
+                      setFeishu({ ...feishu, weekly_report_enabled: checked })
+                    }
+                    label="启用定时周报推送"
+                    description="自动汇总本周训练量、80/20 强度与 AI 复盘"
+                  />
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="block">
+                      <span className="field-label">每周推送日</span>
+                      <select
+                        className="field-input text-xs py-1.5"
+                        value={feishu.weekly_report_day || "sun"}
+                        disabled={!feishu.weekly_report_enabled}
+                        onChange={(e) =>
+                          setFeishu({
+                            ...feishu,
+                            weekly_report_day: e.target.value as Settings["feishu"]["weekly_report_day"],
+                          })
+                        }
+                      >
+                        {WEEKDAY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="field-label">推送时间</span>
+                      <input
+                        type="time"
+                        className="field-input text-xs py-1.5 font-mono"
+                        value={feishu.weekly_report_time || "21:00"}
+                        disabled={!feishu.weekly_report_enabled}
+                        onChange={(e) =>
+                          setFeishu({ ...feishu, weekly_report_time: e.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-3">
+                  <ToggleSwitch
+                    checked={Boolean(feishu.monthly_report_enabled)}
+                    onChange={(checked) =>
+                      setFeishu({ ...feishu, monthly_report_enabled: checked })
+                    }
+                    label="启用定时月报推送"
+                    description="自动汇总上个完整自然月的趋势与备赛节奏"
+                  />
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="block">
+                      <span className="field-label">每月几号（1–28）</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={28}
+                        className="field-input text-xs py-1.5 font-mono"
+                        value={feishu.monthly_report_day ?? 1}
+                        disabled={!feishu.monthly_report_enabled}
+                        onChange={(e) =>
+                          setFeishu({
+                            ...feishu,
+                            monthly_report_day: Math.max(1, Math.min(28, Number(e.target.value) || 1)),
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="field-label">推送时间</span>
+                      <input
+                        type="time"
+                        className="field-input text-xs py-1.5 font-mono"
+                        value={feishu.monthly_report_time || "09:00"}
+                        disabled={!feishu.monthly_report_enabled}
+                        onChange={(e) =>
+                          setFeishu({ ...feishu, monthly_report_time: e.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={feishu.mode === "off"}
+                onClick={() =>
+                  command("测试卡已入发件箱，请前往同步中心查看投递状态", async () => {
+                    await saveFeishu();
+                    await api("/feishu/test-card", "POST");
+                  })
+                }
+              >
+                <SendIcon size={14} />
+                保存并发送测试卡
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() =>
+                  command("飞书配置已保存", async () => {
+                    await saveFeishu();
+                  })
+                }
+              >
+                <CheckCircleIcon size={15} />
+                保存飞书配置
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* TAB 4: SYSTEM HEALTH & DIAGNOSTICS */}
+        {tab === "系统" && (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex-1 min-w-[240px]">
+                <h2 className="text-base font-bold text-ink">本机健康状态与存储诊断</h2>
+                <p className="mt-0.5 text-xs text-ink-subtle">
+                  单进程默认仅监听 127.0.0.1:8080；导出的诊断包严格脱敏，不包含密钥、密码、原始 GPS 与秒级健康数据。
+                </p>
+              </div>
+              <a
+                href={prefix + "/diagnostics"}
+                download="chasqui-diagnostics.json"
+                className="btn-primary shrink-0"
+              >
+                <DownloadIcon size={15} />
+                导出脱敏诊断 JSON
+              </a>
+            </div>
+
+            {!diag.data ? (
+              <p className="py-6 text-center text-sm text-ink-subtle">正在采集本机运行状态…</p>
+            ) : (
+              <div className="space-y-5">
+                {/* Health KPI Row */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <span className="text-[11px] text-ink-subtle">服务状态</span>
+                    <div className="mt-1">
+                      <StatusPill tone="success" dot>
+                        运行正常 · v{diag.data.health.version}
+                      </StatusPill>
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <span className="text-[11px] text-ink-subtle">本地数据库</span>
+                    <p className="mt-1 font-mono text-sm font-bold text-ink">
+                      {diag.data.health.database}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <span className="text-[11px] text-ink-subtle">磁盘剩余可用</span>
+                    <p className="mt-1 font-mono text-sm font-bold text-ink tabular-nums">
+                      {formatBytes(diag.data.health.free_bytes)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                    <span className="text-[11px] text-ink-subtle">飞书长连接</span>
+                    <div className="mt-1">
+                      <StatusPill tone={statusTone(diag.data.ws)} dot>
+                        {WS_STATUS_LABELS[diag.data.ws] ?? diag.data.ws}
+                      </StatusPill>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Storage breakdown */}
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-ink">本地数据目录占用分布</h3>
+                    <span className="font-mono text-xs text-ink-muted tabular-nums">
+                      合计 {formatBytes(storageEntries.reduce((s, e) => s + e.bytes, 0))}
+                    </span>
+                  </div>
+
+                  {/* Stacked SVG proportional bar */}
+                  <div className="w-full overflow-hidden rounded-full bg-slate-100">
+                    <svg
+                      viewBox="0 0 100 8"
+                      preserveAspectRatio="none"
+                      className="block w-full"
+                      height={8}
+                      aria-hidden="true"
+                    >
+                      {(() => {
+                        let cursor = 0;
+                        return storageEntries.map((item) => {
+                          const x = cursor;
+                          cursor += item.pct;
+                          return (
+                            <rect
+                              key={item.key}
+                              x={x}
+                              y={0}
+                              width={item.pct}
+                              height={8}
+                              fill={item.color}
+                            />
+                          );
+                        });
+                      })()}
+                    </svg>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {storageEntries.map((item) => (
+                      <div key={item.key} className="rounded-xl bg-slate-50 p-3">
+                        <span className="text-[11px] text-ink-subtle">{item.label}</span>
+                        <p className="mt-0.5 font-mono text-sm font-bold text-ink tabular-nums">
+                          {formatBytes(item.bytes)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Single-User Web Password & LAN Security Panel */}
+                <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-coral-soft text-coral">
+                        <LockIcon size={16} />
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-ink">控制台访问密码与局域网安全</h3>
+                        <p className="text-xs text-ink-subtle mt-0.5">
+                          监听非回环地址（如局域网 NAS / Tailscale）前必须开启；修改密码或退出将立即作废所有旧登录 Cookie。
+                        </p>
+                      </div>
+                    </div>
+                    <StatusPill tone={authSession.data?.enabled ? "success" : "neutral"} dot className="shrink-0">
+                      {authSession.data?.enabled ? "密码保护已开启" : "仅本机免密访问"}
+                    </StatusPill>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {authSession.data?.enabled && (
+                      <div>
+                        <label htmlFor="auth-current-pwd" className="field-label">
+                          当前密码
+                        </label>
+                        <PasswordInput
+                          id="auth-current-pwd"
+                          value={currentPwd}
+                          onChange={setCurrentPwd}
+                          placeholder="输入当前访问密码"
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <label htmlFor="auth-new-pwd" className="field-label">
+                        {authSession.data?.enabled ? "新访问密码（≥ 8 位）" : "设置访问密码（≥ 8 位）"}
+                      </label>
+                      <PasswordInput
+                        id="auth-new-pwd"
+                        value={newPwd}
+                        onChange={setNewPwd}
+                        placeholder="至少 8 位字符"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="auth-confirm-pwd" className="field-label">
+                        确认新密码
+                      </label>
+                      <PasswordInput
+                        id="auth-confirm-pwd"
+                        value={confirmPwd}
+                        onChange={setConfirmPwd}
+                        placeholder="再次输入新密码"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <p className="text-[11px] text-ink-subtle">
+                      远程访问建议通过 <code className="font-mono text-ink">Tailscale Serve (HTTPS)</code> 或反向代理 TLS 转发至 <code className="font-mono text-ink">127.0.0.1:8080</code>。
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {authSession.data?.enabled && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-secondary py-1.5 px-3 text-xs"
+                            onClick={() =>
+                              command("已作废全部会话并退出登录", async () => {
+                                await api("/auth/logout", "POST");
+                                window.location.reload();
+                              })
+                            }
+                          >
+                            <LogOutIcon size={13} />
+                            退出全部设备
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-danger py-1.5 px-3 text-xs"
+                            disabled={!currentPwd}
+                            onClick={() =>
+                              command("已关闭控制台密码保护", async () => {
+                                await api("/auth/password", "PUT", {
+                                  enabled: false,
+                                  current_password: currentPwd,
+                                });
+                                setCurrentPwd("");
+                                setNewPwd("");
+                                setConfirmPwd("");
+                              })
+                            }
+                          >
+                            关闭密码保护
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-primary py-1.5 px-3.5 text-xs"
+                        disabled={!newPwd || newPwd.length < 8}
+                        onClick={() =>
+                          command(
+                            authSession.data?.enabled
+                              ? "访问密码已更新，旧设备 Cookie 已作废"
+                              : "控制台访问密码已启用",
+                            async () => {
+                              if (newPwd !== confirmPwd) {
+                                throw new Error("两次输入的新密码不一致");
+                              }
+                              await api("/auth/password", "PUT", {
+                                enabled: true,
+                                new_password: newPwd,
+                                current_password: currentPwd || null,
+                              });
+                              setCurrentPwd("");
+                              setNewPwd("");
+                              setConfirmPwd("");
+                            }
+                          )
+                        }
+                      >
+                        <LockIcon size={13} />
+                        {authSession.data?.enabled ? "更新访问密码" : "启用访问密码"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Task breakdown & recent sanitized events */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-2.5">
+                    <h3 className="text-xs font-bold text-ink">历史任务状态统计</h3>
+                    {diag.data.tasks.length === 0 ? (
+                      <p className="text-xs text-ink-subtle">暂无任务记录</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {diag.data.tasks.map((t) => (
+                          <StatusPill key={t.status} tone={statusTone(t.status)} dot>
+                            {STATES[t.status] ?? t.status} · {t.count}
+                          </StatusPill>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 flex items-start gap-2.5 text-xs text-ink-muted">
+                    <ShieldIcon size={16} className="mt-0.5 text-emerald-600" />
+                    <div className="space-y-1 leading-relaxed">
+                      <p className="font-bold text-ink">本地隐私安全边界</p>
+                      <p>
+                        凭据存储于 <code className="font-mono text-ink">data/credentials/</code>（权限 0700/0600），API 读取自动掩码，CLI 强制在只读空目录隔离运行。
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {diag.data.recent_events.length > 0 && (
+                  <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
+                    <summary className="cursor-pointer font-semibold text-ink-muted">
+                      查看最近 {diag.data.recent_events.length} 条脱敏任务事件
+                    </summary>
+                    <div className="mt-3 max-h-56 overflow-y-auto thin-scroll space-y-1.5 font-mono text-[11px]">
+                      {diag.data.recent_events.map((ev, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-start gap-2 border-b border-slate-100 pb-1.5"
+                        >
+                          <span className="text-ink-subtle shrink-0">
+                            {formatDateTime(ev.created_at)}
+                          </span>
+                          <span className="rounded bg-slate-100 px-1.5 text-ink shrink-0">
+                            {ev.event_type}
+                          </span>
+                          <span className="text-ink-muted break-all">{ev.payload_json}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

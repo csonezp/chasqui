@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chasqui"
+version = "0.2.0"
+description = "Local Garmin CN running analysis console"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115", "uvicorn>=0.30", "apscheduler>=3.10,<4", "pydantic>=2.7,<3",
+  "httpx>=0.27,<1", "fitdecode>=0.11,<0.12", "garminconnect==0.3.23",
+  "lark-oapi==1.10.0", "python-multipart>=0.0.20", "ijson>=3.3,<4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[project.scripts]
+chasqui = "chasqui.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+chasqui = ["db/*.sql"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 112
+
+[tool.ruff.lint.per-file-ignores]
+"src/chasqui/garmin/password_auth.py" = ["BLE001"]
+"src/chasqui/feishu/sender.py" = ["BLE001"]
+"src/chasqui/feishu/ws_listener.py" = ["BLE001"]
+"src/chasqui/scoring/engine.py" = ["BLE001"]
+"src/chasqui/server/app.py" = ["BLE001"]
+"src/chasqui/server/task_manager.py" = ["BLE001"]

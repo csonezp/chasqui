@@ -1,0 +1,83 @@
+import json
+
+import pytest
+from conftest import FakeExecutor, seed
+
+from chasqui.scoring.engine import Engine, NeedsAI
+from chasqui.server.task_manager import Context, TaskManager
+
+
+def prepare(store, kind="full_replay", params=None):
+    fake = FakeExecutor()
+    manager = TaskManager(store, None, None, Engine(store, fake))
+    identity = manager.submit(kind, params)["task_id"]
+    return fake, manager, Context(manager, identity)
+
+
+def test_causal_freeze_resume_publish(store, tmp_path):
+    ids = seed(store, tmp_path, 4)
+    fake, manager, ctx = prepare(store)
+    manager.engine.score(ctx, "full_replay", None, {})
+    first = store.one("SELECT scoring_run_id FROM scoring_runs")["scoring_run_id"]
+    second = Context(manager, manager.submit("full_replay")["task_id"])
+    fake.calls.clear()
+    fake.fail_at = ids[2]
+    with pytest.raises(NeedsAI):
+        manager.engine.score(second, "full_replay", None, {})
+    assert [key for _, key in fake.calls] == ids[:3]
+    assert (
+        store.one(
+            "SELECT count(*) n FROM activity_evaluations WHERE is_current=1 AND scoring_run_id=?", (first,)
+        )["n"]
+        == 4
+    )
+    store.update("ai", {"active": "codex"})
+    seed(store, tmp_path, 5)
+    fake.fail_at = None
+    fake.calls.clear()
+    manager.engine.score(second, "full_replay", None, {})
+    assert fake.calls == [("llm_api", ids[2]), ("llm_api", ids[3])]
+    assert (
+        store.one(
+            "SELECT count(*) n FROM activity_evaluations WHERE is_current=1 AND scoring_run_id=?", (first,)
+        )["n"]
+        == 0
+    )
+    current = store.rows("SELECT road_ability_score FROM ability_snapshots WHERE is_current=1 ORDER BY rowid")
+    assert [row["road_ability_score"] for row in current] == [60, 60.5, 61, 61.5]
+
+
+def test_window_and_only_one(store, tmp_path):
+    ids = seed(store, tmp_path, 10)
+    fake, manager, ctx = prepare(store)
+    manager.engine.score(ctx, "full_replay", None, {"granularity": "window_batch", "window_size": 5})
+    assert [identity for _, identity in fake.calls] == ids
+    ctx = Context(
+        manager, manager.submit("single", {"activity_id": ids[2], "recalibrate_fit": True})["task_id"]
+    )
+    row = store.one("SELECT * FROM background_tasks WHERE task_id=?", (ctx.task_id,))
+    fake.calls.clear()
+    manager.execute(ctx, row)
+    assert fake.calls == [("llm_api", ids[2])]
+    latest = store.one("SELECT * FROM scoring_runs ORDER BY rowid DESC")
+    assert json.loads(latest["frozen_activity_ids_json"]) == [ids[2]]
+    assert store.one("SELECT count(*) n FROM activity_metrics WHERE is_current=1")["n"] == 10
+
+
+def test_invalid_window_retries_without_partial_curve(store, tmp_path):
+    ids = seed(store, tmp_path, 5)
+    store.update("ai", {"providers": {"llm_api": {"retries": 2, "cooldown_s": 0}}})
+    fake, manager, ctx = prepare(store)
+    original = fake.call
+
+    def reorder(*args):
+        value = original(*args)
+        value.items.reverse()
+        return value
+
+    fake.call = reorder
+    with pytest.raises(NeedsAI):
+        manager.engine.score(ctx, "full_replay", None, {"granularity": "window_batch", "window_size": 5})
+    assert [identity for _, identity in fake.calls] == ids * 3
+    assert store.one("SELECT count(*) n FROM activity_evaluations")["n"] == 0
+    assert store.one("SELECT count(*) n FROM ability_snapshots")["n"] == 0

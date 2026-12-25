@@ -1,0 +1,57 @@
+# Local credentials and configuration
+data/
+credentials/
+secrets.json
+secrets.json.*
+cli-home/
+.env
+.env.*
+!/.env.example
+*.key
+*.pem
+
+# Runtime files, including when CHASQUI_DATA is not named data
+raw_fit/
+raw_json/
+parsed_series/
+uploads_tmp/
+ai_workdir/
+logs/
+.service.lock
+*.log
+*.db*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Private activity exports and backups
+DI_CONNECT/
+*summarizedActivities*.json
+*.[Ff][Ii][Tt]
+*.[Ff][Ii][Tt].gz
+*.[Gg][Pp][Xx]
+*.[Tt][Cc][Xx]
+backups/
+*.zip
+*.tar
+*.tar.*
+*.tgz
+
+# Dependencies, build output and local tooling
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
+*.egg-info/
+.ruff_cache/
+.coverage
+htmlcov/
+/build/
+/dist/
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+web/test-results/
+web/playwright-report/

@@ -1,0 +1,150 @@
+import base64
+import hashlib
+import hmac
+import json
+import threading
+import time
+from uuid import NAMESPACE_URL, uuid5
+
+import httpx
+
+from chasqui.config import PublicError, dump, now
+from chasqui.feishu.cards import make_card
+
+
+class Outbox:
+    def __init__(self, store, transport=None):
+        self.store, self.transport = store, transport
+        self.stop_event = threading.Event()
+
+    def start(self):
+        with self.store.write() as conn:
+            conn.execute(
+                "UPDATE notification_outbox SET status='uncertain',last_error='发送中断，待确认' WHERE status='sending'"
+            )
+        self.thread = threading.Thread(target=self.work, daemon=True, name="chasqui-outbox")
+        self.thread.start()
+
+    def work(self):
+        while not self.stop_event.is_set():
+            if not self.send_one():
+                self.stop_event.wait(1)
+
+    def send_one(self):
+        with self.store.write() as conn:
+            row = conn.execute(
+                """SELECT * FROM notification_outbox WHERE status='pending' OR
+                (status='failed' AND attempt_count<3 AND retry_at>0 AND retry_at<=?) ORDER BY id LIMIT 1""",
+                (time.time(),),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute(
+                "UPDATE notification_outbox SET status='sending',attempt_count=attempt_count+1 WHERE id=?",
+                (row["id"],),
+            )
+        status, error, retry = "sent", None, 0
+        try:
+            config = self.store.settings("feishu")
+            if config["mode"] != row["channel_mode"]:
+                raise PublicError("通知渠道已变更，请核对后重发")
+            payload = json.loads(row["payload_json"])
+            if row["channel_mode"] == "webhook":
+                url = self.store.files.secret(config["webhook"])
+                if not url:
+                    raise PublicError("未配置 Webhook")
+                body = {
+                    "msg_type": "interactive",
+                    "card": make_card(row["card_type"], payload, config["dashboard_url"]),
+                }
+                secret = self.store.files.secret(config["signing_secret"])
+                if secret:
+                    timestamp = str(int(time.time()))
+                    body.update(
+                        timestamp=timestamp,
+                        sign=base64.b64encode(
+                            hmac.new((timestamp + "\n" + secret).encode(), b"", hashlib.sha256).digest()
+                        ).decode(),
+                    )
+                with httpx.Client(transport=self.transport, timeout=15) as client:
+                    response = client.post(url, json=body)
+                    response.raise_for_status()
+                    try:
+                        receipt = response.json()
+                    except ValueError:
+                        raise httpx.ReadError("unrecognized delivery receipt") from None
+                    if not isinstance(receipt, dict) or not ({"code", "StatusCode"} & receipt.keys()):
+                        raise httpx.ReadError("unknown delivery receipt")
+                    if receipt.get("code", receipt.get("StatusCode")) != 0:
+                        raise PublicError("飞书未接受卡片，请检查配置")
+            else:
+                self.send_app(config, row, payload)
+        except (httpx.ReadTimeout, httpx.ReadError, httpx.WriteTimeout, httpx.RemoteProtocolError):
+            status, error = "uncertain", "服务端可能已收到，请人工确认"
+        except PublicError as exc:
+            status, error = "failed", str(exc)
+        except Exception as exc:
+            status, error, retry = (
+                "failed",
+                "投递失败：" + type(exc).__name__,
+                time.time() + 60 * 2 ** row["attempt_count"],
+            )
+        with self.store.write() as conn:
+            conn.execute(
+                "UPDATE notification_outbox SET status=?,last_error=?,sent_at=?,retry_at=? WHERE id=?",
+                (status, error, now() if status == "sent" else None, retry, row["id"]),
+            )
+        return True
+
+    def send_app(self, config, row, payload):
+        import lark_oapi as lark
+        from lark_oapi.api.im.v1 import (
+            CreateMessageRequest,
+            CreateMessageRequestBody,
+            ReplyMessageRequest,
+            ReplyMessageRequestBody,
+        )
+
+        secret = self.store.files.secret(config["app_secret"])
+        if not config["app_id"] or not secret:
+            raise PublicError("自建应用凭据未配置")
+        client = (
+            lark.Client.builder()
+            .app_id(config["app_id"])
+            .app_secret(secret)
+            .timeout(15)
+            .log_level(lark.LogLevel.ERROR)
+            .build()
+        )
+        token = str(uuid5(NAMESPACE_URL, row["biz_key"]))
+        if row["card_type"] == "reply":
+            request = (
+                ReplyMessageRequest.builder()
+                .message_id(payload["message_id"])
+                .request_body(
+                    ReplyMessageRequestBody.builder()
+                    .msg_type("text")
+                    .content(dump({"text": payload["text"]}))
+                    .uuid(token)
+                    .build()
+                )
+                .build()
+            )
+            response = client.im.v1.message.reply(request)
+        else:
+            request = (
+                CreateMessageRequest.builder()
+                .receive_id_type("open_id")
+                .request_body(
+                    CreateMessageRequestBody.builder()
+                    .receive_id(config["open_id"])
+                    .msg_type("interactive")
+                    .content(dump(make_card(row["card_type"], payload, config["dashboard_url"])))
+                    .uuid(token)
+                    .build()
+                )
+                .build()
+            )
+            response = client.im.v1.message.create(request)
+        if not response.success():
+            raise PublicError("飞书拒绝请求，错误码 " + str(response.code))

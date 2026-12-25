@@ -1,0 +1,831 @@
+import gzip
+import json
+import math
+import time
+from datetime import date, timedelta
+from uuid import uuid4
+
+from pydantic import ValidationError
+
+from chasqui.ai.local_algo import PRESETS, score_local
+from chasqui.ai.providers import BASE_PROMPT
+from chasqui.ai.schemas import (
+    BaselineReportOutput,
+    ReviewOnlyOutput,
+    SingleEvaluationOutput,
+    WindowBatchEvaluationOutput,
+    WindowBatchReviewOnlyOutput,
+)
+from chasqui.config import PublicError, atomic_write, dump, now
+from chasqui.db.repositories import enqueue_card
+from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate
+from chasqui.fit.parser import read_fit
+from chasqui.garmin.dedup import digest
+
+ORDER = "start_time_local,start_time_utc,activity_id"
+
+
+class NeedsAI(PublicError):
+    pass
+
+
+def load_history(rows):
+    acute = chronic = daily = 0
+    previous = None
+    result = {}
+    for row in rows:
+        day = date.fromisoformat(row["start_time_local"][:10])
+        if previous and previous != day:
+            gap = (day - previous).days
+            acute = (acute * math.exp(-1 / 7) + daily * (-math.expm1(-1 / 7))) * math.exp(-(gap - 1) / 7)
+            chronic = (chronic * math.exp(-1 / 42) + daily * (-math.expm1(-1 / 42))) * math.exp(-(gap - 1) / 42)
+            daily = 0
+        load = row["training_load"]
+        daily += load or 0
+        atl = acute * math.exp(-1 / 7) + daily * (-math.expm1(-1 / 7))
+        ctl = chronic * math.exp(-1 / 42) + daily * (-math.expm1(-1 / 42))
+        result[row["activity_id"]] = {
+            "atl_snapshot": atl if load is not None else None,
+            "ctl_snapshot": ctl if load is not None else None,
+            "tsb_snapshot": ctl - atl if load is not None else None,
+            "load_missing": load is None,
+        }
+        previous = day
+    return result
+
+
+def persist_loads(store):
+    rows = store.rows(f"""SELECT a.activity_id,a.start_time_local,m.calibration_version,
+        json_extract(m.metrics_json,'$.training_load') training_load FROM activities a
+        JOIN activity_metrics m USING(activity_id) WHERE m.is_current=1 AND a.status NOT IN
+        ('ignored_short','conflict','error') ORDER BY {ORDER}""")
+    loads = load_history(rows)
+    for start in range(0, len(rows), 100):
+        with store.write() as conn:
+            for row in rows[start : start + 100]:
+                item = loads[row["activity_id"]]
+                conn.execute(
+                    """UPDATE activity_metrics SET metrics_json=json_set(metrics_json,
+                    '$.atl_snapshot',?,'$.ctl_snapshot',?,'$.tsb_snapshot',?) WHERE activity_id=? AND calibration_version=?""",
+                    (
+                        item["atl_snapshot"],
+                        item["ctl_snapshot"],
+                        item["tsb_snapshot"],
+                        row["activity_id"],
+                        row["calibration_version"],
+                    ),
+                )
+
+
+def _fmt_pace_str(sec_per_km):
+    if sec_per_km is None or sec_per_km <= 0:
+        return None
+    rounded = round(sec_per_km)
+    return f"{rounded // 60}:{rounded % 60:02d}/km"
+
+
+def _fmt_dur_str(seconds):
+    if seconds is None or seconds < 0:
+        return None
+    total = round(seconds)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _build_precomputed_facts(item, metrics, prior_same_type):
+    dist_km = round((item["calibrated_distance_m"] or 0.0) / 1000.0, 2)
+    avg_pace = metrics.get("avg_pace_s_per_km")
+    if avg_pace is None and dist_km > 0 and item["moving_duration_s"]:
+        avg_pace = item["moving_duration_s"] / dist_km
+    avg_gap = metrics.get("avg_gap_s_per_km")
+    zones = metrics.get("hr_zones_s")
+    hr_zones_pct = None
+    if isinstance(zones, list) and len(zones) == 5 and sum(zones) > 0:
+        total_z = sum(zones)
+        hr_zones_pct = [round(z * 100.0 / total_z, 1) for z in zones]
+
+    recent5 = prior_same_type[-5:]
+    vs_recent = None
+    if recent5:
+        paces = [e["avg_pace_s_per_km"] for e in recent5 if e.get("avg_pace_s_per_km")]
+        hrs = [e["avg_hr"] for e in recent5 if e.get("avg_hr")]
+        efs = [e["efficiency_factor"] for e in recent5 if e.get("efficiency_factor")]
+        dists = [(e["calibrated_distance_m"] or 0.0) / 1000.0 for e in recent5]
+        mean_pace = sum(paces) / len(paces) if paces else None
+        mean_hr = sum(hrs) / len(hrs) if hrs else None
+        mean_ef = sum(efs) / len(efs) if efs else None
+        cur_hr = metrics.get("avg_hr")
+        cur_ef = metrics.get("efficiency_factor")
+        vs_recent = {
+            "sample_count": len(recent5),
+            "avg_distance_recent_km": round(sum(dists) / len(dists), 2),
+            "avg_pace_recent_fmt": _fmt_pace_str(mean_pace),
+            "pace_diff_s_per_km": round(avg_pace - mean_pace, 1) if avg_pace and mean_pace else None,
+            "avg_hr_recent": round(mean_hr, 1) if mean_hr else None,
+            "hr_diff_bpm": round(cur_hr - mean_hr, 1) if cur_hr and mean_hr else None,
+            "avg_ef_recent": round(mean_ef, 2) if mean_ef else None,
+            "ef_diff_pct": round(((cur_ef - mean_ef) / mean_ef) * 100.0, 1)
+            if cur_ef and mean_ef and mean_ef > 0
+            else None,
+        }
+
+    return {
+        "date": item["start_time_local"][:10],
+        "distance_km": dist_km,
+        "moving_duration_fmt": _fmt_dur_str(item["moving_duration_s"]),
+        "avg_pace_fmt": _fmt_pace_str(avg_pace),
+        "avg_gap_fmt": _fmt_pace_str(avg_gap),
+        "elevation_gain_m": round(item["elevation_gain_m"] or 0.0, 1),
+        "hr_zones_pct": hr_zones_pct,
+        "missing_sensor_fields": sorted((metrics.get("missing_fields") or {}).keys()),
+        "vs_recent_5_same_type": vs_recent,
+    }
+
+
+def _baseline_brief(base_out: dict, preset: str, locked: bool) -> dict:
+    return {
+        "preset": preset,
+        "locked_scores": locked,
+        "run_type_inferred": base_out["run_type_inferred"],
+        "run_type_label_zh": base_out["run_type_label_zh"],
+        "single_scores": base_out["single_scores"],
+        "overall_scores_update": base_out["overall_scores_update"],
+    }
+
+
+def guard(output, previous, trail_count, algo_baseline=None, collaboration_mode="pure_ai", road_weights=None):
+    result = output.model_dump(by_alias=True) if hasattr(output, "model_dump") else output
+    overall, scores = result["overall_scores_update"], result["single_scores"]
+    for key in ("road_ability_score", "trail_ability_score", "road_delta", "trail_delta"):
+        overall[key] = round(overall[key], 1)
+    for group in (overall["road_five_dimensions"], overall["trail_breakdown"], scores["quality_breakdown"]):
+        for key in group:
+            group[key] = round(group[key], 1)
+    for key in ("ability_score", "ability_score_road_equiv", "quality_score"):
+        scores[key] = round(scores[key], 1)
+    critical = result["run_type_inferred"] in {"race", "test", "time_trial", "trail_race", "long_trail"}
+    lower, upper = (-2, 3) if critical else (-1.5, 1.5)
+    for axis in ("road", "trail"):
+        total, delta = axis + "_ability_score", axis + "_delta"
+        diff = round(overall[total] - previous[total], 1) if previous else 0
+        if abs(diff - overall[delta]) > 0.051 or not lower <= diff <= upper:
+            raise ValueError(f"{axis}_delta 与前一快照或变化幅度不符")
+    dims = overall["road_five_dimensions"]
+    rw = road_weights or PRESETS["balanced_v1"]["road_weights"]
+    weighted_road = sum(rw[k] * dims[k] for k in rw)
+    if abs(weighted_road - overall["road_ability_score"]) > 2.5:
+        raise ValueError("路跑五维加权分与 road_ability_score 偏差过大")
+    if (
+        result["run_type_inferred"] in {"recovery", "recovery_run", "easy", "easy_run"}
+        and scores["quality_score"] >= 75
+        and overall["road_delta"] < 0
+    ):
+        raise ValueError("优质恢复跑不得因慢配速降低路跑总分")
+    if trail_count < 2:
+        overall["trail_confidence"] = "low"
+    if algo_baseline and collaboration_mode == "algo_anchored":
+        base_s = algo_baseline["single_scores"]
+        base_o = algo_baseline["overall_scores_update"]
+        if abs(scores["ability_score"] - base_s["ability_score"]) > 8.0:
+            raise ValueError("单次能力分偏离本地算法基线超过 ±8.0 分")
+        if abs(scores["quality_score"] - base_s["quality_score"]) > 12.0:
+            raise ValueError("单次执行质量分偏离本地算法基线超过 ±12.0 分")
+        if previous is None:
+            if abs(overall["road_ability_score"] - base_o["road_ability_score"]) > 8.0:
+                raise ValueError("冷启动路跑总分偏离本地算法基线超过 ±8.0 分")
+            if abs(overall["trail_ability_score"] - base_o["trail_ability_score"]) > 8.0:
+                raise ValueError("冷启动越野总分偏离本地算法基线超过 ±8.0 分")
+        else:
+            if abs(overall["road_delta"] - base_o["road_delta"]) > 2.0:
+                raise ValueError("路跑单次变化幅度偏离本地算法基线超过 ±2.0 分")
+            if abs(overall["trail_delta"] - base_o["trail_delta"]) > 2.0:
+                raise ValueError("越野单次变化幅度偏离本地算法基线超过 ±2.0 分")
+    return result
+
+
+class Engine:
+    def __init__(self, store, executor):
+        self.store, self.executor = store, executor
+
+    def freeze(self, ctx, mode, ids, params):
+        old = self.store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (ctx.task_id,))
+        if old["scoring_run_id"]:
+            return old["scoring_run_id"]
+        rows = self.store.rows(f"""SELECT a.*,
+            json_extract(m.metrics_json,'$.training_load') training_load,
+            json_extract(m.metrics_json,'$.avg_pace_s_per_km') avg_pace_s_per_km,
+            json_extract(m.metrics_json,'$.avg_hr') avg_hr,
+            json_extract(m.metrics_json,'$.efficiency_factor') efficiency_factor,
+            json_extract(m.metrics_json,'$.aerobic_decoupling_pct') aerobic_decoupling_pct,
+            json_extract(m.metrics_json,'$.best_mmp_vdot') best_mmp_vdot,
+            e.output_json previous_output FROM activities a JOIN activity_metrics m USING(activity_id)
+            LEFT JOIN activity_evaluations e ON e.activity_id=a.activity_id AND e.is_current=1
+            WHERE m.is_current=1 AND a.status NOT IN ('ignored_short','conflict','error') ORDER BY {ORDER}""")
+        wanted = set(ids or [])
+        ai, profile = self.store.settings("ai"), self.store.settings("profile")
+        collab_mode = "local_algo" if ai["active"] == "local_algo" else ai.get("collaboration_mode", "algo_anchored")
+        local_model = (ai["providers"].get("local_algo") or {}).get("model") or "balanced_v1"
+        config = {
+            "provider": ai["active"],
+            "provider_config": ai["providers"][ai["active"]],
+            "collaboration_mode": collab_mode,
+            "local_algo_model": local_model,
+            "profile": profile,
+            "coach": ai["coach"],
+            "prompt": ai["prompt"],
+            "recalibrate": params.get("recalibrate_fit", False),
+            "prompt_hash": digest([BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model]),
+            "version": CALIBRATION_VERSION,
+            "window_size": params.get("window_size", 5),
+        }
+        if rows and rows[-1]["previous_output"]:
+            config["previous_latest"] = json.loads(rows[-1]["previous_output"])["overall_scores_update"]
+        selected = [row["activity_id"] for row in rows if ids is None or row["activity_id"] in wanted]
+        frozen = []
+        for row in rows:
+            item = {
+                key: row[key]
+                for key in (
+                    "activity_id",
+                    "start_time_local",
+                    "start_time_utc",
+                    "run_subtype",
+                    "title",
+                    "calibrated_distance_m",
+                    "moving_duration_s",
+                    "elevation_gain_m",
+                    "calibration_version",
+                    "raw_fit_path",
+                    "summary_json",
+                    "training_load",
+                    "avg_pace_s_per_km",
+                    "avg_hr",
+                    "efficiency_factor",
+                    "aerobic_decoupling_pct",
+                    "best_mmp_vdot",
+                )
+            }
+            item["previous_output"] = json.loads(row["previous_output"]) if row["previous_output"] else None
+            frozen.append(item)
+        run_id = uuid4().hex
+        with self.store.write() as conn:
+            conn.execute(
+                """INSERT INTO scoring_runs(scoring_run_id,run_mode,granularity,frozen_activity_ids_json,
+                frozen_config_json,frozen_inputs_json,status,started_at) VALUES(?,?,?,?,?,?,'running',?)""",
+                (
+                    run_id,
+                    mode,
+                    params.get("granularity", "per_item"),
+                    dump(selected),
+                    dump(config),
+                    dump(frozen),
+                    now(),
+                ),
+            )
+            conn.execute(
+                "UPDATE background_tasks SET scoring_run_id=?,total_items=?,processed_items=0 WHERE task_id=?",
+                (run_id, len(selected), ctx.task_id),
+            )
+        return run_id
+
+    def metrics(self, run_id, item, config):
+        identity = item["activity_id"]
+        if config["recalibrate"]:
+            stage = self.store.one(
+                "SELECT * FROM scoring_calibrations WHERE scoring_run_id=? AND activity_id=?",
+                (run_id, identity),
+            )
+            if not stage:
+                parsed = read_fit(self.store.files.root / item["raw_fit_path"])
+                result = calibrate(parsed, json.loads(item["summary_json"]), config["profile"])
+                revision = (
+                    CALIBRATION_VERSION
+                    + ":"
+                    + digest([item["calibration_version"], config["profile"], run_id])[:20]
+                )
+                rev_slug = revision.split(":")[1]
+                series = f"parsed_series/{identity}-{rev_slug}.json"
+                full_series = f"parsed_series/{identity}-{rev_slug}.full.json.gz"
+                atomic_write(self.store.files.root / series, dump(result.pop("series")).encode())
+                atomic_write(
+                    self.store.files.root / full_series,
+                    gzip.compress(dump(result.pop("full_series")).encode(), compresslevel=5),
+                )
+                metrics = result.pop("metrics")
+                result.update(
+                    series=series,
+                    full_series=full_series,
+                    gain=metrics["elevation_gain_m"],
+                    loss=metrics["elevation_loss_m"],
+                )
+                with self.store.write() as conn:
+                    conn.execute(
+                        "INSERT INTO activity_metrics VALUES(?,?,?,0)", (identity, revision, dump(metrics))
+                    )
+                    conn.execute(
+                        "INSERT INTO scoring_calibrations VALUES(?,?,?,?)",
+                        (run_id, identity, revision, dump(result)),
+                    )
+                return metrics
+            version = stage["revision"]
+        else:
+            version = item["calibration_version"]
+        return json.loads(
+            self.store.one(
+                "SELECT metrics_json FROM activity_metrics WHERE activity_id=? AND calibration_version=?",
+                (identity, version),
+            )["metrics_json"]
+        )
+
+    def ask(self, config, payload, schema, validate, ctx):
+        hint = ""
+        provider = config["provider_config"]
+        for attempt in range(provider["retries"] + 1):
+            ctx.check()
+            started = time.monotonic()
+            try:
+                result = self.executor.call(
+                    config["provider"],
+                    provider,
+                    dump(
+                        {
+                            "coach": config["coach"],
+                            "instructions": config["prompt"],
+                            "data": payload,
+                            "correction": hint,
+                        }
+                    ),
+                    schema,
+                )
+                checked = validate(result)
+                self.store.files.ai_audit(config["provider"], "valid", time.monotonic() - started, attempt + 1)
+                return checked
+            except (ValueError, ValidationError) as exc:
+                self.store.files.ai_audit(
+                    config["provider"], "invalid_output", time.monotonic() - started, attempt + 1
+                )
+                hint = (
+                    "检查 JSON 字段：" + ", ".join(".".join(map(str, err["loc"])) for err in exc.errors()[:8])
+                    if isinstance(exc, ValidationError)
+                    else f"请修正评分护栏校验错误：{exc}"
+                )
+            except Exception:
+                self.store.files.ai_audit(
+                    config["provider"], "provider_error", time.monotonic() - started, attempt + 1
+                )
+                hint = "请按指定 Schema 返回完整 JSON"
+            if attempt < provider["retries"]:
+                ctx.sleep(provider["cooldown_s"])
+        raise NeedsAI("评分未通过：请检查 Provider 配置、配额或返回格式；本轮已保留断点")
+
+    def score(self, ctx, mode, ids, params):
+        run_id = self.freeze(ctx, mode, ids, params)
+        run = self.store.one("SELECT * FROM scoring_runs WHERE scoring_run_id=?", (run_id,))
+        if run["status"] == "published":
+            return
+        config = json.loads(run["frozen_config_json"])
+        selected = json.loads(run["frozen_activity_ids_json"])
+        history = json.loads(run["frozen_inputs_json"])
+        positions = {item["activity_id"]: idx for idx, item in enumerate(history)}
+        staged = {
+            row["activity_id"]: json.loads(row["output_json"])
+            for row in self.store.rows(
+                "SELECT activity_id,output_json FROM activity_evaluations WHERE scoring_run_id=?", (run_id,)
+            )
+        }
+        for identity, output in staged.items():
+            history[positions[identity]]["previous_output"] = output
+        if config["recalibrate"]:
+            for row in self.store.rows(
+                """SELECT c.activity_id,json_extract(m.metrics_json,'$.training_load') training_load
+                FROM scoring_calibrations c JOIN activity_metrics m ON m.activity_id=c.activity_id AND
+                m.calibration_version=c.revision WHERE c.scoring_run_id=?""",
+                (run_id,),
+            ):
+                history[positions[row["activity_id"]]]["training_load"] = row["training_load"]
+        loads = load_history(history)
+        batch_size = config["window_size"] if run["granularity"] == "window_batch" else 1
+        remaining = [identity for identity in selected if identity not in staged]
+        ctx.event("scoring", f"已评分 {len(staged)}/{len(selected)}", len(staged), len(selected))
+        for start in range(0, len(remaining), batch_size):
+            ctx.check()
+            chunk = remaining[start : start + batch_size]
+            inputs = []
+            for identity in chunk:
+                pos = positions[identity]
+                item = history[pos]
+                metrics = self.metrics(run_id, item, config)
+                if config["recalibrate"]:
+                    item["training_load"] = metrics["training_load"]
+                    item["best_mmp_vdot"] = metrics.get("best_mmp_vdot")
+                    loads = load_history(history)
+                day = date.fromisoformat(item["start_time_local"][:10])
+                prior = history[:pos]
+                previous = next(
+                    (
+                        entry["previous_output"]["overall_scores_update"]
+                        for entry in reversed(prior)
+                        if entry["previous_output"]
+                    ),
+                    None,
+                )
+                prev_day = date.fromisoformat(prior[-1]["start_time_local"][:10]) if prior else None
+                days_since_last = max(0, (day - prev_day).days) if prev_day else 0
+                since = (day - timedelta(days=89)).isoformat()
+                window_90d = [entry for entry in history[: pos + 1] if entry["start_time_local"][:10] >= since]
+                count = sum(entry["run_subtype"] == "trail_run" for entry in window_90d)
+                mmp_90d_vals = [
+                    float(entry["best_mmp_vdot"])
+                    for entry in window_90d
+                    if entry["run_subtype"] != "trail_run" and entry.get("best_mmp_vdot")
+                ]
+                since_6w = (day - timedelta(days=41)).isoformat()
+                window_6w = [
+                    entry for entry in history[: pos + 1] if entry["start_time_local"][:10] >= since_6w
+                ]
+                active_weeks = {
+                    date.fromisoformat(entry["start_time_local"][:10]).isocalendar()[:2]
+                    for entry in window_6w
+                }
+                # Foster 14-day training monotony (mean daily load / SD daily load)
+                since_14d = (day - timedelta(days=13)).isoformat()
+                daily_loads_14d = {}
+                for entry in window_6w:
+                    ed = entry["start_time_local"][:10]
+                    if ed >= since_14d and entry.get("training_load") is not None:
+                        daily_loads_14d[ed] = daily_loads_14d.get(ed, 0.0) + float(entry["training_load"])
+                monotony_14d = None
+                if len(daily_loads_14d) >= 3:
+                    vals_14 = [
+                        daily_loads_14d.get((day - timedelta(days=off)).isoformat(), 0.0) for off in range(14)
+                    ]
+                    mean_14 = sum(vals_14) / 14.0
+                    sd_14 = math.sqrt(sum((v - mean_14) ** 2 for v in vals_14) / 14.0)
+                    if sd_14 > 1e-3:
+                        monotony_14d = round(mean_14 / sd_14, 2)
+                atl_v = loads[identity].get("atl_snapshot")
+                ctl_v = loads[identity].get("ctl_snapshot")
+                recent_history_summary = {
+                    "runs_6w": len(window_6w),
+                    "prior_run_count": len(prior),
+                    "days_since_last_run": days_since_last,
+                    "weekly_km_6w": round(
+                        sum(entry["calibrated_distance_m"] for entry in window_6w) / 6000.0, 1
+                    ),
+                    "longest_run_km_6w": round(
+                        max((entry["calibrated_distance_m"] for entry in window_6w), default=0.0) / 1000.0, 1
+                    ),
+                    "weekly_climb_6w": round(
+                        sum((entry.get("elevation_gain_m") or 0) for entry in window_6w) / 6.0, 1
+                    ),
+                    "active_weeks_ratio_6w": round(min(1.0, len(active_weeks) / 6.0), 2),
+                    "rolling_90d_best_mmp_vdot": round(max(mmp_90d_vals), 2) if mmp_90d_vals else None,
+                    "training_monotony_14d": monotony_14d,
+                    "acwr": round(atl_v / ctl_v, 2)
+                    if atl_v is not None and ctl_v is not None and ctl_v >= 5
+                    else None,
+                }
+
+                def excerpt(entry):
+                    prev_out = entry["previous_output"]
+                    prev_review = (prev_out or {}).get("ai_review") or {}
+                    dist_m = entry["calibrated_distance_m"] or 0.0
+                    pace_s = entry.get("avg_pace_s_per_km")
+                    if pace_s is None and dist_m > 0 and entry["moving_duration_s"]:
+                        pace_s = entry["moving_duration_s"] * 1000.0 / dist_m
+                    return {
+                        "activity_id": entry["activity_id"],
+                        "date": entry["start_time_local"][:10],
+                        "title": entry["title"],
+                        "run_subtype": entry["run_subtype"],
+                        "distance_km": round(dist_m / 1000.0, 2),
+                        "calibrated_distance_m": entry["calibrated_distance_m"],
+                        "moving_duration_s": entry["moving_duration_s"],
+                        "pace_fmt": _fmt_pace_str(pace_s),
+                        "avg_hr": round(entry["avg_hr"], 1) if entry.get("avg_hr") else None,
+                        "ef": round(entry["efficiency_factor"], 2) if entry.get("efficiency_factor") else None,
+                        "decoupling_pct": round(entry["aerobic_decoupling_pct"], 1)
+                        if entry.get("aerobic_decoupling_pct") is not None
+                        else None,
+                        "run_type_label_zh": (prev_out or {}).get("run_type_label_zh"),
+                        "single_scores": prev_out["single_scores"] if prev_out else None,
+                        "headline": prev_review.get("headline"),
+                    }
+
+                prior_same_type = [entry for entry in prior if entry["run_subtype"] == item["run_subtype"]]
+                last_scored_entry = next(
+                    (entry for entry in reversed(prior) if entry.get("previous_output")),
+                    None,
+                )
+                last_coach_suggestion = None
+                if last_scored_entry:
+                    last_rev = (last_scored_entry["previous_output"] or {}).get("ai_review") or {}
+                    if last_rev.get("next_workout_suggestion") or last_rev.get("recovery_tip"):
+                        last_coach_suggestion = {
+                            "date": last_scored_entry["start_time_local"][:10],
+                            "title": last_scored_entry["title"],
+                            "next_workout_suggestion": last_rev.get("next_workout_suggestion", ""),
+                            "recovery_tip": last_rev.get("recovery_tip", ""),
+                        }
+
+                packet = {
+                    "activity_id": identity,
+                    "title": item["title"],
+                    "subtype": item["run_subtype"],
+                    "distance_m": item["calibrated_distance_m"],
+                    "duration_s": item["moving_duration_s"],
+                    "precomputed_facts": _build_precomputed_facts(item, metrics, prior_same_type),
+                    "metrics": {**metrics, **loads[identity]},
+                    "prior": previous,
+                    "trail_count_90d": count,
+                    "recent_history_summary": recent_history_summary,
+                    "last_coach_suggestion": last_coach_suggestion,
+                    "recent": [excerpt(entry) for entry in prior_same_type][-5:],
+                    "earlier_today": [
+                        excerpt(entry) for entry in prior if entry["start_time_local"][:10] == day.isoformat()
+                    ],
+                }
+                for key in ("segments", "splits"):
+                    values = packet["metrics"][key]
+                    if len(values) > 40:
+                        packet["metrics"][key] = values[:20] + values[-20:]
+                        packet["metrics"][key + "_total"] = len(values)
+                if config["profile"]["share_profile"]:
+                    packet["profile"] = {
+                        **config["profile"],
+                        "goals": [
+                            {**goal, "days_to_race": (date.fromisoformat(goal["date"]) - day).days}
+                            for goal in config["profile"]["goals"]
+                        ],
+                    }
+                inputs.append(packet)
+
+            for index in range(1, len(inputs)):
+                if positions[chunk[index]] == positions[chunk[index - 1]] + 1:
+                    inputs[index]["prior"] = None
+                    inputs[index]["carry_from"] = chunk[index - 1]
+
+            collab_mode = config.get("collaboration_mode", "pure_ai")
+            local_preset = config.get("local_algo_model") or "balanced_v1"
+            use_baseline = config["provider"] != "local_algo" and collab_mode in {
+                "algo_anchored",
+                "algo_score_ai_review",
+            }
+            algo_baselines: list[dict | None] = [None] * len(inputs)
+            if use_baseline:
+                local_cfg = {"model": local_preset}
+                carried_prior = None
+                for idx, pkt in enumerate(inputs):
+                    base_pkt = {**pkt}
+                    if pkt.get("carry_from") and carried_prior is not None:
+                        base_pkt["prior"] = carried_prior
+                    base_res = score_local(dump({"data": base_pkt}), local_cfg, SingleEvaluationOutput)
+                    base_dict = base_res.model_dump(by_alias=True)
+                    algo_baselines[idx] = base_dict
+                    carried_prior = base_dict["overall_scores_update"]
+                    pkt["algo_baseline"] = _baseline_brief(
+                        base_dict, local_preset, locked=(collab_mode == "algo_score_ai_review")
+                    )
+
+            review_only = config["provider"] != "local_algo" and collab_mode == "algo_score_ai_review"
+
+            active_preset = (
+                (config["provider_config"].get("model") or "balanced_v1")
+                if config["provider"] == "local_algo"
+                else local_preset
+            )
+            active_road_weights = (PRESETS.get(active_preset) or PRESETS["balanced_v1"])["road_weights"]
+            guard_weights = (
+                active_road_weights
+                if (config["provider"] == "local_algo" or collab_mode in {"algo_anchored", "algo_score_ai_review"})
+                else PRESETS["balanced_v1"]["road_weights"]
+            )
+
+            def validate(
+                output,
+                chunk=chunk,
+                inputs=inputs,
+                algo_baselines=algo_baselines,
+                collab_mode=collab_mode,
+                review_only=review_only,
+                guard_weights=guard_weights,
+            ):
+                if review_only:
+                    if batch_size == 1:
+                        rev_pairs = [(chunk[0], output.ai_review)]
+                    else:
+                        rev_pairs = [(entry.activity_id, entry.ai_review) for entry in output.items]
+                    if [identity for identity, _ in rev_pairs] != chunk:
+                        raise ValueError("窗口活动 ID 或顺序不符")
+                    guarded = []
+                    for index, (_, review_obj) in enumerate(rev_pairs):
+                        base_copy = json.loads(dump(algo_baselines[index]))
+                        base_copy["ai_review"] = review_obj.model_dump()
+                        previous = (
+                            guarded[-1]["overall_scores_update"]
+                            if inputs[index].get("carry_from")
+                            else inputs[index]["prior"]
+                        )
+                        guarded.append(
+                            guard(
+                                SingleEvaluationOutput.model_validate(base_copy),
+                                previous,
+                                inputs[index]["trail_count_90d"],
+                                algo_baseline=algo_baselines[index],
+                                collaboration_mode="algo_score_ai_review",
+                                road_weights=guard_weights,
+                            )
+                        )
+                    return guarded
+
+                if batch_size == 1:
+                    pairs = [(chunk[0], output)]
+                else:
+                    pairs = [(entry.activity_id, entry.evaluation) for entry in output.items]
+                if [identity for identity, _ in pairs] != chunk:
+                    raise ValueError("窗口活动 ID 或顺序不符")
+                guarded = []
+                for index, (_, evaluation) in enumerate(pairs):
+                    previous = (
+                        guarded[-1]["overall_scores_update"]
+                        if inputs[index].get("carry_from")
+                        else inputs[index]["prior"]
+                    )
+                    guarded.append(
+                        guard(
+                            evaluation,
+                            previous,
+                            inputs[index]["trail_count_90d"],
+                            algo_baseline=algo_baselines[index],
+                            collaboration_mode=collab_mode,
+                            road_weights=guard_weights,
+                        )
+                    )
+                return guarded
+
+            if review_only:
+                target_schema = ReviewOnlyOutput if batch_size == 1 else WindowBatchReviewOnlyOutput
+            else:
+                target_schema = SingleEvaluationOutput if batch_size == 1 else WindowBatchEvaluationOutput
+
+            try:
+                results = self.ask(
+                    config,
+                    inputs[0] if batch_size == 1 else {"ordered_activities": inputs, "carry_forward": True},
+                    target_schema,
+                    validate,
+                    ctx,
+                )
+            except NeedsAI:
+                with self.store.write() as conn:
+                    conn.execute("UPDATE activities SET status='pending_ai' WHERE activity_id=?", (chunk[0],))
+                raise
+            scoring_ver = f"1.0+{collab_mode}" if collab_mode else "1.0"
+            with self.store.write() as conn:
+                for identity, result in zip(chunk, results):
+                    overall, scores = result["overall_scores_update"], result["single_scores"]
+                    conn.execute(
+                        """INSERT INTO activity_evaluations VALUES(?,?,?,?,?,?,?,?,?,0,?)""",
+                        (
+                            run_id,
+                            identity,
+                            config["provider"],
+                            config["provider_config"]["model"],
+                            scoring_ver,
+                            config["prompt_hash"],
+                            scores["ability_score"],
+                            scores["quality_score"],
+                            dump(result),
+                            now(),
+                        ),
+                    )
+                    conn.execute(
+                        "INSERT INTO ability_snapshots VALUES(?,?,?,?,?,0)",
+                        (
+                            run_id,
+                            identity,
+                            overall["road_ability_score"],
+                            overall["trail_ability_score"],
+                            dump(overall),
+                        ),
+                    )
+                    history[positions[identity]]["previous_output"] = result
+                    staged[identity] = result
+                conn.execute(
+                    "UPDATE background_tasks SET processed_items=?,checkpoint_activity_id=? WHERE task_id=?",
+                    (len(staged), chunk[-1], ctx.task_id),
+                )
+            ctx.event("scoring", f"已评分 {len(staged)}/{len(selected)}", len(staged), len(selected))
+            if start + batch_size < len(remaining) and config["provider_config"]["cooldown_s"] > 0:
+                ctx.sleep(config["provider_config"]["cooldown_s"])
+        baseline = None
+        if selected and mode in {"full_sync", "zip"}:
+            last = staged[selected[-1]]["overall_scores_update"]
+            baseline = self.ask(
+                config,
+                {
+                    "task": "历史初始化基线报告",
+                    "count": len(selected),
+                    "latest": last,
+                    "from": history[positions[selected[0]]]["start_time_local"],
+                    "to": history[positions[selected[-1]]]["start_time_local"],
+                },
+                BaselineReportOutput,
+                lambda output: output.model_dump(),
+                ctx,
+            )
+        ctx.check()
+        self.publish(ctx, run_id, mode, selected, staged, baseline, params, config.get("previous_latest"))
+
+    def publish(self, ctx, run_id, mode, selected, staged, baseline, params, previous):
+        channel = self.store.settings("feishu")["mode"]
+        with self.store.write() as conn:
+            for table in ("activity_evaluations", "ability_snapshots"):
+                conn.execute(
+                    f"""UPDATE {table} SET is_current=0 WHERE is_current=1 AND activity_id IN
+                    (SELECT activity_id FROM activity_evaluations WHERE scoring_run_id=?)""",
+                    (run_id,),
+                )
+                conn.execute(f"UPDATE {table} SET is_current=1 WHERE scoring_run_id=?", (run_id,))
+            for stage in conn.execute("SELECT * FROM scoring_calibrations WHERE scoring_run_id=?", (run_id,)):
+                change = json.loads(stage["result_json"])
+                conn.execute(
+                    "UPDATE activity_metrics SET is_current=(calibration_version=?) WHERE activity_id=?",
+                    (stage["revision"], stage["activity_id"]),
+                )
+                conn.execute(
+                    """UPDATE activities SET calibration_version=?,calibration_log_json=?,data_quality_grade=?,
+                    parsed_series_path=?,full_series_path=?,series_precision='raw_1s',calibrated_distance_m=?,
+                    elevation_gain_m=?,elevation_loss_m=? WHERE activity_id=?""",
+                    (
+                        stage["revision"],
+                        dump(change["logs"]),
+                        change["grade"],
+                        change["series"],
+                        change.get("full_series"),
+                        change["distance"],
+                        change["gain"],
+                        change["loss"],
+                        stage["activity_id"],
+                    ),
+                )
+            conn.execute(
+                """UPDATE activities SET status='ready' WHERE activity_id IN
+                (SELECT activity_id FROM activity_evaluations WHERE scoring_run_id=?)""",
+                (run_id,),
+            )
+            conn.execute(
+                "UPDATE scoring_runs SET status='published',published_at=?,baseline_json=? WHERE scoring_run_id=?",
+                (now(), dump(baseline) if baseline else None, run_id),
+            )
+            if selected:
+                latest = staged[selected[-1]]["overall_scores_update"]
+                if mode in {"zip", "full_sync", "full_replay", "range_replay"}:
+                    kind = "backfill_summary" if mode in {"zip", "full_sync"} else "recalc_summary"
+                    enqueue_card(
+                        conn,
+                        f"{kind}:{ctx.task_id}",
+                        kind,
+                        channel,
+                        {
+                            "title": "历史基线" if baseline else "重新评分完成",
+                            "count": len(selected),
+                            "overall": latest,
+                            "baseline": baseline,
+                            "previous": previous,
+                        },
+                    )
+                elif mode in {"incremental", "retry_pending"}:
+                    for identity in selected:
+                        if identity in params.get("silent", []):
+                            continue
+                        row = conn.execute(
+                            """SELECT title,run_subtype,calibrated_distance_m,moving_duration_s,
+                            elevation_gain_m,calibration_log_json FROM activities WHERE activity_id=?""",
+                            (identity,),
+                        ).fetchone()
+                        metrics = conn.execute(
+                            "SELECT metrics_json FROM activity_metrics WHERE activity_id=? AND is_current=1",
+                            (identity,),
+                        ).fetchone()
+                        enqueue_card(
+                            conn,
+                            f"single:{identity}:{run_id}",
+                            "single_run",
+                            channel,
+                            {
+                                "activity_id": identity,
+                                "title": row["title"],
+                                "result": staged[identity],
+                                "distance_m": row["calibrated_distance_m"],
+                                "duration_s": row["moving_duration_s"],
+                                "metrics": json.loads(metrics[0]),
+                                "calibrated": any(
+                                    step["applied"] for step in json.loads(row["calibration_log_json"])[:3]
+                                ),
+                            },
+                            identity,
+                        )
+        if selected:
+            persist_loads(self.store)

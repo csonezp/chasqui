@@ -1,0 +1,1415 @@
+"""Professional sports-science local scoring algorithm provider (`local_algo` v2).
+
+Grounded in peer-reviewed running physiology & training science literature:
+- Jack Daniels & Jimmy Gilbert (1979/2014): VO2 kinetics, VDOT & inverse race prediction
+- Swain & Leutholtz (1997) / Cunha (2011) & Firstbeat: Steady-state submaximal upright-HRR VO2max estimation
+- Strava Engineering (2017): Empirical HR-based Grade Adjusted Pace (accounting for downhill eccentric braking)
+- Smyth & Muniz-Pumares (MSSE 2020) & Vickers & Vertosick (2016): Training MMP/CS & recreational marathon durability
+- Maunder (2021) & Jones (2024): Physiological durability & regularized effort-aligned cardiac drift
+- Banister (1991), Foster (1998) & Impellizzeri (2020): Exponential TRIMP, ATL/CTL/TSB & training monotony
+- Stephen Seiler (2010, IJSPP): Polarized intensity zones & structured-lap training intent classification
+- Heiderscheit (2011) & Moore (2016, Sports Med.): Speed-adjusted running economy & biomechanics norms
+"""
+
+import itertools
+import json
+
+from chasqui.ai.schemas import (
+    BaselineReportOutput,
+    PeriodicReportOutput,
+    SingleEvaluationOutput,
+    WindowBatchEvaluationOutput,
+)
+from chasqui.fit.features import (
+    estimate_submax_vdot,
+    estimate_vdot,
+    sustainable_vo2_fraction,
+    vdot_to_ability_score,
+    vo2_from_speed_m_per_min,
+)
+
+PRESETS = {
+    "balanced_v1": {
+        "label": "综合标准模型",
+        "road_weights": {
+            "endurance": 0.25,
+            "speed": 0.25,
+            "aerobic_efficiency": 0.25,
+            "running_economy": 0.10,
+            "consistency": 0.15,
+        },
+        "trail_weights": {
+            "road_base": 0.45,
+            "climbing": 0.20,
+            "trail_gap_efficiency": 0.15,
+            "mountain_endurance": 0.20,
+        },
+        "lr_scale": 1.0,
+    },
+    "endurance_focus": {
+        "label": "马拉松耐力导向",
+        "road_weights": {
+            "endurance": 0.30,
+            "speed": 0.20,
+            "aerobic_efficiency": 0.25,
+            "running_economy": 0.10,
+            "consistency": 0.15,
+        },
+        "trail_weights": {
+            "road_base": 0.45,
+            "climbing": 0.15,
+            "trail_gap_efficiency": 0.15,
+            "mountain_endurance": 0.25,
+        },
+        "lr_scale": 0.95,
+    },
+    "speed_focus": {
+        "label": "速度与阈值导向",
+        "road_weights": {
+            "endurance": 0.20,
+            "speed": 0.32,
+            "aerobic_efficiency": 0.23,
+            "running_economy": 0.12,
+            "consistency": 0.13,
+        },
+        "trail_weights": {
+            "road_base": 0.50,
+            "climbing": 0.20,
+            "trail_gap_efficiency": 0.15,
+            "mountain_endurance": 0.15,
+        },
+        "lr_scale": 1.08,
+    },
+    "trail_focus": {
+        "label": "越野与爬升导向",
+        "road_weights": {
+            "endurance": 0.25,
+            "speed": 0.22,
+            "aerobic_efficiency": 0.25,
+            "running_economy": 0.13,
+            "consistency": 0.15,
+        },
+        "trail_weights": {
+            "road_base": 0.40,
+            "climbing": 0.25,
+            "trail_gap_efficiency": 0.15,
+            "mountain_endurance": 0.20,
+        },
+        "lr_scale": 1.0,
+    },
+}
+
+CRITICAL_RUN_TYPES = {"race", "test", "time_trial", "trail_race", "long_trail"}
+RECOVERY_RUN_TYPES = {"recovery_run", "easy_run"}
+
+RUN_TYPE_LABELS = {
+    "race": "比赛 / 能力测试",
+    "trail_race": "越野赛 / 高强度越野测试",
+    "long_trail": "长距离越野拉练",
+    "trail_run": "山野越野拉练",
+    "interval_run": "间歇速度训练",
+    "tempo_run": "乳酸阈值节奏跑",
+    "progression_run": "渐加速有氧节奏跑",
+    "long_run": "长距离耐力跑（LSD）",
+    "aerobic_base": "有氧基础巡航跑",
+    "easy_run": "轻松有氧跑",
+    "recovery_run": "轻松恢复跑",
+}
+
+
+def _clamp(value, low=0.0, high=100.0):
+    return max(low, min(high, value))
+
+
+def _r1(value):
+    return round(float(value), 1)
+
+
+def _fmt_pace(sec_per_km):
+    if not sec_per_km or sec_per_km <= 0:
+        return "—"
+    rounded = round(sec_per_km)
+    return f"{rounded // 60}:{rounded % 60:02d}/km"
+
+
+def _fmt_race_clock(total_seconds):
+    sec = max(60, round(total_seconds))
+    hours, rem = divmod(sec, 3600)
+    minutes, secs = divmod(rem, 60)
+    secs = int(round(secs / 5.0) * 5)
+    if secs == 60:
+        minutes += 1
+        secs = 0
+    if minutes == 60:
+        hours += 1
+        minutes = 0
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def _ability_to_vdot(score):
+    """Inverse of vdot_to_ability_score piecewise-linear curve."""
+    knots = [
+        (5.0, 15.0),
+        (20.0, 25.0),
+        (40.0, 35.0),
+        (60.0, 45.0),
+        (70.0, 50.0),
+        (80.0, 55.0),
+        (90.0, 62.0),
+        (98.0, 72.0),
+        (100.0, 85.0),
+    ]
+    if score <= knots[0][0]:
+        return knots[0][1]
+    for (x0, y0), (x1, y1) in itertools.pairwise(knots):
+        if score <= x1:
+            t = (score - x0) / (x1 - x0)
+            return y0 + t * (y1 - y0)
+    return 85.0
+
+
+def _solve_daniels_race_seconds(vdot, distance_m):
+    """Solve VO2(distance_m / t) = vdot * F(t) via bisection for finish time in seconds."""
+    vdot = max(18.0, min(85.0, vdot))
+    low_min = distance_m / 450.0
+    high_min = distance_m / 65.0
+    for _ in range(42):
+        mid = 0.5 * (low_min + high_min)
+        vel = distance_m / mid
+        req = vo2_from_speed_m_per_min(vel) / sustainable_vo2_fraction(mid)
+        if req > vdot:
+            low_min = mid
+        else:
+            high_min = mid
+    return 0.5 * (low_min + high_min) * 60.0
+
+
+def _estimate_race_times(
+    road_score,
+    aerobic_score,
+    endurance_score,
+    speed_score,
+    consistency_score,
+    weekly_km=None,
+    longest_km=None,
+):
+    """Generate realistic 5K/10K/HM/FM race time ranges with recreational durability conversion.
+
+    Anchors 5K directly to physiological aerobic+speed VDOT (avoiding lossy score-weight distortion),
+    then applies mileage & long-run durability decay (Smyth & Muniz-Pumares 2020 / Vickers 2016)
+    so HM/FM predictions reflect actual current race readiness rather than idealized elite curves.
+    """
+    vdot_aero = _ability_to_vdot(aerobic_score)
+    vdot_spd = _ability_to_vdot(speed_score)
+    base_vdot = _clamp(0.55 * vdot_aero + 0.45 * vdot_spd, 18.0, 84.0)
+
+    # Readiness multipliers (1.0 = fully marathon/HM prepared; <1.0 adds recreational Riegel decay)
+    if weekly_km is not None and longest_km is not None and (weekly_km > 0 or longest_km > 0):
+        hm_readiness = _clamp(
+            0.50 * _clamp(weekly_km / 45.0, 0.30, 1.05) + 0.50 * _clamp(longest_km / 20.0, 0.30, 1.05),
+            0.30,
+            1.05,
+        )
+        fm_readiness = _clamp(
+            0.55 * _clamp(weekly_km / 65.0, 0.25, 1.05) + 0.45 * _clamp(longest_km / 30.0, 0.25, 1.05),
+            0.25,
+            1.05,
+        )
+    else:
+        # Standalone / cold-start fallback inferred from endurance & consistency dimensions
+        hm_readiness = _clamp(0.35 + (endurance_score / 100.0) * 0.70, 0.35, 1.02)
+        fm_readiness = _clamp(0.25 + (endurance_score / 100.0) * 0.72, 0.25, 1.02)
+
+    decay_mult = {
+        "5k": 1.00,
+        "10k": 1.015 + max(0.0, 1.0 - hm_readiness) * 0.045,
+        "half_marathon": 1.032 + max(0.0, 1.0 - hm_readiness) * 0.14,
+        "marathon": 1.035 + max(0.0, 1.0 - fm_readiness) * 0.26,
+    }
+    specs = [
+        ("5k", 5000.0, 0.015),
+        ("10k", 10000.0, 0.018),
+        ("half_marathon", 21097.5, 0.022),
+        ("marathon", 42195.0, 0.028),
+    ]
+    band_scale = _clamp(1.22 - (consistency_score / 220.0), 0.78, 1.22)
+    out = {}
+    for key, dist_m, half_band in specs:
+        mid_s = _solve_daniels_race_seconds(base_vdot, dist_m) * decay_mult[key]
+        spread = half_band * band_scale
+        out[key] = f"{_fmt_race_clock(mid_s * (1.0 - spread))} - {_fmt_race_clock(mid_s * (1.0 + spread))}"
+    return out
+
+
+def _zone_shares(metrics):
+    zones = metrics.get("hr_zones_s")
+    if not zones or not isinstance(zones, list) or len(zones) != 5:
+        return None
+    total = sum(zones)
+    if total <= 0:
+        return None
+    return [z / total for z in zones]
+
+
+def _kalman_update(prior_val, obs_val, prior_sd, obs_sd, lr_scale=1.0, low=5.0, high=99.5):
+    """Scalar Kalman update returning updated posterior value."""
+    if obs_val is None or obs_sd is None:
+        return _clamp(prior_val, low, high)
+    p_var = (prior_sd**2) * lr_scale
+    r_var = max(1e-3, obs_sd**2)
+    gain = p_var / (p_var + r_var)
+    return _clamp(prior_val + gain * (obs_val - prior_val), low, high)
+
+
+def _infer_training_type(subtype, distance_m, duration_s, metrics, lthr, rest_hr, max_hr):
+    """Structured-lap-aware + multi-signal Seiler/Daniels training intent classifier."""
+    hrr = metrics.get("hr_reserve_pct")
+    avg_hr = metrics.get("avg_hr")
+    shares = _zone_shares(metrics)
+    z12 = (shares[0] + shares[1]) if shares else None
+    z34 = (shares[2] + shares[3]) if shares else None
+    z45 = (shares[3] + shares[4]) if shares else None
+    pace_cv = metrics.get("pace_cv")
+    late_fade = metrics.get("late_fade_pct")
+    elev = metrics.get("elevation_gain_m") or 0.0
+    if_val = metrics.get("intensity_factor")
+    vi_val = metrics.get("variability_index")
+    anaer_te = metrics.get("anaerobic_training_effect") or 0.0
+    aero_te = metrics.get("aerobic_training_effect") or 0.0
+    lthr_ratio = (avg_hr / lthr) if avg_hr and lthr and lthr > 0 else None
+    avg_speed = distance_m / max(1.0, duration_s)
+
+    if subtype == "trail_run":
+        eq_km = (distance_m / 1000.0) + (elev / 100.0)
+        if distance_m >= 15000 and ((hrr is not None and hrr >= 82) or (avg_hr is None and if_val and if_val >= 0.90)):
+            return "trail_race", RUN_TYPE_LABELS["trail_race"]
+        if distance_m >= 18000 or duration_s >= 7200 or elev >= 800 or eq_km >= 24.0:
+            return "long_trail", RUN_TYPE_LABELS["long_trail"]
+        return "trail_run", RUN_TYPE_LABELS["trail_run"]
+
+    # Guard short recovery jog / post-race cooldown walk from being misclassified as interval_run
+    if duration_s < 1200 and distance_m < 3200 and (avg_speed < 2.6 or (hrr is not None and hrr < 68.0)):
+        return "recovery_run", RUN_TYPE_LABELS["recovery_run"]
+
+    # Inspect structured workout lap blocks first (separates work phase from warmup/cooldown!)
+    blocks = metrics.get("workout_blocks") or []
+    if blocks:
+        span = max(30.0, float(max_hr - rest_hr))
+        work_blocks = []
+        for b in blocks:
+            if b.get("intensity") in {"interval", "active"} and (b.get("duration_s") or 0) >= 90:
+                b_hr = b.get("avg_hr")
+                b_lthr = (b_hr / lthr) if (b_hr and lthr and lthr > 0) else None
+                b_hrr = ((b_hr - rest_hr) / span) if b_hr else None
+                # Verify the work block was genuinely executed at threshold/hard effort
+                is_hard = (b_lthr is not None and b_lthr >= 0.89) or (b_hrr is not None and b_hrr >= 0.74)
+                if is_hard:
+                    work_blocks.append((b["duration_s"], b_hr, b_lthr))
+        if work_blocks:
+            total_work_s = sum(d for d, _, _ in work_blocks)
+            avg_block_s = total_work_s / len(work_blocks)
+            peak_lthr = max((lr for _, _, lr in work_blocks if lr is not None), default=0.95)
+            # Sustained or cruise threshold reps (>= 5 min/block, total >= 10 min, <= 102% LTHR) -> tempo_run
+            if avg_block_s >= 300 and total_work_s >= 600 and peak_lthr <= 1.02:
+                return "tempo_run", RUN_TYPE_LABELS["tempo_run"]
+            if len(work_blocks) >= 2:
+                return "interval_run", RUN_TYPE_LABELS["interval_run"]
+
+    # Race / time trial check (rely on HR when available; only fall back to IF when HR is missing)
+    if distance_m >= 3000 and duration_s >= 600:
+        high_hr = (hrr is not None and hrr >= 87.0) or (lthr_ratio is not None and lthr_ratio >= 1.015)
+        high_pwr = avg_hr is None and if_val is not None and if_val >= 1.03 and (vi_val is None or vi_val <= 1.06)
+        if high_hr or high_pwr:
+            return "race", RUN_TYPE_LABELS["race"]
+
+    # Unstructured interval workout check (requires genuine running intensity, never slow-walk CV)
+    segments = metrics.get("segments") or []
+    interval_segs = [s for s in segments if s.get("type") == "interval"]
+    interval_dur = sum(s.get("duration_s", 0) for s in interval_segs)
+    interval_ratio = interval_dur / max(1.0, duration_s)
+    active_intensity = avg_speed >= 2.4 and (hrr is None or hrr >= 65.0)
+    if active_intensity and (
+        (len(interval_segs) >= 2 and interval_ratio >= 0.15 and (z45 is None or z45 >= 0.12 or anaer_te >= 1.5))
+        or anaer_te >= 2.0
+        or (
+            pace_cv is not None
+            and pace_cv >= 0.11
+            and ((vi_val is not None and vi_val >= 1.07) or (z45 is not None and z45 >= 0.22))
+        )
+    ):
+        return "interval_run", RUN_TYPE_LABELS["interval_run"]
+
+    # Long Slow Distance (LSD)
+    if distance_m >= 16000 or duration_s >= 5100:
+        return "long_run", RUN_TYPE_LABELS["long_run"]
+
+    # Progressive negative-split aerobic/tempo run
+    if (
+        late_fade is not None
+        and late_fade <= -3.5
+        and duration_s >= 1500
+        and (pace_cv is None or pace_cv < 0.095)
+        and (hrr is None or 65.0 <= hrr <= 86.0)
+    ):
+        return "progression_run", RUN_TYPE_LABELS["progression_run"]
+
+    # Lactate threshold / tempo run
+    if duration_s >= 1200 and (pace_cv is None or pace_cv < 0.085):
+        near_lt = (
+            (hrr is not None and 78.0 <= hrr < 87.0)
+            or (lthr_ratio is not None and 0.94 <= lthr_ratio < 1.015)
+            or (avg_hr is None and if_val is not None and 0.93 <= if_val < 1.03)
+            or (aero_te >= 3.8 and (z34 is not None and z34 >= 0.60))
+        )
+        if near_lt:
+            return "tempo_run", RUN_TYPE_LABELS["tempo_run"]
+
+    # Recovery / easy run
+    if (hrr is not None and hrr < 65.0) or (z12 is not None and z12 >= 0.78 and duration_s <= 3600):
+        return "recovery_run", RUN_TYPE_LABELS["recovery_run"]
+    if (hrr is not None and hrr < 72.0) or (z12 is not None and z12 >= 0.60):
+        return "easy_run", RUN_TYPE_LABELS["easy_run"]
+
+    return "aerobic_base", RUN_TYPE_LABELS["aerobic_base"]
+
+
+def _score_hr_control(run_type, metrics, lthr):
+    hrr = metrics.get("hr_reserve_pct")
+    max_hr = metrics.get("max_hr")
+    shares = _zone_shares(metrics)
+    if hrr is None and shares is None:
+        return 80.0
+    z12 = (shares[0] + shares[1]) if shares else None
+    z23 = (shares[1] + shares[2]) if shares else None
+    z34 = (shares[2] + shares[3]) if shares else None
+    z45 = (shares[3] + shares[4]) if shares else None
+
+    if run_type in {"recovery_run", "easy_run"}:
+        score = 84.0
+        if z12 is not None:
+            score = 56.0 + 34.0 * _clamp(z12 / 0.88, 0.0, 1.0)
+        if z45 is not None and z45 > 0.04:
+            score -= min(28.0, (z45 - 0.04) * 120.0)
+        if hrr is not None and hrr > 70.0:
+            score -= min(20.0, (hrr - 70.0) * 1.8)
+        return _clamp(score, 38.0, 94.0)
+
+    if run_type in {"aerobic_base", "long_run"}:
+        score = 82.0
+        if z23 is not None:
+            score = 60.0 + 29.0 * _clamp(z23 / 0.82, 0.0, 1.0)
+        if shares and shares[4] > 0.05:
+            score -= min(20.0, (shares[4] - 0.05) * 130.0)
+        return _clamp(score, 42.0, 94.0)
+
+    if run_type in {"tempo_run", "progression_run"}:
+        score = 82.0
+        if z34 is not None:
+            score = 66.0 + 24.0 * _clamp(z34 / 0.78, 0.0, 1.0)
+        if lthr and max_hr:
+            overshoot = (max_hr - lthr) / lthr
+            if overshoot <= 0.03:
+                score += 2.5
+            elif overshoot > 0.07:
+                score -= min(16.0, (overshoot - 0.07) * 150.0)
+        elif shares and shares[4] > 0.14:
+            score -= min(16.0, (shares[4] - 0.14) * 85.0)
+        return _clamp(score, 45.0, 95.0)
+
+    if run_type in {"interval_run", "race", "trail_race"}:
+        score = 80.0
+        if z45 is not None and z45 >= 0.16:
+            score += min(11.0, (z45 - 0.16) * 28.0)
+        if hrr is not None and hrr >= 76.0:
+            score += 2.5
+        return _clamp(score, 50.0, 95.0)
+
+    # Trail runs: reward staying controlled below sustained Z5 redline
+    score = 82.0
+    if shares and shares[4] > 0.15:
+        score -= min(20.0, (shares[4] - 0.15) * 90.0)
+    return _clamp(score, 48.0, 93.0)
+
+
+def _score_pacing_stability(run_type, subtype, metrics):
+    pace_cv = metrics.get("pace_cv")
+    vi = metrics.get("variability_index")
+    late_fade = metrics.get("late_fade_pct")
+    decoupling = metrics.get("aerobic_decoupling_pct")
+    score = 78.0
+
+    if subtype == "trail_run":
+        # On technical trails, evaluate effort sustainability rather than raw flat-speed split ratio
+        score = 82.0
+        if decoupling is not None:
+            if decoupling <= 4.0:
+                score += 4.0
+            elif decoupling > 6.5:
+                score -= min(20.0, (decoupling - 6.5) * 3.0)
+        if vi is not None and vi <= 1.08:
+            score += 2.5
+        return _clamp(score, 48.0, 93.0)
+
+    if run_type in {"interval_run", "tempo_run"} and metrics.get("workout_blocks"):
+        # Structured workouts intentionally vary pace across warmup/work/cooldown; score late fade of work blocks
+        score = 83.0
+        if late_fade is not None:
+            if late_fade <= 2.5:
+                score += 4.0
+            elif late_fade > 5.0:
+                score -= min(20.0, (late_fade - 5.0) * 2.5)
+        return _clamp(score, 48.0, 94.0)
+
+    if run_type == "interval_run":
+        score = 81.0
+        if late_fade is not None:
+            if late_fade <= 4.0:
+                score += 5.0
+            elif late_fade > 8.0:
+                score -= min(18.0, (late_fade - 8.0) * 2.2)
+        return _clamp(score, 48.0, 93.0)
+
+    if pace_cv is not None:
+        if pace_cv <= 0.03:
+            score = 91.0
+        elif pace_cv <= 0.055:
+            score = 91.0 - ((pace_cv - 0.03) / 0.025) * 10.0
+        elif pace_cv <= 0.095:
+            score = 81.0 - ((pace_cv - 0.055) / 0.04) * 16.0
+        else:
+            score = max(44.0, 65.0 - (pace_cv - 0.095) * 150.0)
+
+    if vi is not None:
+        if vi <= 1.02:
+            score = min(95.0, score + 3.0)
+        elif vi > 1.07:
+            score -= min(12.0, (vi - 1.07) * 95.0)
+
+    if late_fade is not None:
+        if -7.0 <= late_fade <= 1.5:
+            score = min(95.0, score + 3.0)
+        elif late_fade > 3.5:
+            score -= min(24.0, (late_fade - 3.5) * 2.8)
+        elif late_fade < -12.0:
+            score -= 3.5
+    return _clamp(score, 40.0, 95.0)
+
+
+def _score_aerobic_decoupling(metrics, duration_s):
+    decoupling = metrics.get("aerobic_decoupling_pct")
+    if decoupling is None:
+        return 74.0 if duration_s < 1500 else 78.0
+    if decoupling <= 1.5:
+        raw = 93.0
+    elif decoupling <= 3.5:
+        raw = 93.0 - ((decoupling - 1.5) / 2.0) * 7.0
+    elif decoupling <= 5.5:
+        raw = 86.0 - ((decoupling - 3.5) / 2.0) * 9.0
+    elif decoupling <= 8.5:
+        raw = 77.0 - ((decoupling - 5.5) / 3.0) * 14.0
+    elif decoupling <= 12.0:
+        raw = 63.0 - ((decoupling - 8.5) / 3.5) * 14.0
+    else:
+        raw = max(38.0, 49.0 - (decoupling - 12.0) * 2.0)
+
+    if duration_s < 1500:
+        weight = _clamp(duration_s / 1500.0, 0.30, 1.0)
+        raw = weight * raw + (1.0 - weight) * 75.0
+    return _clamp(raw, 38.0, 95.0)
+
+
+def _score_running_form(metrics, distance_m, duration_s):
+    """Speed-adjusted biomechanics & economy score with graceful renormalization on missing sensors."""
+    speed = (distance_m / duration_s) if distance_m and duration_s else 3.0
+    parts = []
+
+    cadence = metrics.get("avg_cadence")
+    if cadence is not None and cadence > 100:
+        target_spm = _clamp(168.0 + 4.5 * (speed - 2.5), 166.0, 184.0)
+        diff = abs(cadence - target_spm)
+        cad_score = 90.0 if diff <= 4.5 else max(52.0, 90.0 - (diff - 4.5) * 2.4)
+        cad_cv = metrics.get("cadence_cv")
+        if cad_cv is not None:
+            if cad_cv <= 0.035:
+                cad_score = min(94.0, cad_score + 2.0)
+            elif cad_cv > 0.06:
+                cad_score -= min(14.0, (cad_cv - 0.06) * 160.0)
+        parts.append((cad_score, 0.35))
+
+    gct = metrics.get("gct_ms")
+    if gct is not None and 140 <= gct <= 400:
+        expected_gct = _clamp(260.0 - 28.0 * (speed - 3.0), 195.0, 290.0)
+        delta_ms = gct - expected_gct
+        gct_score = 84.0 - delta_ms * 0.45
+        parts.append((_clamp(gct_score, 48.0, 95.0), 0.25))
+
+    vr = metrics.get("vertical_ratio_pct")
+    if vr is not None and 3.0 <= vr <= 16.0:
+        if vr <= 6.5:
+            vr_score = 94.0
+        elif vr <= 8.0:
+            vr_score = 94.0 - ((vr - 6.5) / 1.5) * 11.0
+        elif vr <= 9.8:
+            vr_score = 83.0 - ((vr - 8.0) / 1.8) * 15.0
+        else:
+            vr_score = max(48.0, 68.0 - (vr - 9.8) * 6.0)
+        parts.append((vr_score, 0.25))
+
+    vo = metrics.get("vertical_oscillation_cm")
+    if vo is not None and 4.0 <= vo <= 16.0:
+        if vo <= 7.5:
+            vo_score = 93.0
+        elif vo <= 9.2:
+            vo_score = 93.0 - ((vo - 7.5) / 1.7) * 11.0
+        elif vo <= 11.0:
+            vo_score = 82.0 - ((vo - 9.2) / 1.8) * 15.0
+        else:
+            vo_score = max(50.0, 67.0 - (vo - 11.0) * 6.0)
+        parts.append((vo_score, 0.15))
+
+    if not parts:
+        return 78.0
+    total_w = sum(w for _, w in parts)
+    return _clamp(sum(s * w for s, w in parts) / total_w, 45.0, 95.0)
+
+
+def _score_training_fit(run_type, duration_s, metrics, history_summary, profile):
+    score = 80.0
+    # Duration sufficiency (avoid awarding high quality to <15 min cooldown jogs)
+    if 1800 <= duration_s <= 7800:
+        score += 4.5
+    elif duration_s < 900:
+        score -= 16.0
+    elif duration_s < 1500:
+        score -= 6.0
+
+    # Aerobic TE alignment (Firstbeat 1.5 - 4.8)
+    aero_te = metrics.get("aerobic_training_effect")
+    if aero_te is not None:
+        if run_type in RECOVERY_RUN_TYPES:
+            score += 4.0 if 1.5 <= aero_te <= 3.0 else (-6.0 if aero_te > 3.8 else 0.5)
+        else:
+            score += 5.0 if 3.0 <= aero_te <= 4.8 else (1.5 if 2.0 <= aero_te < 3.0 else -3.5)
+
+    # Load / Fatigue alignment (Banister TSB & Foster training monotony; ACWR demoted per Impellizzeri 2020)
+    tsb = metrics.get("tsb_snapshot")
+    monotony = history_summary.get("training_monotony_14d") if history_summary else None
+    high_stress = run_type in {"tempo_run", "interval_run", "race", "trail_race", "long_trail"}
+    if tsb is not None:
+        if tsb < -18 and high_stress:
+            score -= 10.0
+        elif tsb < -14 and run_type in RECOVERY_RUN_TYPES:
+            score += 5.0
+        elif -12 <= tsb <= 10:
+            score += 2.5
+    if monotony is not None and monotony > 2.2 and high_stress:
+        score -= 5.0
+
+    # Taper alignment if race goal shared
+    if profile and profile.get("goals"):
+        upcoming = [
+            g.get("days_to_race")
+            for g in profile["goals"]
+            if isinstance(g.get("days_to_race"), int) and 0 < g["days_to_race"] <= 10
+        ]
+        if upcoming and run_type in {"long_run", "long_trail"} and duration_s > 5400:
+            score -= 8.0
+
+    return _clamp(score, 44.0, 95.0)
+
+
+def _extract_effective_vdot(distance_m, duration_s, metrics, reference_anchor, rest_hr, max_hr):
+    eff = metrics.get("effective_vdot")
+    if eff is not None and eff > 10:
+        return float(eff)
+    ss_v = metrics.get("steady_state_vdot")
+    if ss_v is not None and ss_v > 10:
+        return float(ss_v)
+    race_v = metrics.get("estimated_vdot") or estimate_vdot(distance_m, duration_s)
+    hrr = metrics.get("hr_reserve_pct")
+    avg_hr = metrics.get("avg_hr")
+    if hrr is None and avg_hr:
+        hrr = 100.0 * (avg_hr - rest_hr) / max(30.0, float(max_hr - rest_hr))
+    speed = (distance_m / duration_s) if distance_m and duration_s else None
+    sub_v = estimate_submax_vdot(speed, hrr, duration_s, race_v) if speed else None
+    if sub_v is not None and race_v is not None:
+        return max(sub_v, race_v) if (hrr or 70.0) < 84.0 else (0.5 * sub_v + 0.5 * race_v)
+    if sub_v is not None:
+        return float(sub_v)
+    if race_v is not None:
+        return float(race_v)
+    if reference_anchor is not None:
+        return _ability_to_vdot(float(reference_anchor))
+    return 40.0
+
+
+def _climbing_score(metrics, base_road_score, rest_hr, max_hr):
+    """Effort-normalized climbing VAM score (rewards strong VAM at controlled aerobic HR)."""
+    vam = metrics.get("climbing_vam_m_per_h")
+    if vam is None or vam <= 0:
+        return _clamp(base_road_score * 0.88, 20.0, 95.0)
+    hrr = metrics.get("hr_reserve_pct")
+    if hrr is None and metrics.get("avg_hr"):
+        hrr = 100.0 * (metrics["avg_hr"] - rest_hr) / max(30.0, float(max_hr - rest_hr))
+    # Normalize VAM to 78% HRR reference effort so aerobic climbing is not penalized vs redlining
+    eff_vam = vam * _clamp(78.0 / max(55.0, float(hrr)), 0.80, 1.30) if hrr else vam
+    knots = [(150.0, 28.0), (350.0, 48.0), (600.0, 66.0), (900.0, 82.0), (1250.0, 94.0), (1650.0, 99.0)]
+    if eff_vam <= knots[0][0]:
+        score = knots[0][1]
+    else:
+        score = 99.0
+        for (x0, y0), (x1, y1) in itertools.pairwise(knots):
+            if eff_vam <= x1:
+                score = y0 + ((eff_vam - x0) / (x1 - x0)) * (y1 - y0)
+                break
+    return _clamp(score, 22.0, 99.0)
+
+
+def _mountain_endurance_score(distance_m, duration_s, metrics, weekly_climb):
+    """ITRA equivalent distance (km + gain/100) + duration + cardiac drift resilience."""
+    elev = metrics.get("elevation_gain_m") or 0.0
+    eq_km = (distance_m / 1000.0) + (elev / 100.0)
+    # ITRA km-effort calibration: 12 -> 50, 20 -> 62, 30 -> 74, 42 -> 85, 60 -> 94
+    knots = [(5.0, 34.0), (12.0, 50.0), (20.0, 62.0), (30.0, 74.0), (42.0, 85.0), (65.0, 95.0)]
+    if eq_km <= knots[0][0]:
+        base = knots[0][1]
+    else:
+        base = 95.0
+        for (x0, y0), (x1, y1) in itertools.pairwise(knots):
+            if eq_km <= x1:
+                base = y0 + ((eq_km - x0) / (x1 - x0)) * (y1 - y0)
+                break
+    dec = metrics.get("aerobic_decoupling_pct")
+    drift_adj = _clamp((5.5 - dec) * 0.9, -5.0, 4.0) if dec is not None else 0.0
+    climb_vol_adj = _clamp(weekly_climb / 300.0, 0.0, 4.0)
+    dur_bonus = 2.0 if duration_s >= 7200 else 0.0
+    return _clamp(base + drift_adj + climb_vol_adj + dur_bonus, 25.0, 97.0)
+
+
+def _build_coach_review(
+    run_type,
+    run_type_label,
+    subtype,
+    distance_m,
+    duration_s,
+    metrics,
+    single_ability,
+    quality_score,
+    quality_breakdown,
+    road_score,
+    road_delta,
+    trail_score,
+    trail_delta,
+    history_summary,
+    profile,
+):
+    dist_km = distance_m / 1000.0
+    avg_pace = _fmt_pace(metrics.get("avg_pace_s_per_km") or (duration_s * 1000 / distance_m if distance_m else None))
+    gap_pace = _fmt_pace(metrics.get("avg_gap_s_per_km"))
+    avg_hr = metrics.get("avg_hr")
+    max_hr = metrics.get("max_hr")
+    decoupling = metrics.get("aerobic_decoupling_pct")
+    drift_bpm_h = metrics.get("cardiac_drift_bpm_per_h")
+    late_fade = metrics.get("late_fade_pct")
+    ef = metrics.get("efficiency_factor")
+    np_w = metrics.get("normalized_power_w")
+    if_val = metrics.get("intensity_factor")
+    vi_val = metrics.get("variability_index")
+    aero_te = metrics.get("aerobic_training_effect")
+    gct = metrics.get("gct_ms")
+    vr = metrics.get("vertical_ratio_pct")
+    cadence = metrics.get("avg_cadence")
+    tsb = metrics.get("tsb_snapshot")
+    monotony = history_summary.get("training_monotony_14d") if history_summary else None
+    hr_cleaned = metrics.get("hr_cleaned_ratio") or 0.0
+    rpe = metrics.get("workout_rpe")
+
+    if quality_score >= 86:
+        headline = f"执行度出色的{run_type_label}（{dist_km:.2f} km · {avg_pace}）"
+    elif quality_score >= 76:
+        headline = f"节奏与强度控制良好的{run_type_label}（{dist_km:.2f} km · {avg_pace}）"
+    elif quality_score >= 66:
+        headline = f"完成训练刺激但仍有细节可优化的{run_type_label}"
+    else:
+        headline = f"强度或节奏波动偏大的{run_type_label}，建议关注恢复与控速"
+
+    summary_parts = [
+        f"本次{run_type_label}完成 {dist_km:.2f} km，均配速 {avg_pace}"
+        + (f"（GAP {gap_pace}）" if gap_pace != "—" and gap_pace != avg_pace else "")
+        + "。"
+    ]
+    if avg_hr is not None:
+        summary_parts.append(
+            f"校准后均心率 {avg_hr:.0f} bpm"
+            + (f"（最高 {max_hr:.0f} bpm）" if max_hr is not None else "")
+            + (f"，效率因子 EF {ef:.2f}" if ef is not None else "")
+            + "。"
+        )
+    if np_w is not None:
+        summary_parts.append(
+            f"跑步功率标准化输出 {np_w:.0f} W"
+            + (f"（强度系数 IF {if_val:.2f}，波动指数 VI {vi_val:.2f}）" if if_val and vi_val else "")
+            + "。"
+        )
+    if aero_te is not None:
+        summary_parts.append(f"有氧训练效果达到 {aero_te:.1f}。")
+    summary_parts.append(
+        f"单次能力表现 {single_ability:.1f} 分，执行质量 {quality_score:.1f} 分；"
+        f"路跑总分更新为 {road_score:.1f}（{road_delta:+.1f}），越野能力 {trail_score:.1f}（{trail_delta:+.1f}）。"
+    )
+
+    highlights = []
+    issues = []
+
+    if late_fade is not None and late_fade <= -2.5 and subtype != "trail_run":
+        highlights.append(f"出色的负劈配速策略：后半程比前半程提速 {abs(late_fade):.1f}%，体能分配成熟")
+    elif quality_breakdown["pacing_stability"] >= 85:
+        highlights.append(f"全程节奏非常稳定（配速稳定项 {quality_breakdown['pacing_stability']:.0f} 分）")
+    elif late_fade is not None and late_fade >= 6.0 and subtype != "trail_run":
+        issues.append(f"后半程掉速 {late_fade:.1f}%，建议前半程起跑更克制或补强有氧耐力")
+
+    if decoupling is not None:
+        drift_note = f"（约 {drift_bpm_h:+.1f} bpm/h）" if drift_bpm_h is not None else ""
+        if decoupling <= 3.5:
+            highlights.append(f"同负荷心率漂移仅 {decoupling:.1f}%{drift_note}，有氧底座与抗漂移能力扎实")
+        elif decoupling > 6.5:
+            issues.append(f"同负荷心率漂移达 {decoupling:.1f}%{drift_note}，中后程心血管漂移偏明显")
+
+    if quality_breakdown["heart_rate_control"] >= 85:
+        highlights.append(f"心率区间落点贴合{run_type_label}训练意图（心率控制 {quality_breakdown['heart_rate_control']:.0f} 分）")
+    elif quality_breakdown["heart_rate_control"] < 70:
+        issues.append(f"心率控制偏离目标区间（{quality_breakdown['heart_rate_control']:.0f} 分），存在贪快顶心率或强度偏差")
+
+    if gct is not None and vr is not None:
+        if vr <= 7.8 and gct <= 255:
+            highlights.append(f"跑姿经济性良好：触地 {gct:.0f} ms、垂直步幅比 {vr:.2f}%、步频 {cadence:.0f} spm")
+        elif vr > 9.0:
+            issues.append(f"垂直步幅比偏高（{vr:.2f}%），可尝试略微提高步频减少上下弹跳耗能")
+    elif cadence is not None and cadence >= 172:
+        highlights.append(f"平均步频 {cadence:.0f} spm 处于高效跑姿区间")
+
+    if hr_cleaned >= 0.06:
+        issues.append(
+            f"开跑或局部时段检测到 {hr_cleaned * 100:.1f}% 心率漂移/锁步频已自动修复或剔除，建议冬季跑前湿润电极或扣紧表带"
+        )
+    if rpe is not None and rpe <= 35 and if_val is not None and if_val >= 0.96:
+        issues.append(f"主观体感较轻松（RPE {rpe / 10:.0f}）但功率 IF 达 {if_val:.2f}，提示手表跑步阈值功率（FTP）可能偏低")
+
+    if not highlights:
+        highlights.append("顺利完成本次训练课并稳定积累有效跑量")
+    if not issues:
+        issues.append("整体执行无明显短板，注意保持课前热身与课后拉伸")
+
+    race_hint = ""
+    if profile and profile.get("goals"):
+        upcoming = sorted(
+            [g for g in profile["goals"] if isinstance(g.get("days_to_race"), int) and g["days_to_race"] >= 0],
+            key=lambda g: g["days_to_race"],
+        )
+        if upcoming:
+            g = upcoming[0]
+            race_hint = f"（距目标赛「{g.get('name') or '备赛'}」还有 {g['days_to_race']} 天）"
+
+    if (tsb is not None and tsb < -14) or (monotony is not None and monotony > 2.2):
+        next_workout = f"明日建议安排 35–45 分钟 Z1–Z2 轻松恢复跑或完全休息，严格控心率{race_hint}。"
+        recovery_tip = (
+            f"当前疲劳负荷较高（TSB {tsb:.1f}），重点补充碳水与蛋白质，做好小腿与髋屈肌放松。"
+            if tsb is not None
+            else "近期训练负荷偏单调或累积较快，建议增加休整日并保证充足睡眠。"
+        )
+    elif run_type in {"tempo_run", "progression_run", "interval_run", "race", "long_run", "long_trail"}:
+        next_workout = f"下一堂课建议衔接 40–50 分钟 Z2 轻松有氧恢复跑（遵循 Seiler 80/20 原则），待心率回稳后再安排质量课{race_hint}。"
+        recovery_tip = "本次有氧/肌肉刺激较充分，建议跑后 30 分钟内补充碳水+电解质，睡前拉伸股四头肌与跟腱。"
+    else:
+        next_workout = f"当前体能底座稳步巩固，下次可按周期计划安排 1 次 6–8 km 乳酸阈值节奏跑或渐加速跑{race_hint}。"
+        recovery_tip = (
+            f"训练负荷处于良性平衡区（TSB {tsb:.1f}），保持规律睡眠与轻度力量/核心激活即可。"
+            if tsb is not None
+            else "保持规律训练频次，注意高低强度交替以提升长期适应。"
+        )
+
+    return {
+        "headline": headline,
+        "summary": "".join(summary_parts),
+        "highlights": highlights[:4],
+        "issues": issues[:3],
+        "next_workout_suggestion": next_workout,
+        "recovery_tip": recovery_tip,
+    }
+
+
+def _evaluate_activity(packet, prior_override, preset_name):
+    preset = PRESETS.get(preset_name) or PRESETS["balanced_v1"]
+    subtype = packet.get("subtype") or "road_run"
+    distance_m = float(packet.get("distance_m") or 0.0)
+    duration_s = float(packet.get("duration_s") or 0.0)
+    metrics = dict(packet.get("metrics") or {})
+    if "avg_hr" not in metrics and packet.get("avg_hr") is not None:
+        metrics["avg_hr"] = packet["avg_hr"]
+    if "reference_anchor" not in metrics and packet.get("reference_anchor") is not None:
+        metrics["reference_anchor"] = packet["reference_anchor"]
+
+    prior = prior_override if prior_override is not None else packet.get("prior")
+    trail_count_90d = int(packet.get("trail_count_90d") or 0)
+    history_summary = packet.get("recent_history_summary") or {}
+    profile = packet.get("profile") or {}
+    device_profile = metrics.get("device_profile") or {}
+
+    max_hr = metrics.get("effective_max_hr") or profile.get("max_hr") or device_profile.get("max_hr") or 190
+    rest_hr = metrics.get("effective_rest_hr") or device_profile.get("rest_hr") or profile.get("rest_hr") or 60
+    lthr = metrics.get("effective_lthr") or profile.get("threshold_hr") or device_profile.get("threshold_hr")
+
+    run_type, run_type_label = _infer_training_type(subtype, distance_m, duration_s, metrics, lthr, rest_hr, max_hr)
+
+    # 1. Single-run ability score
+    eff_vdot = _extract_effective_vdot(
+        distance_m, duration_s, metrics, metrics.get("reference_anchor"), rest_hr, max_hr
+    )
+    base_road_ability = vdot_to_ability_score(eff_vdot) or 50.0
+    decoupling = metrics.get("aerobic_decoupling_pct")
+    if subtype != "trail_run":
+        if distance_m >= 10000 and decoupling is not None and decoupling <= 4.0:
+            base_road_ability = _clamp(base_road_ability + 0.8, 5.0, 99.5)
+        elif distance_m < 3000:
+            base_road_ability = _clamp(base_road_ability - 1.0, 5.0, 99.5)
+        if subtype == "treadmill_run":
+            base_road_ability = _clamp(base_road_ability - 0.8, 5.0, 99.5)
+
+    road_equiv = _r1(base_road_ability)
+    weekly_climb = history_summary.get("weekly_climb_6w") or 0.0
+    climb_score = _climbing_score(metrics, base_road_ability, rest_hr, max_hr)
+    mtn_endur_score = _mountain_endurance_score(distance_m, duration_s, metrics, weekly_climb)
+
+    if subtype == "trail_run":
+        # Anchor trail single ability to road base (if available), climbing VAM, and ITRA mountain endurance
+        road_anchor = float(prior["road_ability_score"]) if prior else base_road_ability
+        trail_eff = _clamp(
+            road_anchor * 0.90 + (_clamp((5.5 - decoupling) * 1.0, -5.0, 4.0) if decoupling is not None else 0.0),
+            20.0,
+            97.0,
+        )
+        single_ability = _r1(
+            _clamp(0.35 * trail_eff + 0.35 * climb_score + 0.30 * mtn_endur_score, 10.0, 99.5)
+        )
+    else:
+        single_ability = road_equiv
+
+    # 2. Single-run execution quality + 5-item breakdown (de-saturated)
+    q_hr = _r1(_score_hr_control(run_type, metrics, lthr))
+    q_pace = _r1(_score_pacing_stability(run_type, subtype, metrics))
+    q_dec = _r1(_score_aerobic_decoupling(metrics, duration_s))
+    q_form = _r1(_score_running_form(metrics, distance_m, duration_s))
+    q_fit = _r1(_score_training_fit(run_type, duration_s, metrics, history_summary, profile))
+    quality_breakdown = {
+        "heart_rate_control": q_hr,
+        "pacing_stability": q_pace,
+        "aerobic_decoupling": q_dec,
+        "running_form": q_form,
+        "training_fit": q_fit,
+    }
+    if run_type in RECOVERY_RUN_TYPES:
+        q_weights = (0.34, 0.20, 0.16, 0.14, 0.16)
+    elif run_type in {"long_run", "long_trail"}:
+        q_weights = (0.22, 0.22, 0.28, 0.12, 0.16)
+    elif run_type in {"tempo_run", "progression_run", "race", "trail_race"}:
+        q_weights = (0.26, 0.28, 0.20, 0.12, 0.14)
+    else:
+        q_weights = (0.25, 0.24, 0.20, 0.15, 0.16)
+    quality_score = _r1(
+        q_hr * q_weights[0]
+        + q_pace * q_weights[1]
+        + q_dec * q_weights[2]
+        + q_form * q_weights[3]
+        + q_fit * q_weights[4]
+    )
+
+    # 3. Decoupled Road Five Dimensions evidence & per-dimension observation SDs
+    weekly_km = history_summary.get("weekly_km_6w")
+    longest_km = history_summary.get("longest_run_km_6w")
+    active_weeks_ratio = history_summary.get("active_weeks_ratio_6w")
+    runs_6w = history_summary.get("runs_6w")
+    rolling_mmp_vdot = history_summary.get("rolling_90d_best_mmp_vdot")
+    single_mmp_vdot = metrics.get("best_mmp_vdot")
+    days_since_last = int(history_summary.get("days_since_last_run") or 0)
+    prior_runs = int(history_summary.get("prior_run_count") or (5 if prior else 0))
+
+    avg_speed = distance_m / max(1.0, duration_s)
+    is_short_cooldown = subtype != "trail_run" and duration_s < 1200 and distance_m < 3000 and (
+        run_type in RECOVERY_RUN_TYPES or avg_speed < 2.3
+    )
+
+    # 3a. Aerobic Efficiency evidence (steady-state VDOT + drift resilience; immune to technical trail & short walks)
+    drift_adj = _clamp((4.5 - decoupling) * 0.7, -4.0, 4.0) if (decoupling is not None and duration_s >= 1800) else 0.0
+    ev_aerobic = _clamp(base_road_ability + drift_adj, 10.0, 99.0)
+    ss_sd = metrics.get("steady_state_vdot_sd")
+    tread_sd_mult = 1.8 if subtype in {"treadmill_run", "other_run"} else 1.0
+    if subtype == "trail_run" or is_short_cooldown:
+        obs_sd_aero = None  # No road aerobic contamination from hiking trails or cooldown walks
+    elif ss_sd is not None:
+        obs_sd_aero = float(ss_sd) * 2.1 * tread_sd_mult
+    else:
+        obs_sd_aero = (7.5 if subtype == "road_run" else 11.0) * tread_sd_mult
+
+    # 3b. Speed / Threshold evidence (driven by quality sessions + proven MMP/CS floor; easy runs do not drag down)
+    proven_vdot = max((v for v in (single_mmp_vdot, rolling_mmp_vdot) if v), default=None)
+    proven_speed_sc = vdot_to_ability_score(proven_vdot) if proven_vdot else None
+    if subtype == "trail_run" or is_short_cooldown:
+        ev_speed = None
+        obs_sd_speed = None
+    elif run_type in {"race", "tempo_run", "interval_run", "progression_run"}:
+        # High-confidence threshold/speed evidence (downweighted on treadmill due to belt/watch calibration drift)
+        if proven_speed_sc is not None:
+            ev_speed = _clamp(max(proven_speed_sc, 0.70 * base_road_ability + 0.30 * proven_speed_sc), 10.0, 99.0)
+        else:
+            ev_speed = _clamp(base_road_ability + 1.5, 10.0, 99.0)
+        obs_sd_speed = (4.5 if run_type == "race" else 6.0) * tread_sd_mult
+    elif proven_speed_sc is not None and (
+        prior is None or proven_speed_sc > float((prior.get("road_five_dimensions") or {}).get("speed", 0.0))
+    ):
+        # Beating current proven speed floor updates speed upward even on a non-labeled workout
+        ev_speed = _clamp(proven_speed_sc, 10.0, 99.0)
+        obs_sd_speed = 7.0 * tread_sd_mult
+    else:
+        # Easy/long run: very weak pull toward aerobic base (never crashes speed)
+        ev_speed = _clamp(base_road_ability * 0.96, 10.0, 99.0)
+        obs_sd_speed = 18.0
+
+    # 3c. Endurance evidence (aerobic base + 6w volume + longest run + long-run durability)
+    # Shrink 6-week window volume smoothly during cold-start (first 4 runs have incomplete 6w history)
+    hist_maturity = _clamp(prior_runs / 4.0, 0.0, 1.0)
+    dur_bonus = (
+        _clamp((5.5 - decoupling) * 1.4, -6.0, 6.0)
+        if (duration_s >= 2700 and decoupling is not None)
+        else 0.0
+    )
+    aero_ref = (
+        float((prior.get("road_five_dimensions") or {}).get("aerobic_efficiency", base_road_ability))
+        if prior
+        else base_road_ability
+    )
+    dist_bonus = _clamp(((distance_m / 1000.0) - 8.0) * 0.55, -4.0, 8.0)
+    cold_endurance = _clamp(base_road_ability + dist_bonus + dur_bonus, 12.0, 98.0)
+    if weekly_km is not None and longest_km is not None and hist_maturity > 0.0:
+        # Calibrated to unified 0-100 scale: 20km/wk->48, 40->64, 65->82; longest 10km->48, 21->68, 32->86
+        vol_sc = _clamp(32.0 + weekly_km * 0.78, 30.0, 94.0)
+        long_sc = _clamp(30.0 + longest_km * 1.75, 30.0, 94.0)
+        mature_endurance = _clamp(0.45 * aero_ref + 0.30 * vol_sc + 0.25 * long_sc + dur_bonus, 12.0, 98.0)
+        ev_endurance = hist_maturity * mature_endurance + (1.0 - hist_maturity) * cold_endurance
+        obs_sd_endur = 5.5 if (distance_m >= 14000 or duration_s >= 4500) else (None if is_short_cooldown else 11.5)
+    else:
+        ev_endurance = cold_endurance
+        obs_sd_endur = None if (subtype == "trail_run" or is_short_cooldown) else 9.0
+
+    # 3d. Running Economy evidence (speed-adjusted biomechanics anchored gently to ability band)
+    if subtype == "trail_run" or is_short_cooldown or avg_speed < 2.2:
+        ev_economy = None
+        obs_sd_econ = None
+    else:
+        ev_economy = _clamp(0.45 * aero_ref + 0.55 * q_form, 15.0, 97.0)
+        obs_sd_econ = 8.0
+
+    # 3e. Consistency evidence (calibrated so 3-4 runs/wk ≈ 76-82, 6+ runs/wk ≈ 90+; cold-start smoothed)
+    cold_consistency = _clamp(base_road_ability * 0.80 + q_fit * 0.20, 20.0, 94.0)
+    if runs_6w is not None and active_weeks_ratio is not None and hist_maturity > 0.0:
+        freq_sc = _clamp(32.0 + min(runs_6w, 36) * 1.75, 32.0, 95.0)
+        week_sc = _clamp(30.0 + active_weeks_ratio * 60.0, 30.0, 92.0)
+        monotony = history_summary.get("training_monotony_14d")
+        mono_pen = -3.0 if (monotony is not None and monotony > 2.3) else 0.0
+        mature_consistency = _clamp(0.55 * freq_sc + 0.45 * week_sc + mono_pen, 20.0, 96.0)
+        ev_consistency = hist_maturity * mature_consistency + (1.0 - hist_maturity) * cold_consistency
+    else:
+        ev_consistency = cold_consistency
+
+    rw = preset["road_weights"]
+    tw = preset["trail_weights"]
+
+    if prior is None:
+        dims = {
+            "endurance": _r1(ev_endurance),
+            "speed": _r1(ev_speed if ev_speed is not None else base_road_ability),
+            "aerobic_efficiency": _r1(ev_aerobic),
+            "running_economy": _r1(ev_economy if ev_economy is not None else (0.50 * base_road_ability + 0.50 * q_form)),
+            "consistency": _r1(ev_consistency),
+        }
+        road_score = _r1(sum(dims[k] * rw[k] for k in rw))
+        road_delta = 0.0
+
+        t_climb = _r1(climb_score if subtype == "trail_run" else _clamp(road_score * 0.88, 15.0, 95.0))
+        t_gap = _r1(
+            _clamp(road_score * 0.90 + drift_adj, 15.0, 95.0)
+            if subtype == "trail_run"
+            else _clamp(road_score * 0.90, 15.0, 95.0)
+        )
+        t_endur = _r1(mtn_endur_score if subtype == "trail_run" else _clamp(dims["endurance"] * 0.88, 15.0, 95.0))
+        trail_breakdown = {
+            "road_base": road_score,
+            "climbing": t_climb,
+            "trail_gap_efficiency": t_gap,
+            "mountain_endurance": t_endur,
+        }
+        trail_score = _r1(sum(trail_breakdown[k] * tw[k] for k in tw))
+        trail_delta = 0.0
+        reasoning = (
+            f"首次建立能力基线（{preset['label']}）：结合稳态有效跑力 VDOT {eff_vdot:.1f}、"
+            f"执行质量 {quality_score:.1f} 与客观生理特征，初始化路跑总分 {road_score:.1f}、越野能力 {trail_score:.1f}。"
+        )
+    else:
+        prior_road = float(prior["road_ability_score"])
+        prior_trail = float(prior["trail_ability_score"])
+        p_dims = prior.get("road_five_dimensions") or {k: prior_road for k in rw}
+        p_trail = prior.get("trail_breakdown") or {
+            "road_base": prior_road,
+            "climbing": prior_trail,
+            "trail_gap_efficiency": prior_trail,
+            "mountain_endurance": prior_trail,
+        }
+
+        # Time-aware Kalman prior uncertainty: higher on cold-start & grows with rest days
+        cold_boost = max(0.0, (6 - prior_runs) * 0.7)
+        gap_boost = min(5.0, days_since_last * 0.25)
+        prior_sd_base = 3.2 + cold_boost + gap_boost
+
+        # Gentle detraining decay only after prolonged break (> 14 days without running)
+        detrain = 1.0 - min(0.06, max(0, days_since_last - 14) * 0.002)
+
+        p_endur = float(p_dims.get("endurance", prior_road)) * detrain
+        p_speed = float(p_dims.get("speed", prior_road)) * detrain
+        p_aero = float(p_dims.get("aerobic_efficiency", prior_road)) * detrain
+        p_econ = float(p_dims.get("running_economy", prior_road))
+        p_cons = float(p_dims.get("consistency", prior_road))
+
+        lr_scale = preset["lr_scale"]
+        if is_short_cooldown:
+            # Cooldown walk/jog never alters long-term road dimensions
+            dims = {
+                "endurance": _r1(p_endur),
+                "speed": _r1(p_speed),
+                "aerobic_efficiency": _r1(p_aero),
+                "running_economy": _r1(p_econ),
+                "consistency": _r1(p_cons),
+            }
+        else:
+            dims = {
+                "endurance": _r1(_kalman_update(p_endur, ev_endurance, prior_sd_base, obs_sd_endur, lr_scale)),
+                "speed": _r1(_kalman_update(p_speed, ev_speed, prior_sd_base, obs_sd_speed, lr_scale)),
+                "aerobic_efficiency": _r1(_kalman_update(p_aero, ev_aerobic, prior_sd_base, obs_sd_aero, lr_scale)),
+                "running_economy": _r1(_kalman_update(p_econ, ev_economy, prior_sd_base * 0.9, obs_sd_econ, lr_scale)),
+                "consistency": _r1(
+                    _kalman_update(p_cons, ev_consistency, prior_sd_base * 0.9, 6.5 if runs_6w is not None else 12.0, lr_scale)
+                ),
+            }
+
+        target_road = prior_road if is_short_cooldown else sum(dims[k] * rw[k] for k in rw)
+        lower, upper = (-2.0, 3.0) if run_type in CRITICAL_RUN_TYPES else (-1.5, 1.5)
+        raw_delta = _clamp(target_road - prior_road, lower, upper)
+
+        # Guard: technical trail runs should never drag down road score
+        if subtype == "trail_run" and raw_delta < 0.0:
+            raw_delta = 0.0
+
+        # PRD §4.3 Recovery/Easy Run Protection Rule
+        if run_type in RECOVERY_RUN_TYPES and quality_score >= 75.0 and raw_delta < 0.0:
+            raw_delta = 0.1 if quality_score >= 86.0 else 0.0
+
+        road_score = _r1(_clamp(prior_road + raw_delta, 0.0, 100.0))
+        road_delta = _r1(road_score - prior_road)
+        # Re-center dimensions gently so weighted 5D strictly aligns with guarded road_score
+        dim_shift = road_score - sum(dims[k] * rw[k] for k in rw)
+        dims = {k: _r1(_clamp(v + dim_shift, 0.0, 100.0)) for k, v in dims.items()}
+
+        # Trail Kalman update (driven by trail-specific VAM + ITRA endurance on trail runs)
+        p_t_climb = float(p_trail.get("climbing", prior_trail))
+        p_t_gap = float(p_trail.get("trail_gap_efficiency", prior_trail))
+        p_t_endur = float(p_trail.get("mountain_endurance", prior_trail))
+        if subtype == "trail_run":
+            trail_sd = 4.5 + cold_boost * 0.5
+            ev_t_gap = _clamp(
+                road_score * 0.92 + (_clamp((5.5 - decoupling) * 1.0, -5.0, 4.0) if decoupling is not None else 0.0),
+                20.0,
+                97.0,
+            )
+            t_climb = _r1(_kalman_update(p_t_climb, climb_score, trail_sd, 5.5, lr_scale))
+            t_gap = _r1(_kalman_update(p_t_gap, ev_t_gap, trail_sd, 6.5, lr_scale))
+            t_endur = _r1(_kalman_update(p_t_endur, mtn_endur_score, trail_sd, 5.0, lr_scale))
+        else:
+            # Non-trail runs leave climbing/mountain endurance intact; gently sync trail_gap floor
+            t_climb = _r1(p_t_climb)
+            t_gap = _r1(max(p_t_gap, _kalman_update(p_t_gap, road_score * 0.88, 2.0, 10.0, lr_scale)))
+            t_endur = _r1(p_t_endur)
+
+        trail_breakdown = {
+            "road_base": road_score,
+            "climbing": t_climb,
+            "trail_gap_efficiency": t_gap,
+            "mountain_endurance": t_endur,
+        }
+        target_trail = sum(trail_breakdown[k] * tw[k] for k in tw)
+        raw_trail_delta = _clamp(target_trail - prior_trail, lower, upper)
+        trail_score = _r1(_clamp(prior_trail + raw_trail_delta, 0.0, 100.0))
+        trail_delta = _r1(trail_score - prior_trail)
+
+        if is_short_cooldown:
+            reasoning = (
+                f"短距离冷身/慢走（{distance_m / 1000.0:.2f} km）观测方差极高，不扰动长期能力总分，"
+                f"路跑总分维持 {road_score:.1f}（{road_delta:+.1f}），越野能力 {trail_score:.1f}（{trail_delta:+.1f}）。"
+            )
+        elif subtype == "trail_run":
+            reasoning = (
+                f"越野专项更新（等强距离 {(distance_m / 1000.0) + (metrics.get('elevation_gain_m') or 0.0) / 100.0:.1f} km）："
+                f"按心率归一化爬升速率与山地耐力更新越野能力至 {trail_score:.1f}（{trail_delta:+.1f}），路跑总分不受技术山路拖累（{road_score:.1f}）。"
+            )
+        elif run_type in RECOVERY_RUN_TYPES and quality_score >= 75.0:
+            reasoning = (
+                f"优质{run_type_label}（执行分 {quality_score:.1f}）触发恢复跑保护机制，不因慢配速扣减总分，"
+                f"路跑总分 {road_delta:+.1f} 至 {road_score:.1f}，越野能力 {trail_delta:+.1f} 至 {trail_score:.1f}。"
+            )
+        else:
+            reasoning = (
+                f"基于稳态有效跑力 VDOT {eff_vdot:.1f}（单次能力 {single_ability:.1f}）与执行质量 {quality_score:.1f} "
+                f"执行方差自适应更新：路跑总分 {road_delta:+.1f} 至 {road_score:.1f}，越野能力 {trail_delta:+.1f} 至 {trail_score:.1f}。"
+            )
+
+    trail_confidence = "high" if trail_count_90d >= 6 else "medium" if trail_count_90d >= 2 else "low"
+    race_times = _estimate_race_times(
+        road_score,
+        dims["aerobic_efficiency"],
+        dims["endurance"],
+        dims["speed"],
+        dims["consistency"],
+        weekly_km=weekly_km,
+        longest_km=longest_km,
+    )
+    ai_review = _build_coach_review(
+        run_type,
+        run_type_label,
+        subtype,
+        distance_m,
+        duration_s,
+        metrics,
+        single_ability,
+        quality_score,
+        quality_breakdown,
+        road_score,
+        road_delta,
+        trail_score,
+        trail_delta,
+        history_summary,
+        profile,
+    )
+
+    return SingleEvaluationOutput.model_validate(
+        {
+            "schema_version": "1.0",
+            "run_type_inferred": run_type,
+            "run_type_label_zh": run_type_label,
+            "single_scores": {
+                "ability_score": single_ability,
+                "ability_score_road_equiv": road_equiv,
+                "quality_score": quality_score,
+                "quality_breakdown": quality_breakdown,
+            },
+            "overall_scores_update": {
+                "road_ability_score": road_score,
+                "road_delta": road_delta,
+                "road_five_dimensions": dims,
+                "estimated_race_times": race_times,
+                "trail_ability_score": trail_score,
+                "trail_delta": trail_delta,
+                "trail_confidence": trail_confidence,
+                "trail_breakdown": trail_breakdown,
+                "update_reasoning": reasoning,
+            },
+            "ai_review": ai_review,
+        }
+    )
+
+
+def _evaluate_baseline(data, preset_name):
+    preset = PRESETS.get(preset_name) or PRESETS["balanced_v1"]
+    count = int(data.get("count") or 0)
+    latest = data.get("latest") or {}
+    road = float(latest.get("road_ability_score") or 50.0)
+    trail = float(latest.get("trail_ability_score") or 45.0)
+    dims = latest.get("road_five_dimensions") or {}
+    race = latest.get("estimated_race_times") or {}
+    start_str = str(data.get("from") or "")[:10]
+    end_str = str(data.get("to") or "")[:10]
+
+    dim_names = {
+        "endurance": "耐力",
+        "speed": "速度与阈值",
+        "aerobic_efficiency": "有氧效率",
+        "running_economy": "跑姿经济",
+        "consistency": "训练规律",
+    }
+    strongest = max(dims, key=lambda k: dims[k]) if dims else None
+    weakest = min(dims, key=lambda k: dims[k]) if dims else None
+
+    headline = f"本地算法基线建立完成 · 路跑 {road:.1f} / 越野 {trail:.1f}"
+    summary = (
+        f"基于 {count} 条历史跑步记录（{start_str} 至 {end_str}），"
+        f"采用「{preset['label']}」（稳态段 VDOT + Strava 经验 GAP + 同负荷心率漂移 + 卡尔曼方差自适应更新）完成因果串行滚动标定。"
+        f"当前路跑综合能力 {road:.1f} 分、越野能力 {trail:.1f} 分"
+        + (f"，10K 预估参考 {race['10k']}、半马 {race['half_marathon']}。" if race.get("10k") else "。")
+    )
+
+    recs = []
+    if strongest and weakest and strongest != weakest:
+        recs.append(
+            f"优势维度为「{dim_names[strongest]}」（{dims[strongest]:.1f} 分），建议优先补强相对短板「{dim_names[weakest]}」（{dims[weakest]:.1f} 分）。"
+        )
+    recs.append("日常训练遵循 Seiler 80/20 极化分布：约 80% 跑量保持 Z1–Z2 轻松有氧，20% 精准完成乳酸阈值或间歇质量课。")
+    if latest.get("trail_confidence") == "low":
+        recs.append("近 90 天越野样本偏少（置信度低），后续完成 2 次以上山野爬升训练后越野能力值将自动校准收敛。")
+    else:
+        recs.append("建议持续关注长距离同负荷心率漂移（目标 < 5%）与周跑量循序渐进，兼顾高低负荷交替。")
+
+    return BaselineReportOutput(headline=headline, summary=summary, recommendations=recs)
+
+
+def _evaluate_periodic_report(data, preset_name):
+    preset = PRESETS.get(preset_name) or PRESETS["balanced_v1"]
+    rtype = "周报" if data.get("report_type") == "weekly" else "月报"
+    period_start = data.get("period_start", "")
+    period_end = data.get("period_end", "")
+    partial_tag = "（截至当前）" if data.get("is_partial") else ""
+    runs = int(data.get("run_count") or 0)
+    dist_km = float(data.get("total_distance_km") or 0.0)
+    elev_m = float(data.get("total_elevation_gain_m") or 0.0)
+    dur_h = float(data.get("total_duration_s") or 0.0) / 3600.0
+    vol_pct = data.get("volume_change_pct")
+    seiler = data.get("seiler_80_20")
+    hr_cov = float(data.get("hr_coverage_ratio") or 0.0)
+    ability_end = data.get("ability_end") or {}
+    road_delta = data.get("road_delta")
+    trail_delta = data.get("trail_delta")
+    load_end = data.get("load_end") or {}
+    tsb = load_end.get("tsb")
+
+    headline = f"本地统计{rtype} · {dist_km:.1f} km / {runs} 次训练{partial_tag}"
+    summary_parts = [
+        f"本周期（{period_start} 至 {period_end}{partial_tag}）共完成 {runs} 次有效跑步，累计跑量 {dist_km:.1f} km、耗时 {dur_h:.1f} 小时、爬升 {elev_m:.0f} m。"
+    ]
+    if vol_pct is not None:
+        summary_parts.append(f"跑量较上一周期变化 {vol_pct:+.1f}%。")
+    if ability_end.get("road_ability_score") is not None:
+        r_str = f"{ability_end['road_ability_score']:.1f}" + (f"（{road_delta:+.1f}）" if road_delta is not None else "")
+        t_str = f"{ability_end['trail_ability_score']:.1f}" + (f"（{trail_delta:+.1f}）" if trail_delta is not None else "")
+        summary_parts.append(f"周期末路跑总分 {r_str}，越野能力 {t_str}。")
+    summary = "".join(summary_parts)
+
+    highlights = []
+    if runs >= 3 and dist_km >= 20:
+        highlights.append(f"训练节奏稳定：本周期完成 {runs} 次有效训练，总跑量 {dist_km:.1f} km")
+    if seiler and hr_cov >= 0.5:
+        low_pct = seiler["low_pct"]
+        if low_pct >= 72:
+            highlights.append(f"有氧底座扎实：低强度（Z1–Z2）占比 {low_pct:.0f}%（心率覆盖率 {hr_cov * 100:.0f}%），契合 Seiler 80/20 原则")
+        else:
+            highlights.append(f"中高强度刺激充分：Z3–Z5 合计占比 {100.0 - low_pct:.0f}%（心率覆盖率 {hr_cov * 100:.0f}%）")
+    if road_delta is not None and road_delta > 0:
+        highlights.append(f"路跑综合能力分稳步提升 {road_delta:+.1f} 分")
+    if elev_m >= 300:
+        highlights.append(f"本周期累计爬升 {elev_m:.0f} m，持续强化山地/越野爬坡能力")
+    if not highlights:
+        highlights.append(f"顺利完成本周期 {runs} 次记录与自动校准归档")
+
+    if tsb is not None and tsb < -18:
+        fatigue = f"深度疲劳提示：周期末 TSB 为 {tsb:.1f}（ATL {load_end.get('atl', 0):.1f} / CTL {load_end.get('ctl', 0):.1f}），建议下周期降量 20%–30% 并以轻松恢复跑为主。"
+    elif tsb is not None and tsb < -12:
+        fatigue = f"疲劳累积提示：周期末 TSB 为 {tsb:.1f}，处于高负荷刺激期，需保证睡眠与补给，避免连续高强度堆砌。"
+    elif vol_pct is not None and vol_pct > 20:
+        fatigue = f"跑量增幅提醒：本周期跑量环比增长 {vol_pct:+.1f}%（高于 10%–15% 稳健增幅），下周期建议持平巩固以防软组织劳损。"
+    elif tsb is not None:
+        fatigue = f"负荷状态良好：周期末 ATL {load_end.get('atl', 0):.1f} / CTL {load_end.get('ctl', 0):.1f} / TSB {tsb:+.1f}，处于良性适应区间。"
+    else:
+        fatigue = "有效心率负荷样本较少，建议后续持续佩戴心率监测以完整追踪 ATL/CTL/TSB 趋势。"
+
+    next_focus = []
+    if seiler and hr_cov >= 0.5 and seiler["low_pct"] < 68:
+        next_focus.append(f"优化强度极化分布：当前 Z1–Z2 占比 {seiler['low_pct']:.0f}% 偏低，下周期将轻松跑心率压回 Z2 以内，避免中强度垃圾疲劳。")
+    else:
+        next_focus.append("维持约 80% 低强度有氧底座 + 1–2 次精准阈值/间歇或山地爬坡质量课。")
+    if tsb is not None and tsb < -16:
+        next_focus.append("下周期优先安排减量恢复周（跑量下调约 20%），待 TSB 回升至 -5 以上再恢复强度课。")
+    else:
+        next_focus.append("关注长距离后半程同负荷心率漂移（目标 < 5%）与跑姿经济性（保持稳定步频）。")
+    if data.get("upcoming_goals"):
+        g = data["upcoming_goals"][0]
+        next_focus.append(f"备赛锚点：距「{g.get('name') or '目标赛事'}」还剩 {g.get('days_to_race')} 天，按赛前周期节奏微调长距离与减量窗口。")
+
+    md_lines = [
+        f"# {headline}",
+        "",
+        f"> 本报告由 **Chasqui 本地专业算法引擎（{preset['label']}）** 离线生成，基于确定性生理统计快照，不涉及外部模型联网。",
+        "",
+        "## 周期概览",
+        "",
+        summary,
+        "",
+        "## 关键指标与强度分布",
+        "",
+        f"- **有效训练**：{runs} 次｜**总跑量**：{dist_km:.1f} km｜**总时长**：{dur_h:.1f} 小时｜**累计爬升**：{elev_m:.0f} m",
+    ]
+    if seiler:
+        md_lines.append(
+            f"- **Seiler 强度分布（有效心率覆盖率 {hr_cov * 100:.0f}%）**：Z1–Z2 低强度 **{seiler['low_pct']:.1f}%** · Z3 节奏 **{seiler['mid_pct']:.1f}%** · Z4–Z5 高强度 **{seiler['high_pct']:.1f}%**"
+        )
+    else:
+        md_lines.append("- **心率强度分布**：本周期缺少有效心率数据（严格不计入低强度分布）")
+    if data.get("avg_ef") is not None:
+        md_lines.append(
+            f"- **有氧效率**：均效率因子 EF **{data['avg_ef']:.2f}**"
+            + (f"｜均同负荷漂移 **{data['avg_decoupling_pct']:.1f}%**" if data.get("avg_decoupling_pct") is not None else "")
+        )
+    md_lines += [
+        "",
+        "## 本周期亮点",
+        "",
+        *[f"- {item}" for item in highlights],
+        "",
+        "## 疲劳负荷与风险评估",
+        "",
+        fatigue,
+        "",
+        "## 下一周期训练重点",
+        "",
+        *[f"1. {item}" for item in next_focus],
+    ]
+
+    return PeriodicReportOutput(
+        headline=headline,
+        summary=summary,
+        highlights=highlights,
+        fatigue_and_risk=fatigue,
+        next_period_focus=next_focus,
+        markdown_body="\n".join(md_lines),
+    )
+
+
+def score_local(prompt, config, schema):
+    """Unified deterministic entry point matching Executor.call contract."""
+    envelope = json.loads(prompt)
+    data = envelope.get("data", envelope)
+    preset_name = (config or {}).get("model") or "balanced_v1"
+
+    if schema is BaselineReportOutput:
+        return _evaluate_baseline(data, preset_name)
+
+    if schema is PeriodicReportOutput:
+        return _evaluate_periodic_report(data, preset_name)
+
+    if schema is WindowBatchEvaluationOutput:
+        ordered = data.get("ordered_activities") or []
+        items = []
+        carry_prior = None
+        for entry in ordered:
+            prior_arg = carry_prior if entry.get("carry_from") else entry.get("prior")
+            ev = _evaluate_activity(entry, prior_arg, preset_name)
+            carry_prior = ev.overall_scores_update.model_dump(by_alias=True)
+            items.append({"activity_id": entry["activity_id"], "evaluation": ev})
+        return WindowBatchEvaluationOutput.model_validate({"items": items})
+
+    return _evaluate_activity(data, None, preset_name)

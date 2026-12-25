@@ -1,0 +1,130 @@
+# Chasqui · 本地跑步训练日志与 AI 私教工作台
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/chasqui-mark-dark.svg">
+  <img src="assets/logo/chasqui-mark.svg" width="72" height="72" alt="Chasqui 标志">
+</picture>
+
+> **Chasqui（查斯基）** 是古印加帝国的职业山地长跑信使。他们翻越海拔数千米的安第斯山道，在山野驿站间日夜接力奔跑，随身携带**结绳记事（Quipu）** 精准记录数据，只为将最新的情报与战报第一时间送达目的地。
+>
+> 正如其名，**Chasqui** 陪伴你的每一次路跑与越野：自动同步并校准佳明原始 FIT 数据，提供可视化能力总览、秒级曲线与隐私轨迹回放、本地专业算法 / AI 多引擎双轨评分以及周月周期复盘，并在完赛后第一时间把专属战报送达飞书。
+
+单进程本地运行的佳明国区跑步分析服务。一个 Python 进程托管 Web 控制台、REST/SSE API、定时调度器、同步/报告后台队列与可选飞书长连接，无需 Redis、外部数据库或 `crontab`。训练记录和凭据默认保存在本机 `data/`；启用外部 AI 或飞书推送时，相应服务会收到用于评分的训练数据或推送内容。
+
+---
+
+## 核心能力一览（v0.2）
+
+- **能力总览首页（Dashboard）**：路跑/越野双轨能力卡片与 30 天变化、五维能力雷达图、路跑/越野能力演进与历史版本叠加对比、周/月跑量与爬升双轴图、ATL/CTL/TSB 负荷状态与备赛倒计时。
+- **单次深度详情与隐私轨迹（`/#/activities/:id`）**：
+  - 双精度 FIT 时序剖析（概览秒开 + 缩放加载真 1Hz 实测点，计时暂停严格留白不插值），配速/GAP、心率 Z1–Z5 区间与异常心率清洗阴影、功率/步频叠加、海拔剖面联动。
+  - **纯离线零外部请求 GPS 染色轨迹**（支持按配速/心率/功率/海拔着色、整公里标记、与曲线双向悬停联动）；在线地图底图（OpenStreetMap / 高德）默认关闭，需经隐私告知确认后按视口加载。
+  - 完整公里与 `<980m` 尾段隔离的 Splits 明细（含 GAP、均步频、爬升/下降、均功率）、已发布评分版本并排对比、级联重评影响条数预检。
+- **5 引擎热切换与「本地算法基线协同」**：
+  - 除 `antigravity`、`traecli`、`codex`、`llm_api` 外，内置 `local_algo` 离线专业运动算法引擎（Daniels VDOT / Firstbeat 式稳态 VO2max / Strava 经验 GAP / 同负荷心率漂移 / 卡尔曼方差更新 / Coggan 功率 / Banister TRIMP / Seiler 80/20），零凭据、零费用即可全链路运行。
+  - **3 种 AI 评分协同方式（系统设置 → AI 可切换）**：
+    1. **本地算法基线协同（默认推荐）**：先由 `local_algo` 生成完整生理基线（VDOT/五维/完赛预测/质量分）注入给 AI，并由代码护栏限制有界偏离与五维加权自洽，兼顾稳固标尺与 AI 语境理解；
+    2. **纯本地打分 + AI 评语**：全部数值分数与完赛预测 100% 锁定本地确定性算法（换模型零漂移、显著省 Token），AI 专注撰写私教复盘与跨次洞察；
+    3. **纯 AI 自主评估**：由大模型自主打分，便于在单次详情页进行多版本并排对比。
+  - 所有 AI 评估自动注入**零心算配速事实表**（`分:秒/km`、近 5 次同类型对比差值、缺失传感器清单）与**上次私教建议记忆**，消除换算幻觉并形成连贯训练指导。
+- **周期复盘报告引擎（`/#/reports`）**：支持周报/月报/基线归档，统计快照与 AI 解读解耦（解读失败保留统计并支持单独重试）、修订版递增不覆盖旧版、支持为周期报告单独指定 `AI.report_provider`、定时推送默认关闭。
+- **飞书 Interactive Card 2.0 与长连接指令**：单次战报、周/月复盘与状态速查卡片全面采用 `分:秒/km` 配速与直达控制台深链按钮；支持私聊 `同步`、`状态`、`周报`、`帮助` 指令。
+- **单用户访问密码与安全绑定**：默认仅绑定 `127.0.0.1:8080`；开启密码后保护全部数据/轨迹/SSE/诊断接口（`scrypt` + HMAC HttpOnly Cookie + 5 次失败限流 + 退出/改密立即作废旧 Cookie）。
+
+---
+
+## 10 分钟快速上手
+
+### 方式一：本机 Python 直接运行（推荐，同时支持本地 CLI 评分引擎）
+
+运行环境要求：**Python 3.12+**（开发环境为 3.13）、Node.js 22+（仅构建前端产物时使用）。
+
+```sh
+uv venv --python 3.13
+uv pip install -e '.[dev]'
+(cd web && npm ci && npm run build)
+.venv/bin/chasqui serve
+```
+
+浏览器访问 `http://127.0.0.1:8080`。
+
+> **零凭据最快体验路径**：
+> 1. 进入 **系统设置 → AI**，将全局生效 Provider 设为 `local_algo`（本地专业算法引擎）并保存；
+> 2. 进入 **同步中心 → 历史全量导入**，直接拖入佳明官网导出的 `.zip` 数据包（无需登录佳明账号，也无需配置 API Key）；
+> 3. 几秒后返回 **能力总览**、**跑步记录** 与 **周期复盘** 即可体验完整可视化分析。
+
+### 方式二：Docker Compose 一键运行（适合 NAS / Linux 服务器）
+
+> **注意**：容器镜像内不包含宿主机本地 CLI（`agy` / `traecli` / `codex`），推荐配合 `local_algo`（离线专业算法）或 `llm_api`（标准 HTTP 模型接口）使用；若需调用宿主机 CLI，请采用本机 `systemd` 部署。
+
+```sh
+docker compose up -d --build
+```
+
+默认仅绑定宿主机 `127.0.0.1:8080:8080`，数据持久化在当前目录的 `./data`。可通过 `docker compose ps` 检查健康状态。
+
+---
+
+## 局域网 / Tailscale 远程访问与安全建议
+
+Chasqui 面向个人本机或受限局域网/Tailscale 使用，**切勿无密码直接暴露至公网**。
+
+1. 先在本机访问 `http://127.0.0.1:8080/#/settings`，进入 **系统** 标签页启用**单用户访问密码**（至少 8 位）。
+2. **推荐方式（Tailscale Serve / 反向代理 HTTPS）**：保持 Chasqui 仅监听 `127.0.0.1:8080`，通过 Tailscale Serve 或 Nginx/Caddy TLS 反向代理转发，并在环境变量中配置 `CHASQUI_ALLOWED_HOSTS=你的域名或Tailscale主机名`。
+3. **直接局域网监听**：若需运行 `chasqui serve --host 0.0.0.0`，服务会自动校验是否已启用控制台访问密码——未启用时默认拒绝启动，防止明文暴露本地 GPS 与健康数据（仅限调试或宿主机已做回环端口映射时使用 `--allow-insecure-lan`）。
+
+---
+
+## 升级、备份与回滚
+
+- **完整备份**：先停止服务（`systemctl stop chasqui` 或 `docker compose down`），再将整个 `data/` 复制到受保护的仓库外目录，包括 `run_analyzer.db`、可能存在的 `-wal`/`-shm` 文件、凭据和原始活动。
+- **发布源码**：`data/credentials/secrets.json` 以明文保存凭据。只提交配置模板 `.env.example`，不要提交真实 `.env`、佳明导出包、训练轨迹或数据备份。自定义 `CHASQUI_DATA` 或 `CHASQUI_CLI_HOME` 时也应使用仓库外的目录。
+- **从 Phase 1（v0.1）升级至 Phase 2（v0.2）**：
+  1. 停止旧服务并备份 `data/`；
+  2. 拉取新代码、重新安装 Python 包并重新构建 `web/dist`（或重建 Docker 镜像）；
+  3. 启动服务：SQLite 自动执行 `user_version 2 → 3` 原地兼容迁移，原有活动与已发布评分完全保留，历史周期报告推送默认保持关闭。
+  4. 历史 Phase 1 活动查看详情时支持按需从只读 `raw_fit/` 重建真 1Hz 缓存（不改写任何历史评分）；若配置已变则以旧降采样精度展示并明确标注。
+- **回滚**：停止新版本，切回旧版本代码并恢复升级前备份的 `data/` 即可。
+
+---
+
+## Linux systemd 部署与 CLI 隔离权限
+
+`deploy/chasqui.service` 为单 worker 的 systemd 模板：将项目及已构建网页放入 `/opt/chasqui`，创建独立系统用户 `chasqui`，数据目录指向 `/var/lib/chasqui/data`，禁止使用 root 运行。
+
+- 标准 HTTP Provider（`llm_api`）与 `local_algo` 不依赖本地 CLI。
+- 三个 CLI Provider（`antigravity` / `traecli` / `codex`）均以参数数组非交互调用、Prompt 经 stdin 传入并运行于空只读工作目录；可通过管理员环境变量 `CHASQUI_ANTIGRAVITY_BIN`、`CHASQUI_TRAECLI_BIN`、`CHASQUI_CODEX_BIN` 锁定可执行文件路径。
+- 当配置了 `CHASQUI_CLI_HOME=/var/lib/chasqui/cli-home` 时，需在 Linux 安装 `bubblewrap`（`bwrap`）并以服务用户在该目录完成登录；运行时会屏蔽业务数据目录，隔离器不可用时直接拒绝执行而不静默降级。
+
+---
+
+## 飞书长连接支持指令
+
+在 **系统设置 → 飞书** 选择「自建应用私聊」，开启长连接并填写白名单 `open_id` 后，可直接私聊机器人发送：
+
+| 指令 | 作用 |
+| --- | --- |
+| `同步` / `sync` / `拉取最新` | 触发一次佳明增量同步（受防连点冷却与任务去重保护） |
+| `状态` / `status` | 毫秒级查询本地数据库，返回路跑/越野总分、最近一次跑步、ATL/CTL/TSB 状态与近 7 天跑量卡片 |
+| `周报` / `weekly` | 在独立报告队列触发本周复盘报告生成并推送 Interactive Card 2.0 卡片 |
+| `帮助` / `help` | 返回可用指令速查说明 |
+
+---
+
+## 验证命令
+
+```sh
+# 1. 代码风格与静态检查
+.venv/bin/ruff check src tests
+
+# 2. 后端全量自动化测试（单元、迁移、鉴权、时序、报告、飞书）
+.venv/bin/pytest -q
+
+# 3. 前端 TypeScript 类型检查与生产构建
+(cd web && npm run build)
+
+# 4. 浏览器全链路 E2E 测试（若已装本机 Chrome 可加 PLAYWRIGHT_CHANNEL=chrome）
+(cd web && PLAYWRIGHT_CHANNEL=chrome npm run test:e2e)
+```
+
+服务启动后可访问 `/docs` 查看完整 OpenAPI 契约。产品与实施文档见 [PRD](docs/PRD.md)、[本地评分算法详解](docs/LOCAL_ALGORITHM.md)、[Phase 1 计划](docs/plan1.md)、[Phase 2 计划](docs/plan2.md) 与 [MVP 验收清单](docs/MVP_ACCEPTANCE.md)。

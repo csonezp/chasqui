@@ -1,0 +1,25 @@
+[Unit]
+Description=Chasqui · Local Garmin Running Analyzer
+After=network-online.target
+
+[Service]
+Type=simple
+User=chasqui
+WorkingDirectory=/opt/chasqui
+Environment=CHASQUI_DATA=/var/lib/chasqui/data
+Environment=CHASQUI_WEB=/opt/chasqui/web/dist
+Environment=CHASQUI_HOST=127.0.0.1
+Environment=CHASQUI_PORT=8080
+# 如通过 Tailscale Serve 或局域网反向代理访问，在此显式添加允许的域名/IP（逗号分隔）：
+# Environment=CHASQUI_ALLOWED_HOSTS=chasqui.tailnet.ts.net,192.168.1.50
+Environment=CHASQUI_CLI_HOME=/var/lib/chasqui/cli-home
+Environment=PATH=/opt/chasqui/.venv/bin:/var/lib/chasqui/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/chasqui/.venv/bin/chasqui serve
+StateDirectory=chasqui
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
