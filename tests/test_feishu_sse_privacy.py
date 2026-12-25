@@ -47,7 +47,7 @@ def test_feishu_dedup_lock_and_allowlist(store):
     listener.receive("authorized", "one", "first", " Sync ")
     listener.receive("authorized", "one", "first", " Sync ")
     with ThreadPoolExecutor(max_workers=3) as pool:
-        results = list(pool.map(lambda _: manager.submit("incremental"), range(6)))
+        results = list(pool.map(lambda _: manager.submit("incremental", {"new_only": True}), range(6)))
     assert len({item["task_id"] for item in results}) == 1
     assert store.one("SELECT count(*) n FROM background_tasks")["n"] == 1
     assert store.one("SELECT count(*) n FROM feishu_event_dedup")["n"] == 1

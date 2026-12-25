@@ -1353,7 +1353,7 @@ function ScheduleCard({
           checked={sync.enabled}
           onChange={(v) => patch("enabled", v)}
           label="启用定时自动增量同步"
-          description="配合飞书长连接发「同步」指令时，可将定时调宽至 60 分钟降低佳明轮询频率"
+          description="定时同步和飞书「同步」只导入触发前 24 小时内的新跑步，已入库的活动直接跳过。"
         />
 
         {/* Frequency quick presets */}
@@ -1389,7 +1389,7 @@ function ScheduleCard({
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <div>
             <label htmlFor="sync-lookback" className="field-label">
-              变更回看（天）
+              网页手动增量回看（天）
             </label>
             <input
               id="sync-lookback"
@@ -1467,8 +1467,8 @@ function ScheduleCard({
         <ToggleSwitch
           checked={sync.notify_changed}
           onChange={(v) => patch("notify_changed", v)}
-          label="摘要变更重校准后补推飞书通知"
-          description="例如在佳明 App 事后修改了跑步机距离或活动类型时触发重算并推卡"
+          label="手动同步发现摘要变更后补推飞书通知"
+          description="手动检查佳明历史活动时，距离或类型变化并重新完成评分后发送战报。"
         />
       </div>
 

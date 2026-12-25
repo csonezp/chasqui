@@ -52,22 +52,28 @@ def unit(value, factor, reference):
     return value / factor
 
 
+def garmin_activity_id(item):
+    identity = str(item.get("activityId") or item.get("activityID") or "")
+    return identity if identity.isdecimal() else None
+
+
+def activity_start(item):
+    return epoch(
+        item.get("startTimeGMT") or item.get("startTimeGmt") or item.get("beginTimestamp")
+        or (item.get("summaryDTO") or {}).get("startTimeGMT")
+    )
+
+
 def normalize(item, export=False, parsed=None):
     parsed = parsed or {}
     detail = item.get("summaryDTO") or {}
     activity_type = item.get("activityType") or item.get("activityTypeDTO") or item.get("sportType")
     if isinstance(activity_type, dict):
         activity_type = activity_type.get("typeKey")
-    activity_id = str(item.get("activityId") or item.get("activityID") or "")
     normalized = {
-        "id": activity_id if activity_id.isdecimal() else None,
+        "id": garmin_activity_id(item),
         "title": str(item.get("activityName") or item.get("name") or "")[:300],
-        "start": epoch(
-            item.get("startTimeGMT")
-            or item.get("startTimeGmt")
-            or item.get("beginTimestamp")
-            or detail.get("startTimeGMT")
-        ),
+        "start": activity_start(item),
         "subtype": subtype(activity_type) if activity_type else None,
         "distance_m": unit(item.get("distance"), 100, parsed.get("raw_distance"))
         if export

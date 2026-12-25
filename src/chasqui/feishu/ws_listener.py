@@ -71,7 +71,7 @@ class Listener:
                     elif elapsed < config["cooldown_s"]:
                         reply = f"请在 {int(config['cooldown_s'] - elapsed) + 1} 秒后再试。"
                     else:
-                        self.manager.insert(conn, "incremental", {"reply_to": message_id}, uuid4().hex)
+                        self.manager.insert(conn, "incremental", {"reply_to": message_id, "new_only": True}, uuid4().hex)
                         conn.execute(
                             """INSERT OR REPLACE INTO app_settings(key,value_json,updated_at)
                              VALUES('feishu_last_sync',?,?)""",

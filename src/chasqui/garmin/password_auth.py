@@ -7,7 +7,7 @@ from uuid import uuid4
 from garminconnect import Garmin, GarminConnectAuthenticationError, GarminConnectTooManyRequestsError
 
 from chasqui.config import PublicError, now
-from chasqui.garmin.personal_api import check_gate, trip
+from chasqui.garmin.personal_api import activity_page_params, check_gate, trip
 
 
 class PasswordAuth:
@@ -17,9 +17,9 @@ class PasswordAuth:
         self.pending = {}
         self.lock = threading.RLock()
 
-    def call(self, function, *args):
+    def call(self, function, *args, **kwargs):
         try:
-            return function(*args)
+            return function(*args, **kwargs)
         except Exception as exc:
             chain = exc
             while chain is not None:
@@ -75,9 +75,14 @@ class PasswordAuth:
         self.call(client.client.load, str(self.directory))
         return client
 
-    def page(self, start, limit=50):
+    def page(self, start, limit=50, *, start_date=None, end_date=None):
         with self.lock:
-            return self.call(self.session().get_activities, start, limit, "running")
+            client = self.session()
+            if start_date or end_date:
+                params = activity_page_params(start, limit, start_date, end_date)
+                page = self.call(client.connectapi, client.garmin_connect_activities, params=params)
+                return [] if page is None else page
+            return self.call(client.get_activities, start, limit, "running")
 
     def download(self, activity_id):
         with self.lock:

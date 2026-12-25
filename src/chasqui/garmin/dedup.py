@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from chasqui.config import atomic_write, dump, now
 from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate
 from chasqui.fit.parser import read_fit
-from chasqui.garmin.zip_importer import normalize
+from chasqui.garmin.zip_importer import garmin_activity_id, normalize
 
 
 def digest(value):
@@ -36,14 +36,29 @@ def archive_file(source, target):
             path.unlink(missing_ok=True)
 
 
-def ingest(store, path, raw_summary, source, parsed=None, summary_override=None, force=False):
-    parsed = parsed or read_fit(path)
+def ingest(
+    store, path, raw_summary, source, parsed=None, summary_override=None, force=False, *,
+    new_only=False, on_new_pending=None,
+):
     with path.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    by_hash = store.one("SELECT * FROM activities WHERE raw_fit_sha256=?", (checksum,))
+    if new_only and by_hash:
+        # A ZIP without a Garmin summary can only be recognised once its original FIT is available.
+        upstream = garmin_activity_id(raw_summary)
+        if upstream and not by_hash["garmin_activity_id"]:
+            with store.write() as conn:
+                conn.execute(
+                    """UPDATE OR IGNORE activities SET garmin_activity_id=?
+                    WHERE activity_id=? AND garmin_activity_id IS NULL""", (upstream, by_hash["activity_id"]),
+                )
+        return by_hash["activity_id"], "existing"
+    parsed = parsed or read_fit(path)
     summary = summary_override or normalize(raw_summary, source == "garmin_zip", parsed)
     upstream = summary.get("id")
     by_id = store.one("SELECT * FROM activities WHERE garmin_activity_id=?", (upstream,)) if upstream else None
-    by_hash = store.one("SELECT * FROM activities WHERE raw_fit_sha256=?", (checksum,))
+    if new_only and by_id:
+        return by_id["activity_id"], "existing"
     if by_hash and (
         (upstream and by_hash["garmin_activity_id"] not in (None, upstream))
         or (by_id and by_id["activity_id"] != by_hash["activity_id"])
@@ -160,4 +175,6 @@ def ingest(store, path, raw_summary, source, parsed=None, summary_override=None,
             "INSERT OR REPLACE INTO activity_metrics VALUES(?,?,?,1)",
             (identity, version, dump(result["metrics"])),
         )
+        if on_new_pending and not old and status == "pending_ai":
+            on_new_pending(conn, identity)
     return identity, status

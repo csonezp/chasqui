@@ -69,7 +69,7 @@ class Scheduler:
         except PublicError:
             return
         if self.store.files.secret("garmin_key") or self.manager.password.directory.is_dir():
-            self.manager.submit("incremental")
+            self.manager.submit("incremental", {"new_only": True})
 
     def weekly_report(self):
         self.manager.submit("weekly_report", {"scheduled": True, "notify": True})

@@ -15,7 +15,14 @@ from chasqui.db.repositories import enqueue_card
 from chasqui.fit.parser import NotRunning, read_fit
 from chasqui.garmin.dedup import digest, ingest
 from chasqui.garmin.personal_api import check_gate
-from chasqui.garmin.zip_importer import MAX_FIT, SummaryIndex, entries, normalize
+from chasqui.garmin.zip_importer import (
+    MAX_FIT,
+    SummaryIndex,
+    activity_start,
+    entries,
+    garmin_activity_id,
+    normalize,
+)
 from chasqui.scoring.engine import NeedsAI, persist_loads
 
 SYNC_TASKS = {"zip", "full_sync", "incremental"}
@@ -113,8 +120,9 @@ class TaskManager:
         if kind in {"incremental", "full_sync"}:
             active = conn.execute(
                 """SELECT task_id FROM background_tasks WHERE task_type=?
+                AND coalesce(json_extract(params_json, '$.new_only'), 0)=?
                 AND status IN ('queued','running','paused','interrupted') ORDER BY rowid LIMIT 1""",
-                (kind,),
+                (kind, bool(params.get("new_only"))),
             ).fetchone()
             if active:
                 return {"task_id": active[0], "joined": True}
@@ -260,7 +268,7 @@ class TaskManager:
                 if kind == "zip":
                     self.import_zip(ctx, state, params)
                 else:
-                    self.sync_api(ctx, state, kind, params)
+                    self.sync_api(ctx, state, kind, params, task["created_at"])
                 if state["ids"]:
                     persist_loads(self.store)
                 state["ingested"] = True
@@ -320,8 +328,20 @@ class TaskManager:
         self.engine.score(ctx, kind, ids, params)
         return "处理完成；结果已发布"
 
-    def collect(self, ctx, state, path, raw, source, parsed=None, summary=None):
-        identity, status = ingest(self.store, path, raw, source, parsed, summary)
+    def collect(self, ctx, state, path, raw, source, parsed=None, summary=None, *, new_only=False):
+        def checkpoint_insert(conn, identity):
+            # Resuming this task must still score its own new FIT even if the process stopped
+            # between its INSERT and the normal end-of-item cursor write.
+            checkpoint = {**state, "ids": [*state["ids"], identity], "downloaded": True,
+                          "page_index": state.get("page_index", 0) + 1}
+            conn.execute("UPDATE background_tasks SET cursor_json=?,checkpoint_activity_id=? WHERE task_id=?",
+                         (dump(checkpoint), identity, ctx.task_id))
+
+        identity, status = ingest(self.store, path, raw, source, parsed, summary, new_only=new_only,
+                                  on_new_pending=checkpoint_insert if new_only else None)
+        if status == "existing":
+            state["skipped"] = state.get("skipped", 0) + 1
+            return None
         row = self.store.one("SELECT status FROM activities WHERE activity_id=?", (identity,))
         if status == "pending_ai" or (status == "unchanged" and row["status"] == "pending_ai"):
             if identity not in state["ids"]:
@@ -361,22 +381,35 @@ class TaskManager:
                 ctx.cursor(state, identity)
                 ctx.event("import", f"已检查 {index + 1} 个 FIT", index + 1)
 
-    def sync_api(self, ctx, state, kind, params):
+    def sync_api(self, ctx, state, kind, params, created_at):
         check_gate(self.store)
         keyed = bool(self.store.files.secret("garmin_key"))
         client = self.personal if keyed else self.password
         source = "garmin_personal_api" if keyed else "garmin_password_api"
         sync = self.store.settings("sync")
-        zone = ZoneInfo(sync["timezone"])
+        new_only = kind == "incremental" and params.get("new_only", False)
+        timezone = sync["timezone"]
+        if new_only:
+            timezone = state.setdefault("window_timezone", timezone)
+        zone = ZoneInfo(timezone)
+        page_dates = {}
         cutoff = params.get("start_date")
-        if kind == "incremental":
+        if new_only:
+            window_end = datetime.fromisoformat(created_at).timestamp()
+            window_start = window_end - 24 * 3600
+            # Garmin's list filters take calendar dates. Enforce the precise instants below.
+            page_dates = {
+                "start_date": datetime.fromtimestamp(window_start, zone).date().isoformat(),
+                "end_date": datetime.fromtimestamp(window_end, zone).date().isoformat(),
+            }
+        elif kind == "incremental":
             cutoff = (datetime.now(zone).date() - timedelta(days=sync["lookback_days"] - 1)).isoformat()
         while True:
             ctx.check()
             offset = state.get("offset", 0)
             page = state.get("page_items")
             if page is None:
-                page = client.page(offset, 50)
+                page = client.page(offset, 50, **page_dates)
                 if isinstance(page, list):
                     keep = {
                         "activityId",
@@ -387,12 +420,10 @@ class TaskManager:
                         "name",
                         "distance",
                         "duration",
-                        "startTimeGmt",
-                        "startTimeGMT",
-                        "beginTimestamp",
                     }
                     state["page_items"] = [
-                        {key: val for key, val in item.items() if key in keep} for item in page
+                        {**{key: val for key, val in item.items() if key in keep}, "startTimeGMT": activity_start(item)}
+                        for item in page
                     ]
                     ctx.cursor(state)
                     page = state["page_items"]
@@ -403,63 +434,21 @@ class TaskManager:
                 ctx.check()
                 if index < state.get("page_index", 0):
                     continue
-                summary = normalize(raw)
-                upstream = summary["id"]
-                if (
-                    cutoff
-                    and summary["start"]
-                    and datetime.fromtimestamp(summary["start"], zone).date().isoformat() < cutoff
-                ):
+                stamp = activity_start(raw)
+                if cutoff and stamp and datetime.fromtimestamp(stamp, zone).date().isoformat() < cutoff:
                     stop = True
                     break
-                identity = None
-                if upstream:
-                    old = self.store.one("SELECT * FROM activities WHERE garmin_activity_id=?", (upstream,))
-                    list_hash = digest(summary)
-                    if old and old["api_list_hash"] == list_hash:
-                        if old["status"] == "pending_ai" and old["activity_id"] not in state["ids"]:
-                            state["ids"].append(old["activity_id"])
-                        state["skipped"] = state.get("skipped", 0) + 1
-                    elif old:
-                        raw = {**raw, **client.summary(upstream), "activityId": upstream}
-                        identity = self.collect(
-                            ctx, state, self.store.files.root / old["raw_fit_path"], raw, source
-                        )
-                        if not sync["notify_changed"] and identity not in state["silent"]:
-                            state["silent"].append(identity)
-                    else:
-                        if state.get("downloaded"):
-                            ctx.sleep(random.uniform(2, 4))
-                        raw = {**raw, **client.summary(upstream), "activityId": upstream}
-                        data = client.download(upstream)
-                        if len(data) > MAX_FIT:
-                            raise PublicError("下载文件超过限制")
-                        with tempfile.NamedTemporaryFile(dir=self.store.files.root / "uploads_tmp") as tmp:
-                            tmp.write(data)
-                            tmp.flush()
-                            path = Path(tmp.name)
-                            try:
-                                if zipfile.is_zipfile(path):
-                                    for _, member in entries(path, path.parent, "fit"):
-                                        try:
-                                            identity = self.collect(ctx, state, member, raw, source)
-                                            break
-                                        except NotRunning:
-                                            continue
-                                else:
-                                    identity = self.collect(ctx, state, path, raw, source)
-                            except NotRunning:
-                                state["skipped"] = state.get("skipped", 0) + 1
-                        state["downloaded"] = True
-                    if identity:
-                        with self.store.write() as conn:
-                            conn.execute(
-                                "UPDATE activities SET api_list_hash=? WHERE activity_id=?",
-                                (list_hash, identity),
-                            )
+                if new_only and (stamp is None or not window_start <= stamp <= window_end):
+                    state["skipped"] = state.get("skipped", 0) + 1
+                    identity = None
+                else:
+                    identity = self.sync_activity(ctx, state, client, source, raw, sync, new_only=new_only)
                 state["page_index"] = index + 1
                 ctx.cursor(state, identity)
                 ctx.event("sync", f"已检查 {offset + index + 1} 条记录", offset + index + 1)
+            if new_only and len(page) == 50:
+                # Lists are newest first. Do not page through history if the server returns older days.
+                stop = all((stamp := activity_start(item)) is not None and stamp < window_start for item in page)
             if stop or len(page) < 50:
                 state.pop("page_items", None)
                 break
@@ -467,3 +456,56 @@ class TaskManager:
             state.pop("page_items", None)
             ctx.cursor(state)
         self.store.put("last_sync", now())
+
+    def sync_activity(self, ctx, state, client, source, raw, sync, *, new_only):
+        upstream = garmin_activity_id(raw)
+        if not upstream:
+            state["skipped"] = state.get("skipped", 0) + 1
+            return None
+        old = self.store.one(
+            "SELECT activity_id,status,api_list_hash,raw_fit_path FROM activities WHERE garmin_activity_id=?",
+            (upstream,),
+        )
+        if old and new_only:
+            state["skipped"] = state.get("skipped", 0) + 1
+            return None
+        list_hash = digest(normalize(raw))
+        if old and old["api_list_hash"] == list_hash:
+            if old["status"] == "pending_ai" and old["activity_id"] not in state["ids"]:
+                state["ids"].append(old["activity_id"])
+            state["skipped"] = state.get("skipped", 0) + 1
+            return None
+        if old:
+            raw = {**raw, **client.summary(upstream), "activityId": upstream}
+            identity = self.collect(ctx, state, self.store.files.root / old["raw_fit_path"], raw, source)
+            if not sync["notify_changed"] and identity not in state["silent"]:
+                state["silent"].append(identity)
+        else:
+            if state.get("downloaded"):
+                ctx.sleep(random.uniform(2, 4))
+            raw = {**raw, **client.summary(upstream), "activityId": upstream}
+            data = client.download(upstream)
+            if len(data) > MAX_FIT:
+                raise PublicError("下载文件超过限制")
+            identity = None
+            with tempfile.NamedTemporaryFile(dir=self.store.files.root / "uploads_tmp") as tmp:
+                tmp.write(data)
+                tmp.flush()
+                path = Path(tmp.name)
+                try:
+                    if zipfile.is_zipfile(path):
+                        for _, member in entries(path, path.parent, "fit"):
+                            try:
+                                identity = self.collect(ctx, state, member, raw, source, new_only=new_only)
+                                break
+                            except NotRunning:
+                                continue
+                    else:
+                        identity = self.collect(ctx, state, path, raw, source, new_only=new_only)
+                except NotRunning:
+                    state["skipped"] = state.get("skipped", 0) + 1
+            state["downloaded"] = True
+        if identity:
+            with self.store.write() as conn:
+                conn.execute("UPDATE activities SET api_list_hash=? WHERE activity_id=?", (list_hash, identity))
+        return identity

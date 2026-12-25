@@ -16,6 +16,15 @@ LIST = "/activitylist-service/activities/search/activities"
 DOWNLOAD = "/download-service/files/activity/"
 
 
+def activity_page_params(start, limit, start_date=None, end_date=None):
+    params = {"start": start, "limit": limit, "activityType": "running"}
+    if start_date:
+        params["startDate"] = start_date
+    if end_date:
+        params["endDate"] = end_date
+    return params
+
+
 def check_gate(store):
     state = store.get("garmin_gate", {})
     if state.get("until", 0) > time.time():
@@ -98,13 +107,13 @@ class PersonalAPI:
             self.store.put("garmin_last_auth", datetime.now(UTC).isoformat())
             return token
 
-    def page(self, start, limit=50):
+    def page(self, start, limit=50, *, start_date=None, end_date=None):
         data = json.loads(
             self.request(
                 "GET",
                 LIST,
                 "Bearer " + self.bearer(),
-                {"start": start, "limit": limit, "activityType": "running"},
+                activity_page_params(start, limit, start_date, end_date),
             )
         )
         if not isinstance(data, list):
