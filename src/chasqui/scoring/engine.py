@@ -86,6 +86,35 @@ def _fmt_pace_str(sec_per_km):
     return f"{rounded // 60}:{rounded % 60:02d}/km"
 
 
+def _pace_from_speed(speed_m_s):
+    if type(speed_m_s) not in (int, float) or not math.isfinite(speed_m_s) or speed_m_s <= 0:
+        return None
+    return _fmt_pace_str(1000 / speed_m_s)
+
+
+def _metrics_with_paces(metrics):
+    result = dict(metrics)
+    if steps := metrics.get("workout_steps"):
+        result["workout_steps"] = []
+        for raw in steps:
+            step = dict(raw)
+            for speed_key, pace_key in (
+                ("custom_target_speed_high", "target_pace_fast_fmt"),
+                ("custom_target_speed_low", "target_pace_slow_fmt"),
+            ):
+                speed = raw.get(speed_key)
+                if isinstance(speed, dict) and speed.get("unit") == "m/s":
+                    step[pace_key] = _pace_from_speed(speed.get("value"))
+            result["workout_steps"].append(step)
+    if blocks := metrics.get("workout_blocks"):
+        result["workout_blocks"] = [
+            {**block, "avg_pace_fmt": _pace_from_speed(block.get("avg_speed_m_s"))} for block in blocks
+        ]
+    if speeds := metrics.get("mmp_gap_speed_m_s"):
+        result["mmp_gap_pace_fmt"] = {duration: _pace_from_speed(speed) for duration, speed in speeds.items()}
+    return result
+
+
 def _fmt_dur_str(seconds):
     if seconds is None or seconds < 0:
         return None
@@ -555,7 +584,7 @@ class Engine:
                     "distance_m": item["calibrated_distance_m"],
                     "duration_s": item["moving_duration_s"],
                     "precomputed_facts": _build_precomputed_facts(item, metrics, prior_same_type),
-                    "metrics": {**metrics, **loads[identity]},
+                    "metrics": {**_metrics_with_paces(metrics), **loads[identity]},
                     "prior": scores_for_prompt(previous),
                     "trail_count_90d": count,
                     "recent_history_summary": recent_history_summary,

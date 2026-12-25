@@ -213,6 +213,33 @@ def test_fit_workout_targets_reach_scoring_input(store, tmp_path, legacy_metrics
     assert step["target_hr_zone"] == 4
 
 
+def test_scoring_prompt_includes_target_and_measured_paces(store, tmp_path):
+    identity, = seed(store, tmp_path, 1)
+    record = store.one("SELECT metrics_json FROM activity_metrics WHERE activity_id=?", (identity,))
+    metrics = json.loads(record["metrics_json"])
+    metrics["workout_steps"] = [
+        {"custom_target_speed_low": {"value": 3.5, "unit": "m/s"},
+         "custom_target_speed_high": {"value": 3.777, "unit": "m/s"}},
+        {"custom_target_speed_low": {"value": 3.5, "unit": "unknown"}},
+        {"target_hr_zone": 4},
+    ]
+    metrics["workout_blocks"] = [{"avg_speed_m_s": speed} for speed in (3.741, 3.790, 3.689, 0, None)]
+    metrics["mmp_gap_speed_m_s"] = {"600": 3.741}
+    with store.write() as conn:
+        conn.execute("UPDATE activity_metrics SET metrics_json=? WHERE activity_id=?", (dump(metrics), identity))
+    spy = InspectingExecutor()
+    manager = TaskManager(store, None, None, Engine(store, spy))
+    tid = manager.submit("single")["task_id"]
+    manager.engine.score(Context(manager, tid), "single", [identity], {})
+    sent = spy.prompts[-1]["data"]["metrics"]
+    target, unknown_unit, heart_rate = sent["workout_steps"]
+    assert (target["target_pace_fast_fmt"], target["target_pace_slow_fmt"]) == ("4:25/km", "4:46/km")
+    assert target["custom_target_speed_high"]["value"] == 3.777
+    assert "target_pace_slow_fmt" not in unknown_unit and heart_rate == {"target_hr_zone": 4}
+    assert [b["avg_pace_fmt"] for b in sent["workout_blocks"]] == ["4:27/km", "4:24/km", "4:31/km", None, None]
+    assert sent["mmp_gap_pace_fmt"] == {"600": "4:27/km"}
+
+
 def test_pure_ai_omits_algo_baseline_and_settings_api_persists_mode(tmp_path):
     app = create_app(tmp_path / "data")
     store = app.state.store
