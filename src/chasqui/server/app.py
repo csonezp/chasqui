@@ -6,11 +6,12 @@ import os
 import shutil
 import zipfile
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import Body, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -28,7 +29,7 @@ from chasqui.feishu.ws_listener import Listener
 from chasqui.garmin.dedup import digest
 from chasqui.garmin.password_auth import PasswordAuth
 from chasqui.garmin.personal_api import PersonalAPI, check_gate
-from chasqui.garmin.zip_importer import CHUNK, MAX_UPLOAD
+from chasqui.garmin.zip_importer import CHUNK, MAX_UPLOAD, three_months_before
 from chasqui.reports.generator import ReportService, get_report, list_reports
 from chasqui.scoring.engine import Engine, guard
 from chasqui.server.analytics import (
@@ -461,7 +462,27 @@ def create_app(directory=None, web_dir=None):
         return manager.submit("full_sync", body.model_dump(mode="json"))
 
     @app.post(PREFIX + "/imports/zip", status_code=202)
-    async def upload(request: Request):
+    async def upload(
+        request: Request,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        recent_three_months: bool = False,
+    ):
+        zone = store.settings("sync")["timezone"]
+        if recent_three_months:
+            if start_date or end_date:
+                raise PublicError("最近三个月和自选日期不能同时使用", 422)
+            end_date = datetime.now(ZoneInfo(zone)).date()
+            start_date = three_months_before(end_date)
+        if start_date and end_date and start_date > end_date:
+            raise PublicError("开始日期不能晚于结束日期", 422)
+        params = {}
+        if start_date or end_date:
+            params = {
+                "start_date": start_date.isoformat() if start_date else None,
+                "end_date": end_date.isoformat() if end_date else None,
+                "timezone": zone,
+            }
         identity = uuid4().hex
         target = files.root / "uploads_tmp" / f"{identity}.part"
         content_type = request.headers.get("content-type", "").split(";")[0]
@@ -506,7 +527,7 @@ def create_app(directory=None, web_dir=None):
             if not await asyncio.to_thread(zipfile.is_zipfile, target):
                 raise PublicError("不是有效的 ZIP 包", 422)
             target.replace(target.with_suffix(".zip"))
-            return manager.submit("zip", task_id=identity)
+            return manager.submit("zip", params, task_id=identity)
         finally:
             target.unlink(missing_ok=True)
 

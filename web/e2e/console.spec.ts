@@ -59,12 +59,14 @@ test("本机控制台：冷启动首页引导、保存档案、刷新、空状�
 
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "同步中心", exact: true }).click();
   await expect(page.getByRole("heading", { name: "历史全量导入" })).toBeVisible();
+  const uploadRequest = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith("/imports/zip"));
   await page.locator("input[type=file]").setInputFiles({
     name: "invalid.zip",
     mimeType: "application/zip",
     buffer: Buffer.from("not a zip"),
   });
   await expect(page.getByRole("status")).toContainText("不是有效的 ZIP 包");
+  expect(new URL((await uploadRequest).url()).searchParams.get("recent_three_months")).toBe("true");
 });
 
 test("Phase 2 全链路：导入 FIT、能力总览 ECharts（0 CSP 报错）、秒级详情、周报复盘与密码门禁", async ({
@@ -110,6 +112,12 @@ test("Phase 2 全链路：导入 FIT、能力总览 ECharts（0 CSP 报错）、
 
   // 2. Upload nested official synthetic ZIP & wait for published baseline
   await nav.getByRole("button", { name: "同步中心", exact: true }).click();
+  const zipRange = page.getByLabel("ZIP 导入日期范围");
+  await expect(zipRange).toHaveValue("recent");
+  await zipRange.selectOption("custom");
+  await expect(page.locator("input[type=file]")).toBeDisabled();
+  await page.getByLabel("开始日期", { exact: true }).fill("2025-06-01");
+  await page.getByLabel("结束日期", { exact: true }).fill("2025-06-01");
   const buffer = execFileSync("../.venv/bin/python", [
     "-c",
     "import sys;sys.path.insert(0,'../tests');from conftest import export_zip;sys.stdout.buffer.write(export_zip())",

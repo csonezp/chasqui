@@ -255,9 +255,10 @@ class TaskManager:
         state = {"ids": [], "silent": [], **json.loads(task["cursor_json"])}
         ids = None
         if kind in SYNC_TASKS:
+            ranged_zip = kind == "zip" and bool(params.get("start_date") or params.get("end_date"))
             if not state.get("ingested") and not task["scoring_run_id"]:
                 if kind == "zip":
-                    self.import_zip(ctx, state)
+                    self.import_zip(ctx, state, params)
                 else:
                     self.sync_api(ctx, state, kind, params)
                 if state["ids"]:
@@ -274,12 +275,10 @@ class TaskManager:
                             "app_bot",
                             {"message_id": params["reply_to"], "text": "已检查完毕，暂无新的跑步记录"},
                         )
-                return (
-                    "没有需评分的新活动"
-                    if not state.get("bad")
-                    else "导入结束，有无法解析的文件，请查看失败计数"
-                )
-            ids = state["ids"] if kind == "incremental" else None
+                if state.get("bad"):
+                    return "导入结束，有无法解析的文件，请查看失败计数"
+                return "所选日期范围内没有需评分的新活动" if ranged_zip else "没有需评分的新活动"
+            ids = state["ids"] if kind == "incremental" or ranged_zip else None
             params["silent"] = state["silent"]
         elif kind == "single" or (kind == "range_replay" and params.get("activity_id")):
             row = self.store.one("SELECT * FROM activities WHERE activity_id=?", (params["activity_id"],))
@@ -331,30 +330,36 @@ class TaskManager:
             state["skipped"] = state.get("skipped", 0) + 1
         return identity
 
-    def import_zip(self, ctx, state):
+    def import_zip(self, ctx, state, params):
         scratch = self.store.files.root / "uploads_tmp"
         path = scratch / f"{ctx.task_id}.zip"
-        ctx.event("import", "读取官方导出摘要")
+        start, end = params.get("start_date"), params.get("end_date")
+        zone = ZoneInfo(params["timezone"]) if start or end else None
+        message = "读取官方导出摘要"
+        if zone:
+            message += f"；导入范围：{start or '不限'} 至 {end or '不限'}（{zone.key}）"
+        ctx.event("import", message)
         with SummaryIndex(path, scratch, ctx.check) as metadata:
-            self.import_members(ctx, state, path, scratch, metadata)
-
-    def import_members(self, ctx, state, path, scratch, metadata):
-        for index, (name, member) in enumerate(entries(path, scratch, "fit")):
-            ctx.check()
-            if index < state.get("zip_index", 0):
-                continue
-            identity = None
-            try:
-                parsed = read_fit(member)
-                raw = metadata.match(name, parsed)
-                identity = self.collect(ctx, state, member, raw, "garmin_zip", parsed)
-            except NotRunning:
-                state["skipped"] = state.get("skipped", 0) + 1
-            except PublicError:
-                state["bad"] = state.get("bad", 0) + 1
-            state["zip_index"] = index + 1
-            ctx.cursor(state, identity)
-            ctx.event("import", f"已检查 {index + 1} 个 FIT", index + 1)
+            for index, (name, member) in enumerate(entries(path, scratch, "fit")):
+                ctx.check()
+                if index < state.get("zip_index", 0):
+                    continue
+                identity = None
+                try:
+                    parsed = read_fit(member)
+                    day = datetime.fromtimestamp(parsed["start"], zone).date().isoformat() if zone else None
+                    if (start and day < start) or (end and day > end):
+                        state["skipped"] = state.get("skipped", 0) + 1
+                    else:
+                        raw = metadata.match(name, parsed)
+                        identity = self.collect(ctx, state, member, raw, "garmin_zip", parsed)
+                except NotRunning:
+                    state["skipped"] = state.get("skipped", 0) + 1
+                except PublicError:
+                    state["bad"] = state.get("bad", 0) + 1
+                state["zip_index"] = index + 1
+                ctx.cursor(state, identity)
+                ctx.event("import", f"已检查 {index + 1} 个 FIT", index + 1)
 
     def sync_api(self, ctx, state, kind, params):
         check_gate(self.store)

@@ -72,6 +72,14 @@ export default function SyncCenter({
   // Backfill state (independent from replay!)
   const [backfillTab, setBackfillTab] = useState<"zip" | "api">("zip");
   const [apiSyncStart, setApiSyncStart] = useState("");
+  const [zipRange, setZipRange] = useState("recent");
+  const [zipStart, setZipStart] = useState("");
+  const [zipEnd, setZipEnd] = useState("");
+  let zipRangeError = "";
+  if (zipRange === "custom") {
+    if (!zipStart && !zipEnd) zipRangeError = "请至少选择一个日期。";
+    else if (zipStart && zipEnd && zipStart > zipEnd) zipRangeError = "开始日期不能晚于结束日期。";
+  }
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadStats, setUploadStats] = useState<{
@@ -183,14 +191,20 @@ export default function SyncCenter({
     });
 
   async function handleZipUpload(file?: File) {
-    if (!file || uploading) return;
+    if (!file || uploading || zipRangeError) return;
+    const dates = new URLSearchParams();
+    if (zipRange === "recent") dates.set("recent_three_months", "true");
+    if (zipRange === "custom") {
+      if (zipStart) dates.set("start_date", zipStart);
+      if (zipEnd) dates.set("end_date", zipEnd);
+    }
     setUploading(true);
     setUploadStats({ name: file.name, loaded: 0, total: file.size });
     try {
       await command("官方 ZIP 已接收并进入后台解析队列", async () => {
         const res = await uploadZipFile(file, (loaded, total) => {
           setUploadStats({ name: file.name, loaded, total });
-        });
+        }, dates);
         setSelectedTaskId(res.task_id);
         setStreamEpoch((n) => n + 1);
       });
@@ -530,6 +544,37 @@ export default function SyncCenter({
 
             {backfillTab === "zip" ? (
               <div className="mt-4 space-y-3">
+                <fieldset disabled={uploading} className="space-y-3">
+                  <label className="block">
+                    <span className="field-label">ZIP 导入日期范围</span>
+                    <select className="field-input" value={zipRange} onChange={(e) => setZipRange(e.target.value)}>
+                      <option value="recent">最近三个月</option>
+                      <option value="custom">自选日期</option>
+                      <option value="all">全部历史</option>
+                    </select>
+                  </label>
+                  {zipRange === "custom" && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="block">
+                        <span className="field-label">开始日期</span>
+                        <input type="date" className="field-input" value={zipStart} max={zipEnd || undefined}
+                          onChange={(e) => setZipStart(e.target.value)} />
+                      </label>
+                      <label className="block">
+                        <span className="field-label">结束日期</span>
+                        <input type="date" className="field-input" value={zipEnd} min={zipStart || undefined}
+                          onChange={(e) => setZipEnd(e.target.value)} />
+                      </label>
+                    </div>
+                  )}
+                  {zipRange !== "all" && (
+                    <p className="text-xs text-ink-muted">
+                      按活动开始日期筛选，含首尾两天{settings.data ? `（${settings.data.sync.timezone}）` : ""}。
+                      {zipRange === "recent" && "从三个月前的同日算到今天。"}
+                    </p>
+                  )}
+                  {zipRangeError && <p role="alert" className="text-xs text-amber-700">{zipRangeError}</p>}
+                </fieldset>
                 <label
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -584,7 +629,7 @@ export default function SyncCenter({
                   <input
                     type="file"
                     accept=".zip"
-                    disabled={uploading}
+                    disabled={uploading || Boolean(zipRangeError)}
                     className="sr-only"
                     onChange={(e) => {
                       void handleZipUpload(e.target.files?.[0]);

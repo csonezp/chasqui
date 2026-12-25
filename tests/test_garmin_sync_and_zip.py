@@ -1,19 +1,102 @@
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
 from conftest import START, FakeExecutor, export_zip, make_fit, make_zip, seed
+from fastapi.testclient import TestClient
 
 from chasqui.config import PublicError
 from chasqui.fit.parser import NotRunning, read_fit
 from chasqui.garmin.dedup import ingest
 from chasqui.garmin.password_auth import PasswordAuth
 from chasqui.garmin.personal_api import LIST, TOKEN, PersonalAPI
-from chasqui.garmin.zip_importer import SummaryIndex, entries
+from chasqui.garmin.zip_importer import SummaryIndex, entries, three_months_before
 from chasqui.scoring.engine import Engine
-from chasqui.server.task_manager import Context, TaskManager
+from chasqui.server.app import create_app
+from chasqui.server.task_manager import Context, Paused, TaskManager
+
+
+@pytest.mark.parametrize(("end", "start"), [
+    (date(2026, 12, 25), date(2026, 9, 25)),
+    (date(2026, 1, 31), date(2025, 10, 31)),
+    (date(2024, 5, 31), date(2024, 2, 29)),
+])
+def test_recent_three_calendar_months(end, start):
+    assert three_months_before(end) == start
+
+
+def test_zip_recent_preset_freezes_dates_at_upload(tmp_path, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime(2026, 12, 24, 16, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr("chasqui.server.app.datetime", Clock)
+    app = create_app(tmp_path / "data")
+    client = TestClient(app, base_url="http://localhost")
+    response = client.post("/api/v1/imports/zip?recent_three_months=true", content=export_zip(),
+                           headers={"Content-Type": "application/zip"})
+    assert response.status_code == 202
+    manager, store = app.state.manager, app.state.store
+    task = store.one("SELECT * FROM background_tasks WHERE task_id=?", (response.json()["task_id"],))
+    assert json.loads(task["params_json"]) == {
+        "start_date": "2026-09-25", "end_date": "2026-12-25", "timezone": "Asia/Shanghai",
+    }
+    manager._run_row(task)  # The fixture FIT is older than the entire selected window.
+    assert not store.rows("SELECT * FROM activities")
+    assert not store.rows("SELECT * FROM scoring_runs")
+    assert not list((store.files.root / "raw_fit").rglob("*.fit"))
+    assert not list((store.files.root / "uploads_tmp").iterdir())
+    assert store.one("SELECT status,skipped_items FROM background_tasks") == {"status": "completed", "skipped_items": 2}
+
+
+def test_zip_filter_request_and_resume(tmp_path, monkeypatch):
+    app = create_app(tmp_path / "data")
+    manager, store = app.state.manager, app.state.store
+    store.update("ai", {"active": "local_algo"})
+    old_id, = seed(store, tmp_path)
+    midnight = int(datetime(2025, 6, 30, 16, tzinfo=UTC).timestamp())  # July 1 in Shanghai
+    stamps = [midnight - 1, midnight, midnight + 86400, midnight + 86399]
+    content = make_zip({"nested.zip": make_zip({f"{i}.fit": make_fit(start=s) for i, s in enumerate(stamps)})})
+    headers = {"Content-Type": "application/zip"}
+    client = TestClient(app, base_url="http://localhost")  # Drive the worker manually across a restart.
+    url = "/api/v1/imports/zip"
+    for params in [{"start_date": "2025-07-02", "end_date": "2025-07-01"}, {"end_date": "bad"},
+                   {"recent_three_months": "true", "start_date": "2025-07-01"}]:
+        assert client.post(url, params=params, content=content, headers=headers).status_code == 422
+    assert not store.rows("SELECT * FROM background_tasks")
+    assert not list((store.files.root / "uploads_tmp").iterdir())
+
+    response = client.post(url, params={"start_date": "2025-07-01", "end_date": "2025-07-01"},
+                           content=content, headers=headers)
+    assert response.status_code == 202
+    task_id = response.json()["task_id"]
+    ctx = Context(manager, task_id)
+    task_sql = "SELECT * FROM background_tasks WHERE task_id=?"
+    task = store.one(task_sql, (task_id,))
+    assert json.loads(task["params_json"])["timezone"] == "Asia/Shanghai"
+    save_cursor = ctx.cursor
+
+    def pause_after_first_match(state, identity=None):
+        save_cursor(state, identity)
+        if state["zip_index"] == 2:
+            raise Paused()
+
+    monkeypatch.setattr(ctx, "cursor", pause_after_first_match)
+    with pytest.raises(Paused):
+        manager.execute(ctx, task)
+    store.update("sync", {"timezone": "UTC"})
+    manager.execute(Context(manager, task_id), store.one(task_sql, (task_id,)))
+    task = store.one(task_sql, (task_id,))
+    assert task["skipped_items"] == 2
+    rows = store.rows("SELECT activity_id,unixepoch(start_time_utc) stamp FROM activities WHERE source_type='garmin_zip'")
+    assert {r["stamp"] for r in rows} == {midnight, midnight + 86399}
+    assert len(list((store.files.root / "raw_fit").rglob("*.fit"))) == 3  # Two matched plus existing FIT.
+    run = store.one("SELECT * FROM scoring_runs WHERE scoring_run_id=?", (task["scoring_run_id"],))
+    assert set(json.loads(run["frozen_activity_ids_json"])) == {r["activity_id"] for r in rows}
+    assert store.one("SELECT status FROM activities WHERE activity_id=?", (old_id,))["status"] == "pending_ai"
 
 
 def test_auth_cache_and_breaker(store):

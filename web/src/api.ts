@@ -60,11 +60,13 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
 
 export function uploadZipFile(
   file: File,
-  onProgress?: (loaded: number, total: number) => void
+  onProgress?: (loaded: number, total: number) => void,
+  dates: URLSearchParams = new URLSearchParams()
 ): Promise<{ task_id: string; joined?: boolean }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", prefix + "/imports/zip");
+    const query = dates.toString();
+    xhr.open("POST", prefix + "/imports/zip" + (query ? "?" + query : ""));
     xhr.setRequestHeader("Content-Type", "application/zip");
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && onProgress) {

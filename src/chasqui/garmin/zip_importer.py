@@ -5,8 +5,9 @@ import shutil
 import sqlite3
 import tempfile
 import zipfile
+from calendar import monthrange
 from contextlib import ExitStack, closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 
 import ijson
@@ -19,6 +20,12 @@ CHUNK = 1024 * 1024
 MAX_UPLOAD = 8 * 1024**3
 MAX_EXPANDED = 24 * 1024**3
 MAX_FIT = 64 * CHUNK
+
+
+def three_months_before(day: date) -> date:
+    year, month_index = divmod(day.year * 12 + (day.month - 1) - 3, 12)
+    month = month_index + 1
+    return date(year, month, min(day.day, monthrange(year, month)[1]))
 
 
 def epoch(value):
