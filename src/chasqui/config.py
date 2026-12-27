@@ -15,6 +15,15 @@ PROVIDERS = ("antigravity", "traecli", "codex", "llm_api", "local_algo")
 ProviderName = Literal["antigravity", "traecli", "codex", "llm_api", "local_algo"]
 CollaborationMode = Literal["algo_anchored", "algo_score_ai_review", "pure_ai"]
 LOCAL_ALGO_MODELS = {"", "balanced_v1", "endurance_focus", "speed_focus", "trail_focus"}
+REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+PROVIDER_EFFORTS: dict[str, tuple[str, ...]] = {
+    "antigravity": ("low", "medium", "high", "xhigh", "max"),
+    "traecli": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
+    "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
+    "llm_api": ("none", "minimal", "low", "medium", "high", "xhigh"),
+    "local_algo": (),
+}
 Clock = Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
 
 
@@ -167,6 +176,7 @@ class Sync(Model):
 class Provider(Model):
     executable: str = ""
     model: str = ""
+    reasoning_effort: ReasoningEffort = ""
     base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
     profile: str = Field(default="", pattern=r"^[\w.-]{0,64}$")
@@ -217,6 +227,8 @@ class AI(Model):
         for name, provider in self.providers.items():
             if name == "local_algo" and provider.model not in LOCAL_ALGO_MODELS:
                 raise ValueError("unsupported local algorithm preset")
+            if provider.reasoning_effort and provider.reasoning_effort not in PROVIDER_EFFORTS[name]:
+                raise ValueError("unsupported reasoning effort for provider")
             permitted = (
                 {"--effort": {"low", "medium", "high", "xhigh", "max"}}
                 if name == "antigravity"

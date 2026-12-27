@@ -79,15 +79,23 @@ test("移动端优先：PWA 清单、底部导航栏、无横向溢出、Overlay
   await page.getByRole("tab", { name: /重评与策略/ }).click();
   await assertNoHorizontalOverflow(page, "mobile sync policy 390px");
 
-  // 6. Switch to Settings -> sub-tab URL sync & reload preservation
+  // 6. Switch to Settings -> sub-tab URL sync, reasoning effort selection & reload preservation
   await mobileNav.getByRole("button", { name: "系统设置", exact: true }).click();
   await expect(page).toHaveURL(/#\/settings$/);
   await page.getByRole("button", { name: "AI", exact: true }).click();
   await expect(page).toHaveURL(/#\/settings\/ai$/);
+  const effortGroup = page.getByRole("radiogroup", { name: "思考强度" });
+  await expect(effortGroup).toBeVisible();
+  const highEffort = effortGroup.getByRole("radio", { name: /高 high/ });
+  await highEffort.click();
+  await expect(highEffort).toBeChecked();
+  await page.getByRole("button", { name: "保存引擎配置" }).click();
+  await expect(page.getByRole("status")).toContainText("AI 配置已保存");
   await assertNoHorizontalOverflow(page, "mobile settings AI 390px");
   await page.reload();
   await expect(page).toHaveURL(/#\/settings\/ai$/);
   await expect(page.getByText("算法与 AI 评分协同方式")).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "思考强度" }).getByRole("radio", { name: /高 high/ })).toBeChecked();
 
   // 7. Single Back from sibling tab returns directly to Home (#/) instead of replaying all tabs!
   await page.goBack();

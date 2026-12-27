@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   api,
   type AuthSession,
@@ -12,10 +13,14 @@ import {
   LOCAL_ALGO_PRESETS,
   prefix,
   type ProfileReferenceSync,
+  PROVIDER_DEFAULT_EFFORTS,
   PROVIDER_META,
+  type ProviderCapabilities,
   type ProviderName,
   type ProviderProbe,
   providers,
+  REASONING_EFFORT_META,
+  type ReasoningEffort,
   type Settings,
   STATES,
   STORAGE_LABELS,
@@ -32,6 +37,7 @@ import {
   LockIcon,
   LogOutIcon,
   PlusIcon,
+  RefreshIcon,
   SendIcon,
   ServerIcon,
   ShieldIcon,
@@ -109,6 +115,8 @@ function SettingsForm({
   const [ai, setAI] = useState(initial.ai);
   const [editingProvider, setEditingProvider] = useState<ProviderName>(initial.ai.active);
   const [testingAI, setTestingAI] = useState(false);
+  const [refreshingCaps, setRefreshingCaps] = useState(false);
+  const queryClient = useQueryClient();
 
   const [feishu, setFeishu] = useState(initial.feishu);
   const [whitelistText, setWhitelistText] = useState(initial.feishu.allowlist.join("\n"));
@@ -121,11 +129,44 @@ function SettingsForm({
   const [confirmPwd, setConfirmPwd] = useState("");
 
   const probes = useData<ProviderProbe[]>("/ai/providers/probe", 0);
+  const capsPath = `/ai/providers/${editingProvider}/capabilities`;
+  const capabilities = useData<ProviderCapabilities>(
+    capsPath,
+    0,
+    tab === "AI" && editingProvider !== "local_algo"
+  );
   const authSession = useData<AuthSession>("/auth/session", 0, tab === "系统");
   const diag = useData<Diagnostics>("/diagnostics", tab === "系统" ? 5000 : 0, tab === "系统");
 
   const currentProviderCfg = ai.providers[editingProvider];
   const currentProbe = probes.data?.find((p) => p.provider === editingProvider);
+  const currentCaps = capabilities.data;
+  const discoveredModels = currentCaps?.models ?? [];
+  const matchedModelOption = useMemo(
+    () => discoveredModels.find((m) => m.id === currentProviderCfg.model) ?? null,
+    [discoveredModels, currentProviderCfg.model]
+  );
+
+  // Seamless fallback for legacy antigravity extra_args: ["--effort", "high"]
+  const effectiveEffort: ReasoningEffort = useMemo(() => {
+    if (currentProviderCfg.reasoning_effort) {
+      return currentProviderCfg.reasoning_effort;
+    }
+    if (editingProvider === "antigravity") {
+      const args = currentProviderCfg.extra_args || [];
+      const idx = args.indexOf("--effort");
+      if (idx >= 0 && idx + 1 < args.length) {
+        return args[idx + 1] as ReasoningEffort;
+      }
+    }
+    return "";
+  }, [currentProviderCfg.reasoning_effort, currentProviderCfg.extra_args, editingProvider]);
+
+  const availableEfforts: ReasoningEffort[] = useMemo(() => {
+    if (matchedModelOption?.efforts?.length) return matchedModelOption.efforts;
+    if (currentCaps?.efforts?.length) return currentCaps.efforts;
+    return PROVIDER_DEFAULT_EFFORTS[editingProvider];
+  }, [matchedModelOption, currentCaps, editingProvider]);
 
   const patchProvider = <K extends keyof Settings["ai"]["providers"][ProviderName]>(
     key: K,
@@ -142,6 +183,81 @@ function SettingsForm({
       },
     }));
   };
+
+  const setReasoningEffort = (effort: ReasoningEffort) => {
+    setAI((prev) => {
+      const cur = prev.providers[editingProvider];
+      let nextExtra = cur.extra_args || [];
+      if (editingProvider === "antigravity" && nextExtra.includes("--effort")) {
+        const cleaned: string[] = [];
+        for (let i = 0; i < nextExtra.length; i += 1) {
+          if (nextExtra[i] === "--effort") {
+            i += 1;
+            continue;
+          }
+          cleaned.push(nextExtra[i]);
+        }
+        nextExtra = cleaned;
+      }
+      return {
+        ...prev,
+        providers: {
+          ...prev.providers,
+          [editingProvider]: {
+            ...cur,
+            reasoning_effort: effort,
+            extra_args: nextExtra,
+          },
+        },
+      };
+    });
+  };
+
+  const selectDiscoveredModel = (modelId: string) => {
+    const picked = discoveredModels.find((m) => m.id === modelId);
+    setAI((prev) => {
+      const cur = prev.providers[editingProvider];
+      let nextEffort: ReasoningEffort = cur.reasoning_effort || "";
+      if (picked && nextEffort && picked.efforts.length > 0 && !picked.efforts.includes(nextEffort)) {
+        nextEffort = "";
+      }
+      return {
+        ...prev,
+        providers: {
+          ...prev.providers,
+          [editingProvider]: {
+            ...cur,
+            model: modelId,
+            reasoning_effort: nextEffort,
+          },
+        },
+      };
+    });
+  };
+
+  async function refreshCapabilities() {
+    if (refreshingCaps || editingProvider === "local_algo") return;
+    setRefreshingCaps(true);
+    try {
+      await command(
+        editingProvider === "llm_api"
+          ? "已从兼容接口拉取模型列表"
+          : `已刷新 ${PROVIDER_META[editingProvider].label} 可用模型与思考强度`,
+        async () => {
+          if (editingProvider === "llm_api") {
+            await saveAI();
+          }
+          const fresh = await api<ProviderCapabilities>(`${capsPath}?refresh=true`);
+          queryClient.setQueryData([capsPath], fresh);
+          if (fresh.error) {
+            throw new Error(fresh.error);
+          }
+        }
+      );
+    } finally {
+      setRefreshingCaps(false);
+    }
+  }
 
   const updateGoal = (index: number, key: keyof Goal, value: string | number) => {
     setProfile((prev) => ({
@@ -818,27 +934,209 @@ function SettingsForm({
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <label className="block">
-                      <span className="field-label">模型名称</span>
-                      <input
-                        className="field-input font-mono text-xs"
-                        value={currentProviderCfg.model}
-                        placeholder={
-                          editingProvider === "llm_api"
-                            ? "例如 gpt-4.1-mini / deepseek-chat"
-                            : "留空使用 CLI 默认模型"
-                        }
-                        onChange={(e) => patchProvider("model", e.target.value)}
-                      />
-                    </label>
+                  {/* Discovered Models Selector + Manual Override */}
+                  <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-ink">可用模型与手动覆盖</p>
+                        <p className="text-[11px] text-ink-subtle mt-0.5">
+                          {capabilities.isLoading
+                            ? `正在从本机 ${PROVIDER_META[editingProvider].label} 探测可用模型…`
+                            : discoveredModels.length > 0
+                              ? `已探测 ${discoveredModels.length} 个可用模型${
+                                  currentCaps?.source === "local_catalog"
+                                    ? "（读取自本机 Codex 目录）"
+                                    : currentCaps?.source === "http_api"
+                                      ? "（来自接口 /models）"
+                                      : "（来自本机 CLI）"
+                                }${currentCaps?.cached ? " · 缓存" : ""}`
+                              : editingProvider === "llm_api"
+                                ? "可直接填写模型名，或点击右侧从接口 /models 拉取列表"
+                                : currentCaps?.error || "可直接手填模型名，或点击刷新从本机 CLI 读取"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary min-h-[34px] sm:min-h-0 py-1 px-2.5 text-xs shrink-0"
+                        disabled={refreshingCaps || capabilities.isFetching}
+                        onClick={() => void refreshCapabilities()}
+                      >
+                        <RefreshIcon
+                          size={13}
+                          className={refreshingCaps || capabilities.isFetching ? "animate-spin" : ""}
+                        />
+                        {refreshingCaps
+                          ? "读取中…"
+                          : editingProvider === "llm_api"
+                            ? "拉取接口模型"
+                            : "刷新模型列表"}
+                      </button>
+                    </div>
 
+                    {currentCaps?.error && discoveredModels.length === 0 && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-[11px] text-amber-900">
+                        {currentCaps.error}
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {discoveredModels.length > 0 && (
+                        <label className="block">
+                          <span className="field-label">从已探测模型中选择</span>
+                          <select
+                            aria-label="从已探测模型中选择"
+                            className="field-input font-mono text-base sm:text-xs"
+                            value={
+                              currentProviderCfg.model === ""
+                                ? ""
+                                : matchedModelOption
+                                  ? currentProviderCfg.model
+                                  : "__custom__"
+                            }
+                            onChange={(e) => {
+                              if (e.target.value !== "__custom__") {
+                                selectDiscoveredModel(e.target.value);
+                              }
+                            }}
+                          >
+                            <option value="">
+                              {currentCaps?.default_model
+                                ? `使用 CLI 默认（${currentCaps.default_model}）`
+                                : "使用 CLI / 接口默认模型"}
+                            </option>
+                            {currentProviderCfg.model && !matchedModelOption && (
+                              <option value="__custom__">
+                                自定义：{currentProviderCfg.model}
+                              </option>
+                            )}
+                            {discoveredModels.map((item) => {
+                              const suffix =
+                                item.label !== item.id ? ` (${item.id})` : "";
+                              const ctx = item.context_window
+                                ? ` · ${Math.round(item.context_window / 1000)}K`
+                                : "";
+                              return (
+                                <option key={item.id} value={item.id}>
+                                  {item.label}
+                                  {suffix}
+                                  {ctx}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                      )}
+
+                      <label className={`block ${discoveredModels.length === 0 ? "sm:col-span-2" : ""}`}>
+                        <span className="field-label">
+                          模型名称
+                          {discoveredModels.length > 0 && (
+                            <span className="ml-1 font-normal text-ink-subtle">（支持手动微调）</span>
+                          )}
+                        </span>
+                        <input
+                          className="field-input font-mono text-base sm:text-xs"
+                          value={currentProviderCfg.model}
+                          placeholder={
+                            editingProvider === "llm_api"
+                              ? "例如 gpt-4.1-mini / deepseek-chat"
+                              : currentCaps?.default_model
+                                ? `留空使用默认：${currentCaps.default_model}`
+                                : "留空使用 CLI 默认模型"
+                          }
+                          onChange={(e) => patchProvider("model", e.target.value)}
+                        />
+                      </label>
+                    </div>
+
+                    {matchedModelOption && (matchedModelOption.description || matchedModelOption.context_window) && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                        {matchedModelOption.context_window && (
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-ink">
+                            上下文 {Math.round(matchedModelOption.context_window / 1000)}K
+                          </span>
+                        )}
+                        {matchedModelOption.default_effort && (
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-ink">
+                            默认档位 {matchedModelOption.default_effort}
+                          </span>
+                        )}
+                        {matchedModelOption.description && (
+                          <span className="truncate">{matchedModelOption.description}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* First-class Thinking / Reasoning Effort Picker */}
+                  {availableEfforts.length > 0 && (
+                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold text-ink">思考强度（Reasoning Effort）</span>
+                          <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                            {editingProvider === "antigravity"
+                              ? "--effort"
+                              : editingProvider === "llm_api"
+                                ? "reasoning_effort"
+                                : "-c model_reasoning_effort"}
+                          </span>
+                        </div>
+                        {(matchedModelOption?.default_effort || currentCaps?.default_effort) && (
+                          <span className="font-mono text-[11px] text-ink-subtle">
+                            当前默认：{matchedModelOption?.default_effort || currentCaps?.default_effort}
+                          </span>
+                        )}
+                      </div>
+
+                      <div
+                        role="radiogroup"
+                        aria-label="思考强度"
+                        className="flex flex-wrap gap-1.5"
+                      >
+                        {(["", ...availableEfforts] as ReasoningEffort[]).map((level) => {
+                          const selected = effectiveEffort === level;
+                          const meta = REASONING_EFFORT_META[level];
+                          return (
+                            <button
+                              key={level || "default"}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() => setReasoningEffort(level)}
+                              className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 sm:py-1.5 text-xs transition active:scale-[0.98] ${
+                                selected
+                                  ? "border-coral bg-coral-soft font-bold text-coral shadow-card"
+                                  : "border-slate-200 bg-slate-50/60 font-medium text-ink-muted hover:border-slate-300 hover:bg-white hover:text-ink"
+                              }`}
+                            >
+                              <span>{meta.short}</span>
+                              {level && (
+                                <span className="font-mono text-[10px] opacity-75">{level}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <p className="text-[11px] leading-relaxed text-ink-subtle">
+                        {(effectiveEffort && matchedModelOption?.effort_descriptions?.[effectiveEffort]) ||
+                          REASONING_EFFORT_META[effectiveEffort]?.desc}
+                        {editingProvider === "antigravity" &&
+                          matchedModelOption?.default_effort &&
+                          !effectiveEffort &&
+                          `（当前所选模型名称已内置 ${matchedModelOption.default_effort} 档位，保持「默认」即可或点选上方档位显式覆盖）`}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     {editingProvider === "llm_api" ? (
                       <>
                         <label className="block">
                           <span className="field-label">兼容 API Base URL</span>
                           <input
-                            className="field-input font-mono text-xs"
+                            className="field-input font-mono text-base sm:text-xs"
                             value={currentProviderCfg.base_url}
                             onChange={(e) => patchProvider("base_url", e.target.value)}
                           />
@@ -871,7 +1169,7 @@ function SettingsForm({
                       <label className="block">
                         <span className="field-label">CLI 可执行路径（留空自动探测 PATH）</span>
                         <input
-                          className="field-input font-mono text-xs"
+                          className="field-input font-mono text-base sm:text-xs"
                           placeholder={currentProbe?.executable || "由服务端 PATH 自动探测"}
                           value={currentProviderCfg.executable}
                           onChange={(e) => patchProvider("executable", e.target.value)}
@@ -883,19 +1181,33 @@ function SettingsForm({
                       <label className="block">
                         <span className="field-label">CLI Profile（可选 -p 参数）</span>
                         <input
-                          className="field-input font-mono text-xs"
+                          className="field-input font-mono text-base sm:text-xs"
                           value={currentProviderCfg.profile}
                           placeholder="留空忽略用户配置"
                           onChange={(e) => patchProvider("profile", e.target.value)}
                         />
+                        {Boolean(currentCaps?.profiles?.length) && (
+                          <span className="mt-1.5 flex flex-wrap gap-1">
+                            {currentCaps!.profiles.map((prof) => (
+                              <button
+                                key={prof}
+                                type="button"
+                                onClick={() => patchProvider("profile", prof)}
+                                className="rounded-md bg-white border border-slate-200 px-2 py-0.5 font-mono text-[10px] text-ink-muted hover:border-coral hover:text-coral"
+                              >
+                                {prof}
+                              </button>
+                            ))}
+                          </span>
+                        )}
                       </label>
                     )}
 
-                    {editingProvider !== "llm_api" && (
+                    {(editingProvider === "traecli" || editingProvider === "codex") && (
                       <label className="block">
-                        <span className="field-label">附加参数（安全白名单）</span>
+                        <span className="field-label">终端输出颜色（可选）</span>
                         <select
-                          className="field-input font-mono text-xs"
+                          className="field-input font-mono text-base sm:text-xs"
                           value={(currentProviderCfg.extra_args || []).join(" ")}
                           onChange={(e) =>
                             patchProvider(
@@ -905,16 +1217,7 @@ function SettingsForm({
                           }
                         >
                           <option value="">使用默认值</option>
-                          {(editingProvider === "antigravity"
-                            ? [
-                                "--effort low",
-                                "--effort medium",
-                                "--effort high",
-                                "--effort xhigh",
-                                "--effort max",
-                              ]
-                            : ["--color never", "--color auto"]
-                          ).map((flag) => (
+                          {["--color never", "--color auto"].map((flag) => (
                             <option key={flag} value={flag}>
                               {flag}
                             </option>

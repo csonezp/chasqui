@@ -513,8 +513,68 @@ export const LOCAL_ALGO_PRESETS = [
   },
 ] as const;
 
+export type ReasoningEffort =
+  | ""
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | "ultra";
+
+export const REASONING_EFFORT_META: Record<
+  ReasoningEffort,
+  { label: string; short: string; desc: string }
+> = {
+  "": { label: "默认", short: "默认", desc: "沿用 CLI 或所选模型的默认思考深度" },
+  none: { label: "关闭 (none)", short: "关闭", desc: "关闭显式推理链，响应最快、Token 消耗最低" },
+  minimal: { label: "极简 (minimal)", short: "极简", desc: "极轻量推理，适合简单总结与极速返回" },
+  low: { label: "低 (low)", short: "低", desc: "轻量思考，响应快，适合常规单次轻松跑复盘" },
+  medium: { label: "中 (medium)", short: "中", desc: "平衡速度与推理深度，日常训练评估推荐" },
+  high: { label: "高 (high)", short: "高", desc: "深度推理分析，适合间歇课表、比赛复盘与周月报" },
+  xhigh: { label: "超高 (xhigh)", short: "超高", desc: "更强多步推演能力，耗时较长，适合疑难复盘" },
+  max: { label: "最大 (max)", short: "最大", desc: "开启模型最高推理档位，追求极致分析深度" },
+  ultra: { label: "极致 (ultra)", short: "极致", desc: "最高强度思考（仅部分模型支持）" },
+};
+
+export const PROVIDER_DEFAULT_EFFORTS: Record<ProviderName, ReasoningEffort[]> = {
+  antigravity: ["low", "medium", "high", "xhigh", "max"],
+  traecli: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+  llm_api: ["none", "minimal", "low", "medium", "high", "xhigh"],
+  local_algo: [],
+};
+
+export interface ProviderModelOption {
+  id: string;
+  label: string;
+  description?: string | null;
+  context_window?: number | null;
+  default_effort?: ReasoningEffort | null;
+  efforts: ReasoningEffort[];
+  effort_descriptions?: Record<string, string>;
+}
+
+export interface ProviderCapabilities {
+  provider: ProviderName;
+  available: boolean;
+  source: "cli" | "local_catalog" | "http_api" | "builtin" | "manual" | "unavailable" | string;
+  cached: boolean;
+  fetched_at: string;
+  error?: string | null;
+  default_model?: string | null;
+  default_effort?: ReasoningEffort | null;
+  supports_reasoning_effort: boolean;
+  efforts: ReasoningEffort[];
+  profiles: string[];
+  models: ProviderModelOption[];
+}
+
 export interface ProviderConfig {
   model: string;
+  reasoning_effort: ReasoningEffort;
   base_url: string;
   api_key: string;
   executable: string;

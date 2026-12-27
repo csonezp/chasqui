@@ -398,6 +398,42 @@ def create_app(directory=None, web_dir=None):
             output.append(result)
         return output
 
+    @app.get(PREFIX + "/ai/providers/{provider}/capabilities")
+    def provider_capabilities(provider: ProviderName, refresh: bool = False):
+        import time
+
+        ai = store.settings("ai")
+        config = ai["providers"][provider]
+        probe_info = executor.probe(provider, config)
+        fingerprint = digest(
+            {
+                "executable": probe_info.get("executable"),
+                "base_url": config["base_url"] if provider == "llm_api" else "",
+            }
+        )
+        cache_key = "capabilities:" + provider
+        ttl_s = 21600  # 6 hours
+
+        # Local built-in and Codex file catalog are instant (<5ms); CLI subprocesses & HTTP benefit from caching.
+        if not refresh and provider not in {"local_algo", "codex"}:
+            cached = store.get(cache_key)
+            if (
+                isinstance(cached, dict)
+                and cached.get("fingerprint") == fingerprint
+                and isinstance(cached.get("data"), dict)
+                and (provider == "llm_api" or time.time() - float(cached.get("ts", 0)) < ttl_s)
+            ):
+                return {**cached["data"], "cached": True}
+
+        result = executor.discover_capabilities(
+            provider,
+            config,
+            fetch_remote=(provider == "llm_api" and refresh),
+        )
+        if result.get("models") and not result.get("error"):
+            store.put(cache_key, {"fingerprint": fingerprint, "ts": time.time(), "data": result})
+        return result
+
     @app.post(PREFIX + "/ai/providers/test")
     def test_provider(body: Probe = DEFAULT_PROBE):
         import time

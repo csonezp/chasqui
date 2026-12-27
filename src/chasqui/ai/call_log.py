@@ -29,6 +29,7 @@ class CallLog:
             **context,
             "provider": provider,
             "model": config.get("model") or None,
+            "reasoning_effort": config.get("reasoning_effort") or None,
             "schema": schema.__name__,
             "timeout_s": config["timeout_s"],
         }
