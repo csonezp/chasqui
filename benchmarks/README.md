@@ -1,29 +1,31 @@
-# Chasqui Offline Algorithm Benchmark Suite
+# Chasqui Algorithm Benchmark Suite
 
-This directory provides reproducible offline evaluation scripts comparing Chasqui's physiological core (`src/chasqui/ai/physiology.py`) and local scoring algorithm (`src/chasqui/ai/local_algo.py`) against peer-reviewed running & trail datasets.
+This directory provides reproducible evaluation scripts comparing Chasqui's physiological core (`src/chasqui/ai/physiology.py`) and local scoring algorithm (`src/chasqui/ai/local_algo.py`) against peer-reviewed running & trail datasets.
 
-> **Git Hygiene**: Raw downloaded datasets (`benchmarks/data/`) and generated reports (`benchmarks/reports/`) are gitignored and stay local.
+> **Repo Hygiene**: Raw public datasets (`benchmarks/data/`, ~11 MB) stay gitignored and are **automatically downloaded on first run** (reused offline once cached locally). Final generated reports in `benchmarks/reports/` are committed alongside the repository.
 
-## Datasets Downloaded (`download_datasets.py`)
+## Public Datasets (Auto-Downloaded on Demand)
 
-1. **Vickers & Vertosick (2016, BMC Sports Science, Medicine & Rehabilitation)** — `benchmarks/data/vickers_vertosick_2016.xlsx`
-   - 2,303 recreational runners with paired 5K / 10K / Half / Marathon finish times, typical weekly mileage, official train/validation `group` (`group == 3` is the held-out validation split), and the paper's published `model1_time` baseline.
-2. **CMU TRAP — ITRA & UTMB 2018** — `benchmarks/data/trap/`
+1. **Vickers & Vertosick (2016, *BMC Sports Science, Medicine & Rehabilitation*, CC BY 4.0)** — `benchmarks/data/vickers_vertosick_2016.xlsx` (362 KB)
+   - 2,303 recreational runners with paired 5K / 10K / Half / Marathon finish times, typical weekly mileage, official held-out validation split (`group == 3`, N=721), and the paper's published `model1_time` baseline.
+2. **CMU TRAP — ITRA & UTMB 2018 (Fogliato et al., `ricfog/TRAP-data`)** — `benchmarks/data/trap/` (7.2 MB)
    - 32,029 valid trail race finishes across 2,190 athletes spanning 20K to 170K (UTMB), used to validate empirical ITRA km-effort (`km + D+/100`) pace decay and cross-distance trail predictions.
-3. **UCSD FitRec / EndoMondo Running Sequences** — `benchmarks/data/fitrec_running_sample.jsonl.gz`
+3. **UCSD FitRec / EndoMondo Running Sequences (Ni et al., *WWW* 2019)** — `benchmarks/data/fitrec_running_sample.jsonl.gz` (3.3 MB)
    - 416 multi-channel GPS + altitude + speed + heart-rate workouts across 23 road/trail/dual runners sampled uniformly via HTTP Range requests, used to stress-test Chasqui's full pipeline (`calibrate -> features -> local_algo -> guard`) and longitudinal 90-day Critical Speed (`CS / D'`) fitting.
 
 ## Quick Start
 
-```bash
-# 1. Download public datasets locally (one-time, ~11 MB total)
-.venv/bin/python benchmarks/download_datasets.py
+Both benchmark scripts automatically check `benchmarks/data/`: if cached files already exist locally they run 100% offline; otherwise missing files are downloaded automatically (pass `--no-download` to enforce strict offline mode).
 
-# 2. Run single-version audit against current default engine
+```bash
+# Run full multi-version comparison (v1.9 legacy + v2.0..v2.4+); auto-downloads datasets if missing
+.venv/bin/python benchmarks/compare_versions.py
+
+# Run single-version audit against current default engine (v2.4+); auto-downloads datasets if missing
 .venv/bin/python benchmarks/run_benchmark.py
 
-# 3. Run full multi-version comparison (v1.9 legacy + v2.0..v2.4 decoupled variants)
-.venv/bin/python benchmarks/compare_versions.py
+# (Optional) Pre-download or force-refresh datasets standalone
+.venv/bin/python benchmarks/download_datasets.py --force
 ```
 
 ## Evaluated Engine Versions (`compare_versions.py`)
@@ -38,4 +40,4 @@ This directory provides reproducible offline evaluation scripts comparing Chasqu
 | `v2.4` | 90d MMP Critical Speed (`CS/D'`) fusion + 3-model ensemble | 3-model trail ensemble (TRAP + Emig-ITRA + Climb Shape) | Strong wearable longitudinal accuracy |
 | `v2.4+` | 90d `CS/D'` fusion + distance-specialized road ensemble (`v2.0/v2.2` 5K–HM + 4-model FM) | 55% TRAP two-regime + 45% Emig-ITRA | **Current production default** |
 
-Outputs are saved locally to `benchmarks/reports/version_comparison_report.md` and `benchmarks/reports/version_comparison_metrics.json`.
+Committed reports live in `benchmarks/reports/version_comparison_report.md`, `benchmarks/reports/version_comparison_metrics.json`, `benchmarks/reports/benchmark_report.md`, and `benchmarks/reports/benchmark_metrics.json`. Narrative analysis and mathematical details live in [docs/ALGORITHM_BENCHMARK_REPORT.md](../docs/ALGORITHM_BENCHMARK_REPORT.md).

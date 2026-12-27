@@ -38,9 +38,8 @@ backups/
 *.tar.*
 *.tgz
 
-# Public benchmark datasets & generated reports (large / external)
+# Public benchmark datasets (auto-downloaded on demand; keep repo lightweight)
 benchmarks/data/
-benchmarks/reports/
 
 # Dependencies, build output and local tooling
 .venv/

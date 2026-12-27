@@ -1,0 +1,653 @@
+{
+  "generated_at": "2026-12-27T11:09:45+00:00",
+  "pillar1_vickers": {
+    "dataset": "Vickers & Vertosick (2016, BMC)",
+    "total_runners": 2303,
+    "tasks": {
+      "5k_to_10k": {
+        "chasqui_v2": {
+          "n": 498,
+          "mae_min": 3.04,
+          "median_ae_min": 1.73,
+          "mape_pct": 5.46,
+          "bias_min": -0.59,
+          "bias_pct": -0.8,
+          "pearson_r": 0.8963,
+          "interval_hit_pct": 40.8,
+          "within_5pct_pct": 62.7
+        },
+        "daniels_pure": {
+          "n": 498,
+          "mae_min": 3.13,
+          "median_ae_min": 1.8,
+          "mape_pct": 5.62,
+          "bias_min": -1.13,
+          "bias_pct": -1.8,
+          "pearson_r": 0.8952
+        },
+        "riegel_106": {
+          "n": 498,
+          "mae_min": 3.07,
+          "median_ae_min": 1.76,
+          "mape_pct": 5.5,
+          "bias_min": -0.93,
+          "bias_pct": -1.38,
+          "pearson_r": 0.8955
+        }
+      },
+      "5k_to_half": {
+        "chasqui_v2": {
+          "n": 820,
+          "mae_min": 5.9,
+          "median_ae_min": 3.49,
+          "mape_pct": 5.14,
+          "bias_min": -0.34,
+          "bias_pct": -0.07,
+          "pearson_r": 0.9181,
+          "interval_hit_pct": 56.6,
+          "within_5pct_pct": 65.0
+        },
+        "daniels_pure": {
+          "n": 820,
+          "mae_min": 6.66,
+          "median_ae_min": 4.44,
+          "mape_pct": 5.72,
+          "bias_min": -3.21,
+          "bias_pct": -2.51,
+          "pearson_r": 0.9139
+        },
+        "riegel_106": {
+          "n": 820,
+          "mae_min": 6.65,
+          "median_ae_min": 4.37,
+          "mape_pct": 5.69,
+          "bias_min": -3.1,
+          "bias_pct": -2.41,
+          "pearson_r": 0.9132
+        }
+      },
+      "5k_to_marathon": {
+        "chasqui_v2": {
+          "n": 430,
+          "mae_min": 15.34,
+          "median_ae_min": 9.2,
+          "mape_pct": 6.36,
+          "bias_min": -7.0,
+          "bias_pct": -2.46,
+          "pearson_r": 0.8642,
+          "interval_hit_pct": 55.6,
+          "within_5pct_pct": 55.6
+        },
+        "daniels_pure": {
+          "n": 430,
+          "mae_min": 22.42,
+          "median_ae_min": 15.85,
+          "mape_pct": 9.26,
+          "bias_min": -19.96,
+          "bias_pct": -8.07,
+          "pearson_r": 0.8563
+        },
+        "riegel_106": {
+          "n": 430,
+          "mae_min": 21.75,
+          "median_ae_min": 15.45,
+          "mape_pct": 9.0,
+          "bias_min": -18.93,
+          "bias_pct": -7.66,
+          "pearson_r": 0.8544
+        },
+        "vickers_published_m1": {
+          "n": 128,
+          "mae_min": 11.63,
+          "median_ae_min": 7.66,
+          "mape_pct": 5.03,
+          "bias_min": -3.59,
+          "bias_pct": -0.86,
+          "pearson_r": 0.9186
+        }
+      },
+      "10k_to_half": {
+        "chasqui_v2": {
+          "n": 529,
+          "mae_min": 6.02,
+          "median_ae_min": 3.67,
+          "mape_pct": 5.3,
+          "bias_min": 1.81,
+          "bias_pct": 1.85,
+          "pearson_r": 0.9025,
+          "interval_hit_pct": 56.0,
+          "within_5pct_pct": 65.4
+        },
+        "daniels_pure": {
+          "n": 529,
+          "mae_min": 5.76,
+          "median_ae_min": 3.14,
+          "mape_pct": 5.01,
+          "bias_min": -1.15,
+          "bias_pct": -0.68,
+          "pearson_r": 0.8968
+        },
+        "riegel_106": {
+          "n": 529,
+          "mae_min": 5.88,
+          "median_ae_min": 3.29,
+          "mape_pct": 5.09,
+          "bias_min": -1.53,
+          "bias_pct": -1.04,
+          "pearson_r": 0.8931
+        }
+      },
+      "10k_to_marathon": {
+        "chasqui_v2": {
+          "n": 289,
+          "mae_min": 15.37,
+          "median_ae_min": 8.15,
+          "mape_pct": 6.46,
+          "bias_min": 0.32,
+          "bias_pct": 0.73,
+          "pearson_r": 0.8134,
+          "interval_hit_pct": 60.2,
+          "within_5pct_pct": 59.9
+        },
+        "daniels_pure": {
+          "n": 289,
+          "mae_min": 20.44,
+          "median_ae_min": 13.65,
+          "mape_pct": 8.34,
+          "bias_min": -13.64,
+          "bias_pct": -5.22,
+          "pearson_r": 0.7936
+        },
+        "riegel_106": {
+          "n": 289,
+          "mae_min": 20.53,
+          "median_ae_min": 14.06,
+          "mape_pct": 8.43,
+          "bias_min": -13.34,
+          "bias_pct": -5.17,
+          "pearson_r": 0.7882
+        },
+        "vickers_published_m1": {
+          "n": 87,
+          "mae_min": 10.71,
+          "median_ae_min": 7.52,
+          "mape_pct": 4.65,
+          "bias_min": 0.08,
+          "bias_pct": 0.48,
+          "pearson_r": 0.9326
+        }
+      },
+      "half_to_marathon": {
+        "chasqui_v2": {
+          "n": 717,
+          "mae_min": 11.32,
+          "median_ae_min": 7.66,
+          "mape_pct": 4.79,
+          "bias_min": -0.57,
+          "bias_pct": 0.11,
+          "pearson_r": 0.9174,
+          "interval_hit_pct": 65.3,
+          "within_5pct_pct": 66.7
+        },
+        "daniels_pure": {
+          "n": 717,
+          "mae_min": 16.88,
+          "median_ae_min": 12.4,
+          "mape_pct": 6.95,
+          "bias_min": -14.52,
+          "bias_pct": -5.81,
+          "pearson_r": 0.9168
+        },
+        "riegel_106": {
+          "n": 717,
+          "mae_min": 16.17,
+          "median_ae_min": 12.07,
+          "mape_pct": 6.71,
+          "bias_min": -13.44,
+          "bias_pct": -5.41,
+          "pearson_r": 0.9164
+        },
+        "vickers_published_m1": {
+          "n": 222,
+          "mae_min": 10.89,
+          "median_ae_min": 8.24,
+          "mape_pct": 4.75,
+          "bias_min": -0.86,
+          "bias_pct": 0.14,
+          "pearson_r": 0.935
+        }
+      }
+    },
+    "half_to_marathon_by_mileage": {
+      "<40 km/w": {
+        "chasqui_v2": {
+          "n": 58,
+          "mae_min": 22.64,
+          "median_ae_min": 13.59,
+          "mape_pct": 9.06,
+          "bias_min": 9.31,
+          "bias_pct": 4.55,
+          "pearson_r": 0.7514,
+          "interval_hit_pct": 46.6,
+          "within_5pct_pct": 46.6
+        },
+        "daniels_pure": {
+          "n": 58,
+          "mae_min": 30.78,
+          "median_ae_min": 23.76,
+          "mape_pct": 11.45,
+          "bias_min": -19.96,
+          "bias_pct": -6.31,
+          "pearson_r": 0.7422
+        },
+        "riegel_106": {
+          "n": 58,
+          "mae_min": 29.21,
+          "median_ae_min": 23.51,
+          "mape_pct": 10.98,
+          "bias_min": -17.14,
+          "bias_pct": -5.34,
+          "pearson_r": 0.7419
+        },
+        "vickers_published_m1": {
+          "n": 16,
+          "mae_min": 18.85,
+          "median_ae_min": 12.71,
+          "mape_pct": 6.5,
+          "bias_min": -1.84,
+          "bias_pct": 0.16,
+          "pearson_r": 0.8807
+        }
+      },
+      "40-60 km/w": {
+        "chasqui_v2": {
+          "n": 252,
+          "mae_min": 13.66,
+          "median_ae_min": 10.37,
+          "mape_pct": 5.42,
+          "bias_min": -0.53,
+          "bias_pct": 0.34,
+          "pearson_r": 0.8791,
+          "interval_hit_pct": 57.1,
+          "within_5pct_pct": 57.5
+        },
+        "daniels_pure": {
+          "n": 252,
+          "mae_min": 21.45,
+          "median_ae_min": 17.01,
+          "mape_pct": 8.28,
+          "bias_min": -19.49,
+          "bias_pct": -7.32,
+          "pearson_r": 0.8795
+        },
+        "riegel_106": {
+          "n": 252,
+          "mae_min": 20.29,
+          "median_ae_min": 16.19,
+          "mape_pct": 7.86,
+          "bias_min": -17.81,
+          "bias_pct": -6.7,
+          "pearson_r": 0.8793
+        },
+        "vickers_published_m1": {
+          "n": 69,
+          "mae_min": 13.24,
+          "median_ae_min": 11.02,
+          "mape_pct": 5.61,
+          "bias_min": -0.42,
+          "bias_pct": 0.58,
+          "pearson_r": 0.8825
+        }
+      },
+      "60-80 km/w": {
+        "chasqui_v2": {
+          "n": 206,
+          "mae_min": 10.08,
+          "median_ae_min": 7.14,
+          "mape_pct": 4.39,
+          "bias_min": -2.06,
+          "bias_pct": -0.55,
+          "pearson_r": 0.8882,
+          "interval_hit_pct": 68.0,
+          "within_5pct_pct": 69.4
+        },
+        "daniels_pure": {
+          "n": 206,
+          "mae_min": 14.42,
+          "median_ae_min": 11.29,
+          "mape_pct": 6.19,
+          "bias_min": -12.57,
+          "bias_pct": -5.3,
+          "pearson_r": 0.8881
+        },
+        "riegel_106": {
+          "n": 206,
+          "mae_min": 13.84,
+          "median_ae_min": 11.23,
+          "mape_pct": 5.96,
+          "bias_min": -11.74,
+          "bias_pct": -4.97,
+          "pearson_r": 0.888
+        },
+        "vickers_published_m1": {
+          "n": 74,
+          "mae_min": 10.19,
+          "median_ae_min": 8.43,
+          "mape_pct": 4.76,
+          "bias_min": 0.84,
+          "bias_pct": 0.83,
+          "pearson_r": 0.8981
+        }
+      },
+      ">=80 km/w": {
+        "chasqui_v2": {
+          "n": 201,
+          "mae_min": 6.39,
+          "median_ae_min": 4.41,
+          "mape_pct": 3.17,
+          "bias_min": -1.96,
+          "bias_pct": -0.78,
+          "pearson_r": 0.9538,
+          "interval_hit_pct": 78.1,
+          "within_5pct_pct": 81.1
+        },
+        "daniels_pure": {
+          "n": 201,
+          "mae_min": 9.65,
+          "median_ae_min": 7.13,
+          "mape_pct": 4.77,
+          "bias_min": -8.73,
+          "bias_pct": -4.28,
+          "pearson_r": 0.954
+        },
+        "riegel_106": {
+          "n": 201,
+          "mae_min": 9.63,
+          "median_ae_min": 7.54,
+          "mape_pct": 4.78,
+          "bias_min": -8.63,
+          "bias_pct": -4.28,
+          "pearson_r": 0.9537
+        },
+        "vickers_published_m1": {
+          "n": 63,
+          "mae_min": 7.1,
+          "median_ae_min": 4.52,
+          "mape_pct": 3.34,
+          "bias_min": -3.09,
+          "bias_pct": -1.14,
+          "pearson_r": 0.9491
+        }
+      }
+    }
+  },
+  "pillar2_trap_itra": {
+    "dataset": "CMU TRAP ITRA History 2018 (ricfog/TRAP-data)",
+    "total_rows": 32516,
+    "valid_finishes": 32029,
+    "unique_athletes": 2190,
+    "empirical_pace_decay_vs_30eq": {
+      "45 km-eq (30K/+1.5k)": {
+        "n_athletes": 231,
+        "median_ratio_vs_30eq": 1.065,
+        "p25_ratio": 0.945,
+        "p75_ratio": 1.165,
+        "chasqui_base_mult": 1.062
+      },
+      "75 km-eq (50K/+2.5k)": {
+        "n_athletes": 360,
+        "median_ratio_vs_30eq": 1.119,
+        "p25_ratio": 0.964,
+        "p75_ratio": 1.247,
+        "chasqui_base_mult": 1.125
+      },
+      "150 km-eq (100K/+5k)": {
+        "n_athletes": 380,
+        "median_ratio_vs_30eq": 1.367,
+        "p25_ratio": 1.123,
+        "p75_ratio": 1.545,
+        "chasqui_base_mult": 1.363
+      },
+      "270 km-eq (UTMB 170K/+10k)": {
+        "n_athletes": 185,
+        "median_ratio_vs_30eq": 1.838,
+        "p25_ratio": 1.524,
+        "p75_ratio": 2.192,
+        "chasqui_base_mult": null
+      }
+    },
+    "paired_bracket_predictions": {
+      "20k_to_30k": {
+        "chasqui_v2": {
+          "n": 231,
+          "mae_min": 36.85,
+          "median_ae_min": 25.5,
+          "mape_pct": 15.7,
+          "bias_min": 5.66,
+          "bias_pct": 3.8,
+          "pearson_r": 0.4907,
+          "interval_hit_pct": 45.0,
+          "within_5pct_pct": 24.7
+        },
+        "naive_linear_itra": {
+          "n": 231,
+          "mae_min": 38.1,
+          "median_ae_min": 29.01,
+          "mape_pct": 16.04,
+          "bias_min": -7.33,
+          "bias_pct": -1.92,
+          "pearson_r": 0.4939
+        },
+        "riegel_112_itra": {
+          "n": 231,
+          "mae_min": 36.99,
+          "median_ae_min": 25.98,
+          "mape_pct": 15.75,
+          "bias_min": 3.83,
+          "bias_pct": 2.97,
+          "pearson_r": 0.4939
+        }
+      },
+      "20k_to_50k": {
+        "chasqui_v2": {
+          "n": 360,
+          "mae_min": 68.48,
+          "median_ae_min": 47.35,
+          "mape_pct": 16.62,
+          "bias_min": 16.74,
+          "bias_pct": 5.27,
+          "pearson_r": 0.4947,
+          "interval_hit_pct": 45.3,
+          "within_5pct_pct": 21.4
+        },
+        "naive_linear_itra": {
+          "n": 360,
+          "mae_min": 72.03,
+          "median_ae_min": 62.62,
+          "mape_pct": 17.09,
+          "bias_min": -30.4,
+          "bias_pct": -6.42,
+          "pearson_r": 0.499
+        },
+        "riegel_112_itra": {
+          "n": 360,
+          "mae_min": 67.98,
+          "median_ae_min": 47.47,
+          "mape_pct": 16.46,
+          "bias_min": 13.6,
+          "bias_pct": 4.46,
+          "pearson_r": 0.499
+        }
+      },
+      "30k_to_50k": {
+        "chasqui_v2": {
+          "n": 675,
+          "mae_min": 64.06,
+          "median_ae_min": 41.72,
+          "mape_pct": 15.19,
+          "bias_min": 18.91,
+          "bias_pct": 5.58,
+          "pearson_r": 0.5666,
+          "interval_hit_pct": 50.8,
+          "within_5pct_pct": 25.3
+        },
+        "naive_linear_itra": {
+          "n": 675,
+          "mae_min": 62.3,
+          "median_ae_min": 46.51,
+          "mape_pct": 14.52,
+          "bias_min": -7.73,
+          "bias_pct": -0.94,
+          "pearson_r": 0.5683
+        },
+        "riegel_112_itra": {
+          "n": 675,
+          "mae_min": 63.63,
+          "median_ae_min": 41.88,
+          "mape_pct": 15.04,
+          "bias_min": 18.12,
+          "bias_pct": 5.33,
+          "pearson_r": 0.5683
+        }
+      },
+      "50k_to_100k": {
+        "chasqui_v2": {
+          "n": 1631,
+          "mae_min": 138.6,
+          "median_ae_min": 101.69,
+          "mape_pct": 13.79,
+          "bias_min": 18.32,
+          "bias_pct": 3.53,
+          "pearson_r": 0.541,
+          "interval_hit_pct": 60.5,
+          "within_5pct_pct": 26.4
+        },
+        "naive_linear_itra": {
+          "n": 1631,
+          "mae_min": 199.47,
+          "median_ae_min": 174.54,
+          "mape_pct": 18.81,
+          "bias_min": -165.08,
+          "bias_pct": -14.92,
+          "pearson_r": 0.5341
+        },
+        "riegel_112_itra": {
+          "n": 1631,
+          "mae_min": 156.52,
+          "median_ae_min": 122.76,
+          "mape_pct": 14.81,
+          "bias_min": -91.22,
+          "bias_pct": -7.54,
+          "pearson_r": 0.5341
+        }
+      }
+    },
+    "population_bracket_quantiles_hours": {
+      "20k": {
+        "n_finishes": 646,
+        "p10_h": 1.95,
+        "p25_h": 2.13,
+        "p50_h": 2.45,
+        "p75_h": 2.92,
+        "p90_h": 3.5
+      },
+      "30k": {
+        "n_finishes": 1460,
+        "p10_h": 3.11,
+        "p25_h": 3.53,
+        "p50_h": 4.03,
+        "p75_h": 4.78,
+        "p90_h": 5.79
+      },
+      "50k": {
+        "n_finishes": 6229,
+        "p10_h": 5.75,
+        "p25_h": 6.49,
+        "p50_h": 7.4,
+        "p75_h": 8.47,
+        "p90_h": 9.85
+      },
+      "100k": {
+        "n_finishes": 7898,
+        "p10_h": 13.9,
+        "p25_h": 16.1,
+        "p50_h": 18.72,
+        "p75_h": 21.54,
+        "p90_h": 24.06
+      }
+    }
+  },
+  "pillar3_fitrec": {
+    "dataset": "UCSD FitRec / EndoMondo Running & Trail Sample",
+    "users_evaluated": 23,
+    "workouts_processed": 416,
+    "pipeline_crashes": 0,
+    "guard_failures": 0,
+    "crash_samples": [],
+    "guard_error_samples": [],
+    "hr_cleaning_trigger_pct": 36.1,
+    "steady_state_vdot_coverage_road_pct": 85.2,
+    "steady_state_vdot_coverage_trail_pct": 44.4,
+    "cardiac_drift_coverage_pct": 100.0,
+    "mean_abs_road_delta": 0.72,
+    "mean_abs_trail_delta": 0.47,
+    "quality_score_p10_p50_p90": [
+      73.2,
+      80.7,
+      85.6
+    ],
+    "cohorts": {
+      "road_only": {
+        "users": 16,
+        "total_runs": 276,
+        "road_score_p10_p50_p90": [
+          51.0,
+          63.7,
+          78.9
+        ],
+        "trail_score_p10_p50_p90": [
+          46.5,
+          58.1,
+          79.5
+        ],
+        "mean_road_score": 61.4,
+        "mean_trail_score": 58.0
+      },
+      "dual": {
+        "users": 7,
+        "total_runs": 140,
+        "road_score_p10_p50_p90": [
+          50.1,
+          60.7,
+          72.4
+        ],
+        "trail_score_p10_p50_p90": [
+          43.7,
+          63.3,
+          75.8
+        ],
+        "mean_road_score": 61.7,
+        "mean_trail_score": 61.0
+      }
+    },
+    "longitudinal_hard_effort_5k": {
+      "n": 4,
+      "mae_min": 0.75,
+      "median_ae_min": 0.69,
+      "mape_pct": 2.87,
+      "bias_min": -0.2,
+      "bias_pct": -0.73,
+      "pearson_r": -0.1136
+    },
+    "longitudinal_hard_effort_10k": {
+      "n": 4,
+      "mae_min": 1.77,
+      "median_ae_min": 1.99,
+      "mape_pct": 4.09,
+      "bias_min": -0.59,
+      "bias_pct": -1.44,
+      "pearson_r": 0.944
+    }
+  },
+  "elapsed_s": 9.75
+}

@@ -36,6 +36,9 @@ DATA_DIR = BENCH_DIR / "data"
 REPORT_DIR = BENCH_DIR / "reports"
 
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(BENCH_DIR))
+
+from download_datasets import ensure_datasets
 
 from chasqui.ai.local_algo import (
     PRESETS,
@@ -983,7 +986,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run Chasqui offline benchmark suite.")
     parser.add_argument("--fitrec-max-runs", type=int, default=1200, help="Max FitRec workouts to evaluate.")
     parser.add_argument("--only", choices=["all", "vickers", "trap", "fitrec"], default="all")
+    parser.add_argument("--no-download", action="store_true", help="Skip auto-downloading missing local datasets.")
     args = parser.parse_args()
+
+    if not args.no_download:
+        ensure_datasets(only=args.only)
 
     t0 = time.time()
     metrics: dict = {"generated_at": datetime.now(UTC).isoformat(timespec="seconds")}

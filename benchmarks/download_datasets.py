@@ -319,6 +319,66 @@ def _sample_fitrec_ranged(
     )
 
 
+def _is_valid_cached(dest: Path, expected_magic: bytes | None = None) -> bool:
+    if not (dest.exists() and dest.stat().st_size > 0):
+        return False
+    if expected_magic is not None:
+        return dest.read_bytes()[: len(expected_magic)] == expected_magic
+    return True
+
+
+def ensure_datasets(
+    *,
+    only: str = "all",
+    force: bool = False,
+    fitrec_slices: int = 24,
+    fitrec_slice_mb: float = 2.5,
+    fitrec_workers: int = 8,
+    skip_fitrec: bool = False,
+) -> None:
+    """Ensure required public benchmark datasets exist in benchmarks/data/.
+
+    Skips network access entirely when all requested files are already present locally;
+    downloads only missing (or corrupted) files automatically.
+    """
+    need_vickers = only in ("all", "vickers")
+    need_trap = only in ("all", "trap")
+    need_fitrec = only in ("all", "fitrec") and not skip_fitrec
+
+    vickers_dest = DATA_DIR / "vickers_vertosick_2016.xlsx"
+    fitrec_dest = DATA_DIR / "fitrec_running_sample.jsonl.gz"
+
+    missing: list[str] = []
+    if need_vickers and (force or not _is_valid_cached(vickers_dest, expected_magic=b"PK\x03\x04")):
+        missing.append("vickers")
+    if need_trap and (force or any(not _is_valid_cached(DATA_DIR / rel) for rel in TRAP_FILES)):
+        missing.append("trap")
+    if need_fitrec and (force or not _is_valid_cached(fitrec_dest)):
+        missing.append("fitrec")
+
+    if not missing:
+        print(f"[data] Using cached local datasets in {DATA_DIR.relative_to(ROOT.parent)}/", flush=True)
+        return
+
+    print(f"[data] Missing datasets ({', '.join(missing)}), downloading into benchmarks/data/...", flush=True)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with httpx.Client() as client:
+        if need_vickers:
+            _download_file(client, VICKERS_URLS, vickers_dest, force=force, expected_magic=b"PK\x03\x04")
+        if need_trap:
+            for rel_path, url in TRAP_FILES.items():
+                _download_file(client, url, DATA_DIR / rel_path, force=force)
+        if need_fitrec:
+            _sample_fitrec_ranged(
+                client,
+                fitrec_dest,
+                slices=fitrec_slices,
+                slice_mb=fitrec_slice_mb,
+                workers=fitrec_workers,
+                force=force,
+            )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download public benchmark datasets for Chasqui.")
     parser.add_argument("--force", action="store_true", help="Re-download existing files.")
@@ -328,26 +388,13 @@ def main() -> None:
     parser.add_argument("--skip-fitrec", action="store_true", help="Skip FitRec download.")
     args = parser.parse_args()
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with httpx.Client() as client:
-        _download_file(
-            client,
-            VICKERS_URLS,
-            DATA_DIR / "vickers_vertosick_2016.xlsx",
-            force=args.force,
-            expected_magic=b"PK\x03\x04",
-        )
-        for rel_path, url in TRAP_FILES.items():
-            _download_file(client, url, DATA_DIR / rel_path, force=args.force)
-        if not args.skip_fitrec:
-            _sample_fitrec_ranged(
-                client,
-                DATA_DIR / "fitrec_running_sample.jsonl.gz",
-                slices=args.fitrec_slices,
-                slice_mb=args.fitrec_slice_mb,
-                workers=args.fitrec_workers,
-                force=args.force,
-            )
+    ensure_datasets(
+        force=args.force,
+        fitrec_slices=args.fitrec_slices,
+        fitrec_slice_mb=args.fitrec_slice_mb,
+        fitrec_workers=args.fitrec_workers,
+        skip_fitrec=args.skip_fitrec,
+    )
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ Outputs:
 
 from __future__ import annotations
 
+import argparse
 import csv
 import gzip
 import hashlib
@@ -41,6 +42,9 @@ DATA_DIR = BENCH_DIR / "data"
 REPORT_DIR = BENCH_DIR / "reports"
 
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(BENCH_DIR))
+
+from download_datasets import ensure_datasets
 
 from chasqui.ai.local_algo import (
     PRESETS,
@@ -971,7 +975,7 @@ def _render_markdown(metrics: dict) -> str:
     sc = metrics["scorecard"]
 
     lines = [
-        "# Chasqui 多版本生理引擎离线评测报告（v1.9 → v2.0–v2.4）",
+        "# Chasqui 多版本生理引擎离线评测报告（v1.9 → v2.4+）",
         "",
         f"- **评测时间**：`{metrics['generated_at']}`（总耗时 `{metrics['elapsed_s']:.1f}s`，100% 离线公开数据集）",
         f"- **数据集**：Vickers 2016（全量 N={p1['full']['n_rows']} / 官方留出验证集 group=3 N={p1['holdout_group3']['n_rows']}）、CMU TRAP ITRA 2018（全量 {p2['total_athletes']} 人 / 50% 留出验证集 {p2['holdout_athletes']} 人）、UCSD FitRec（{p3['users']} 位跑者 / {p3['workouts']} 条可穿戴完整序列）",
@@ -1150,12 +1154,19 @@ def _render_markdown(metrics: dict) -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Compare Chasqui physiology versions (v1.9..v2.4+) on public datasets.")
+    parser.add_argument("--no-download", action="store_true", help="Fail instead of auto-downloading missing datasets.")
+    args = parser.parse_args()
+
+    if not args.no_download:
+        ensure_datasets(only="all")
+
     t0 = time.monotonic()
-    print("[1/3] Running Pillar 1 (Vickers 2016 Full + Holdout group=3 across v1.9..v2.4)...")
+    print("[1/3] Running Pillar 1 (Vickers 2016 Full + Holdout group=3 across v1.9..v2.4+)...")
     p1 = benchmark_pillar1()
-    print("[2/3] Running Pillar 2 (CMU TRAP ITRA 2018 Full + 50% Athlete Holdout across v1.9..v2.4)...")
+    print("[2/3] Running Pillar 2 (CMU TRAP ITRA 2018 Full + 50% Athlete Holdout across v1.9..v2.4+)...")
     p2 = benchmark_pillar2()
-    print("[3/3] Running Pillar 3 (UCSD FitRec 416 Wearable Replay across v2.0..v2.4)...")
+    print("[3/3] Running Pillar 3 (UCSD FitRec 416 Wearable Replay across v2.0..v2.4+)...")
     p3 = benchmark_pillar3()
 
     elapsed = time.monotonic() - t0
