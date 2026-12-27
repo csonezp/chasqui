@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useOverlayHistory } from "../lib/navigation";
 import { AlertCircleIcon, CheckCircleIcon, CloseIcon, EyeIcon, EyeOffIcon } from "./Icons";
 
 export type Tone = "neutral" | "success" | "warning" | "danger" | "info" | "coral" | "road" | "trail";
@@ -24,6 +25,23 @@ const DOT_STYLES: Record<Tone, string> = {
   road: "bg-road",
   trail: "bg-trail",
 };
+
+// Reference-counted CSP-safe body scroll lock (no inline styles)
+let activeScrollLocks = 0;
+
+export function useBodyScrollLock(locked: boolean) {
+  useEffect(() => {
+    if (!locked) return;
+    activeScrollLocks += 1;
+    document.body.classList.add("sheet-scroll-lock");
+    return () => {
+      activeScrollLocks = Math.max(0, activeScrollLocks - 1);
+      if (activeScrollLocks === 0) {
+        document.body.classList.remove("sheet-scroll-lock");
+      }
+    };
+  }, [locked]);
+}
 
 export function StatusPill({
   tone = "neutral",
@@ -159,7 +177,7 @@ export function ToggleSwitch({
 }) {
   return (
     <label
-      className={`flex items-start gap-3 select-none ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+      className={`flex items-start gap-3 py-0.5 select-none ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
     >
       <span className="relative mt-0.5 inline-flex shrink-0 items-center">
         <input
@@ -169,8 +187,8 @@ export function ToggleSwitch({
           disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
         />
-        <span className="h-5 w-9 rounded-full bg-slate-200 transition peer-checked:bg-coral peer-focus-visible:ring-2 peer-focus-visible:ring-coral/30" />
-        <span className="pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-4" />
+        <span className="h-6 w-10 sm:h-5 sm:w-9 rounded-full bg-slate-200 transition peer-checked:bg-coral peer-focus-visible:ring-2 peer-focus-visible:ring-coral/30" />
+        <span className="pointer-events-none absolute left-0.5 h-5 w-5 sm:h-4 sm:w-4 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-4" />
       </span>
       <span className="text-sm leading-snug">
         <span className="block font-medium text-ink">{label}</span>
@@ -199,7 +217,7 @@ export function PasswordInput({
       <input
         id={id}
         type={visible ? "text" : "password"}
-        className="field-input pr-10 font-mono text-xs"
+        className="field-input pr-11 font-mono text-base sm:text-xs"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
@@ -210,10 +228,129 @@ export function PasswordInput({
         tabIndex={-1}
         aria-label={visible ? "隐藏内容" : "显示内容"}
         onClick={() => setVisible((v) => !v)}
-        className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg p-2 sm:p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
       >
-        {visible ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
+        {visible ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
       </button>
+    </div>
+  );
+}
+
+/**
+ * Mobile-first responsive BottomSheet (bottom drawer on < md, centered modal on >= md).
+ * Automatically syncs with browser History so mobile Back / left-edge swipe closes it.
+ * Supports downward touch swipe on the header/handle to dismiss.
+ */
+export function BottomSheet({
+  open,
+  onClose,
+  title,
+  subtitle,
+  icon,
+  children,
+  footer,
+  maxWidthClass = "md:max-w-md",
+  historyKey = "sheet",
+  role = "dialog",
+  titleId,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title?: string;
+  subtitle?: string;
+  icon?: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  maxWidthClass?: string;
+  historyKey?: string;
+  role?: "dialog" | "alertdialog";
+  titleId?: string;
+}) {
+  useOverlayHistory(open, onClose, historyKey);
+  useBodyScrollLock(open);
+
+  const touchStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const headingId = titleId || `${historyKey}-title`;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-ink/45 md:p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        role={role}
+        aria-modal="true"
+        aria-labelledby={title ? headingId : undefined}
+        className={`sheet-enter w-full ${maxWidthClass} max-h-[88dvh] flex flex-col rounded-t-3xl md:rounded-2xl border-t md:border border-slate-200 bg-white shadow-float overflow-hidden`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Drag handle & header (swipe down to dismiss on touch devices) */}
+        <div
+          className="shrink-0 touch-none"
+          onTouchStart={(e) => {
+            touchStartYRef.current = e.touches[0]?.clientY ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const startY = touchStartYRef.current;
+            touchStartYRef.current = null;
+            const endY = e.changedTouches[0]?.clientY;
+            if (startY != null && endY != null && endY - startY > 64) {
+              onClose();
+            }
+          }}
+        >
+          <div className="flex justify-center pt-2.5 pb-1 md:hidden">
+            <span className="h-1 w-10 rounded-full bg-slate-300" aria-hidden="true" />
+          </div>
+          {title && (
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-3.5 md:px-6 md:py-4">
+              <div className="flex items-start gap-2.5 min-w-0">
+                {icon && <span className="mt-0.5 shrink-0">{icon}</span>}
+                <div className="min-w-0">
+                  <h3 id={headingId} className="text-base font-bold text-ink leading-snug">
+                    {title}
+                  </h3>
+                  {subtitle && (
+                    <p className="mt-0.5 text-xs text-ink-subtle leading-relaxed">{subtitle}</p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭弹窗"
+                onClick={onClose}
+                className="-mr-1.5 -mt-1 rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-ink transition shrink-0"
+              >
+                <CloseIcon size={17} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Scrollable body */}
+        <div className="flex-1 overflow-y-auto thin-scroll px-5 py-4 md:px-6 md:py-5">
+          {children}
+        </div>
+
+        {/* Optional sticky footer with safe-area padding */}
+        {footer && (
+          <div className="shrink-0 border-t border-slate-100 bg-white px-5 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] md:px-6 md:py-4">
+            {footer}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -222,20 +359,42 @@ export function Toast({
   message,
   isError,
   onClose,
+  aboveTabBar = true,
+  subtle = false,
 }: {
   message: string;
-  isError: boolean;
+  isError?: boolean;
   onClose: () => void;
+  aboveTabBar?: boolean;
+  subtle?: boolean;
 }) {
   useEffect(() => {
     if (!message || isError) return;
-    const timer = window.setTimeout(onClose, 5500);
+    const timer = window.setTimeout(onClose, subtle ? 2500 : 5500);
     return () => window.clearTimeout(timer);
-  }, [message, isError, onClose]);
+  }, [message, isError, subtle, onClose]);
 
   if (!message) return null;
+
+  const posClass = aboveTabBar
+    ? "bottom-above-tabbar md:bottom-5"
+    : "bottom-5";
+
+  if (subtle) {
+    return (
+      <div className={`fixed ${posClass} left-1/2 -translate-x-1/2 z-50 pointer-events-none`}>
+        <aside
+          role="status"
+          className="rounded-full bg-ink/90 px-4 py-2 text-xs font-medium text-white shadow-float backdrop-blur-md whitespace-nowrap"
+        >
+          {message}
+        </aside>
+      </div>
+    );
+  }
+
   return (
-    <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100vw-2rem)] sm:w-auto">
+    <div className={`fixed ${posClass} left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100vw-1.5rem)] sm:w-auto`}>
       <aside
         role="status"
         className={`flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-float backdrop-blur-sm ${
@@ -245,16 +404,16 @@ export function Toast({
         }`}
       >
         {isError ? (
-          <AlertCircleIcon size={18} className="mt-0.5 text-rose-600" />
+          <AlertCircleIcon size={18} className="mt-0.5 text-rose-600 shrink-0" />
         ) : (
-          <CheckCircleIcon size={18} className="mt-0.5 text-emerald-600" />
+          <CheckCircleIcon size={18} className="mt-0.5 text-emerald-600 shrink-0" />
         )}
         <p className="text-sm font-medium leading-snug flex-1">{message}</p>
         <button
           type="button"
           aria-label="关闭提示"
           onClick={onClose}
-          className="rounded-lg p-0.5 opacity-60 transition hover:opacity-100"
+          className="rounded-lg p-1 opacity-60 transition hover:opacity-100"
         >
           <CloseIcon size={15} />
         </button>
@@ -280,46 +439,31 @@ export function ConfirmModal({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onCancel]);
-
-  if (!open) return null;
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[2px]"
-      onClick={onCancel}
-    >
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="confirm-modal-title"
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-float"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 id="confirm-modal-title" className="text-base font-bold text-ink">
-          {title}
-        </h3>
-        <p className="mt-2 text-sm leading-relaxed text-ink-muted">{description}</p>
-        <div className="mt-5 flex items-center justify-end gap-2.5">
-          <button type="button" className="btn-secondary" onClick={onCancel}>
+    <BottomSheet
+      open={open}
+      onClose={onCancel}
+      title={title}
+      role="alertdialog"
+      titleId="confirm-modal-title"
+      historyKey="confirm"
+      footer={
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5">
+          <button type="button" className="btn-secondary w-full sm:w-auto" onClick={onCancel}>
             取消
           </button>
           <button
             type="button"
-            className={danger ? "btn-coral" : "btn-primary"}
+            className={`${danger ? "btn-coral" : "btn-primary"} w-full sm:w-auto`}
             onClick={onConfirm}
           >
             {confirmLabel}
           </button>
         </div>
-      </div>
-    </div>
+      }
+    >
+      <p className="text-sm leading-relaxed text-ink-muted">{description}</p>
+    </BottomSheet>
   );
 }
 

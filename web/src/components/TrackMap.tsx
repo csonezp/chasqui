@@ -5,7 +5,7 @@ import {
   formatPace,
   type TrackPoint,
 } from "../api";
-import { LayersIcon, MapPinIcon, ShieldIcon } from "./Icons";
+import { CloseIcon, LayersIcon, MapPinIcon, ShieldIcon } from "./Icons";
 import { ConfirmModal, StatusPill } from "./UiPrimitives";
 
 type ColorMetric = "pace" | "hr" | "power" | "alt";
@@ -131,9 +131,12 @@ export function TrackMap({
     const obs = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (rect && rect.width > 0) {
+        const isSmall = rect.width < 430;
         setCanvasSize({
           width: Math.round(rect.width),
-          height: Math.max(320, Math.min(430, Math.round(rect.width * 0.78))),
+          height: isSmall
+            ? Math.max(255, Math.min(325, Math.round(rect.width * 0.8)))
+            : Math.max(320, Math.min(430, Math.round(rect.width * 0.78))),
         });
       }
     });
@@ -408,7 +411,7 @@ export function TrackMap({
             <h3 className="text-xs font-bold text-ink">GPS 轨迹染色回放</h3>
             <p className="text-[11px] text-ink-subtle">
               {tileMode === "offline"
-                ? "纯离线渲染 · 零坐标外传 · 悬停与曲线联动"
+                ? "纯离线渲染 · 零坐标外传 · 点击/悬停与曲线联动"
                 : `已叠加 ${TILE_LABELS[tileMode]} 视口瓦片`}
             </p>
           </div>
@@ -453,7 +456,7 @@ export function TrackMap({
         </div>
       </div>
 
-      {/* Interactive Canvas */}
+      {/* Interactive Canvas (supports desktop hover + mobile tap-to-inspect without blocking scroll) */}
       <div ref={containerRef} className="relative flex-1 bg-slate-50">
         <canvas
           ref={canvasRef}
@@ -482,6 +485,30 @@ export function TrackMap({
               onHoverTime?.(null);
             }
           }}
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            let bestIdx = -1;
+            let bestDistSq = 44 * 44;
+            const list = screenPtsRef.current;
+            for (let i = 0; i < list.length; i += 1) {
+              const dx = list[i].x - mx;
+              const dy = list[i].y - my;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                bestIdx = i;
+              }
+            }
+            if (bestIdx >= 0) {
+              setLocalHoverIdx(bestIdx);
+              onHoverTime?.(list[bestIdx].pt.t);
+            } else {
+              setLocalHoverIdx(null);
+              onHoverTime?.(null);
+            }
+          }}
           onMouseLeave={() => {
             setLocalHoverIdx(null);
             onHoverTime?.(null);
@@ -490,8 +517,8 @@ export function TrackMap({
 
         {/* Floating Live Telemetry Pill */}
         {activePoint && (
-          <div className="pointer-events-none absolute top-3 left-3 right-3 flex justify-start">
-            <div className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-ink/90 px-3 py-1.5 font-mono text-[11px] text-white shadow-float backdrop-blur-sm tabular-nums">
+          <div className="absolute top-3 left-3 right-3 flex justify-start pointer-events-none">
+            <div className="pointer-events-auto inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl bg-ink/90 px-3 py-1.5 font-mono text-[11px] text-white shadow-float backdrop-blur-sm tabular-nums">
               <span>{formatDuration(activePoint.t)}</span>
               {activePoint.dist != null && (
                 <span>{(activePoint.dist / 1000).toFixed(2)} km</span>
@@ -507,6 +534,19 @@ export function TrackMap({
               )}
               {activePoint.alt != null && (
                 <span className="text-teal-300">{Math.round(activePoint.alt)} m</span>
+              )}
+              {localHoverIdx != null && (
+                <button
+                  type="button"
+                  aria-label="清除轨迹选中点"
+                  onClick={() => {
+                    setLocalHoverIdx(null);
+                    onHoverTime?.(null);
+                  }}
+                  className="ml-0.5 rounded p-0.5 text-slate-300 hover:text-white md:hidden"
+                >
+                  <CloseIcon size={12} />
+                </button>
               )}
             </div>
           </div>

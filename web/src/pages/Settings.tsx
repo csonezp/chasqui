@@ -208,13 +208,13 @@ function SettingsForm({
   ];
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Left Navigation Rail (Horizontal on mobile) */}
-      <aside className="surface-card lg:col-span-3 p-2.5">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
+      {/* Left Navigation Rail (Sticky frosted horizontal tabs on mobile < lg) */}
+      <aside className="sticky top-14 z-20 -mx-3.5 px-3.5 py-2 bg-canvas/95 backdrop-blur-md border-b border-slate-200/70 lg:static lg:mx-0 lg:border-0 lg:bg-white lg:backdrop-blur-none lg:surface-card lg:col-span-3 lg:p-2.5">
         <p className="hidden lg:block px-3 pt-1.5 pb-2 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
           系统设置 / SETTINGS
         </p>
-        <div className="grid grid-cols-4 lg:grid-cols-1 gap-1">
+        <div className="grid grid-cols-4 lg:grid-cols-1 gap-1 rounded-xl bg-slate-200/70 p-1 lg:bg-transparent lg:p-0">
           {navTabs.map((item) => {
             const active = tab === item.id;
             return (
@@ -223,15 +223,17 @@ function SettingsForm({
                 type="button"
                 aria-label={item.id}
                 onClick={() => setTab(item.id)}
-                className={`flex items-center justify-center lg:justify-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${
+                className={`flex items-center justify-center lg:justify-start gap-1.5 lg:gap-2.5 rounded-lg lg:rounded-xl px-2 lg:px-3 py-2 lg:py-2.5 text-left transition active:scale-[0.98] ${
                   active
-                    ? "bg-coral-soft text-coral font-semibold"
+                    ? "bg-white lg:bg-coral-soft text-coral font-bold lg:font-semibold shadow-card lg:shadow-none"
                     : "text-ink-muted hover:bg-slate-50 hover:text-ink"
                 }`}
               >
-                <span aria-hidden="true">{item.icon}</span>
+                <span aria-hidden="true" className="hidden sm:inline-flex">
+                  {item.icon}
+                </span>
                 <span className="min-w-0">
-                  <span className="block text-sm leading-tight">{item.id}</span>
+                  <span className="block text-xs sm:text-sm leading-tight">{item.id}</span>
                   <span
                     aria-hidden="true"
                     className={`hidden lg:block text-[11px] mt-0.5 truncate ${
@@ -248,7 +250,7 @@ function SettingsForm({
       </aside>
 
       {/* Main Settings Content Panel */}
-      <section className="surface-card lg:col-span-9 p-5 sm:p-6 space-y-6">
+      <section className="surface-card lg:col-span-9 p-4 sm:p-6 space-y-6">
         {/* TAB 1: PROFILE */}
         {tab === "档案" && (
           <>
@@ -411,15 +413,15 @@ function SettingsForm({
                 placeholder="例如：135, 148, 161, 174"
                 onChange={(e) => setZonesText(e.target.value)}
               />
-              <div className="grid grid-cols-5 gap-1.5 text-center font-mono text-[11px] tabular-nums">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-center font-mono text-[11px] tabular-nums">
                 {[
                   { z: "Z1 恢复", range: `< ${previewZones.bounds[0]}`, cls: "bg-slate-200/80 text-slate-700" },
                   { z: "Z2 有氧", range: `${previewZones.bounds[0]}–${previewZones.bounds[1]}`, cls: "bg-blue-100/80 text-blue-800" },
                   { z: "Z3 节奏", range: `${previewZones.bounds[1]}–${previewZones.bounds[2]}`, cls: "bg-emerald-100/80 text-emerald-800" },
                   { z: "Z4 阈值", range: `${previewZones.bounds[2]}–${previewZones.bounds[3]}`, cls: "bg-amber-100/90 text-amber-900" },
-                  { z: "Z5 无氧", range: `≥ ${previewZones.bounds[3]}`, cls: "bg-coral-soft text-coral" },
+                  { z: "Z5 无氧", range: `≥ ${previewZones.bounds[3]}`, cls: "bg-coral-soft text-coral col-span-2 sm:col-span-1" },
                 ].map((item) => (
-                  <div key={item.z} className={`rounded-lg px-1.5 py-1.5 ${item.cls}`}>
+                  <div key={item.z} className={`rounded-lg px-2 py-1.5 ${item.cls}`}>
                     <span className="block font-sans text-[10px] font-semibold">{item.z}</span>
                     <span className="block font-bold mt-0.5">{item.range}</span>
                   </div>
@@ -591,7 +593,7 @@ function SettingsForm({
             <div className="pt-3 border-t border-slate-100 flex justify-end">
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-primary w-full sm:w-auto"
                 onClick={() =>
                   command("档案已保存", async () => {
                     let thresholdPace: number | null = null;
@@ -638,11 +640,11 @@ function SettingsForm({
                   支持 4 个 AI Provider 与 1 个内置离线专业运动算法引擎独立保存、随时热切换；AI 通道绝不发送原始 FIT 或秒级 GPS。
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-2 text-xs font-semibold text-ink-muted">
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
+                <label className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs font-semibold text-ink-muted">
                   <span>全局生效 Provider</span>
                   <select
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs font-semibold text-ink focus:border-coral focus:outline-none"
                     value={ai.active}
                     onChange={(e) => {
                       const next = e.target.value as ProviderName;
@@ -658,11 +660,11 @@ function SettingsForm({
                   </select>
                 </label>
 
-                <label className="flex items-center gap-2 text-xs font-semibold text-ink-muted">
+                <label className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs font-semibold text-ink-muted">
                   <span>周期报告专用引擎</span>
                   <select
                     aria-label="周期报告专用 Provider"
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs font-semibold text-ink focus:border-coral focus:outline-none"
                     value={ai.report_provider ?? ""}
                     onChange={(e) =>
                       setAI({
@@ -1067,10 +1069,10 @@ function SettingsForm({
               </label>
             </div>
 
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5">
+            <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2.5">
               <button
                 type="button"
-                className="btn-secondary"
+                className="btn-secondary w-full sm:w-auto"
                 disabled={testingAI}
                 onClick={async () => {
                   setTestingAI(true);
@@ -1089,7 +1091,7 @@ function SettingsForm({
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-primary w-full sm:w-auto"
                 disabled={testingAI}
                 onClick={() =>
                   command("AI 配置已保存；新任务立即生效", async () => {
@@ -1378,10 +1380,10 @@ function SettingsForm({
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5">
+            <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2.5">
               <button
                 type="button"
-                className="btn-secondary"
+                className="btn-secondary w-full sm:w-auto"
                 disabled={feishu.mode === "off"}
                 onClick={() =>
                   command("测试卡已入发件箱，请前往同步中心查看投递状态", async () => {
@@ -1395,7 +1397,7 @@ function SettingsForm({
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-primary w-full sm:w-auto"
                 onClick={() =>
                   command("飞书配置已保存", async () => {
                     await saveFeishu();

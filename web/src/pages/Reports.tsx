@@ -17,9 +17,10 @@ import {
 } from "../api";
 import {
   AlertCircleIcon,
+  ArrowLeftIcon,
   CalendarIcon,
   CheckCircleIcon,
-  CloseIcon,
+  ChevronRightIcon,
   ExternalLinkIcon,
   FileTextIcon,
   PlusIcon,
@@ -29,6 +30,7 @@ import {
 } from "../components/Icons";
 import { MarkdownView } from "../components/MarkdownView";
 import {
+  BottomSheet,
   EmptyState,
   StatusPill,
   statusTone,
@@ -40,11 +42,13 @@ export default function Reports({
   selectedReportId,
   command,
   onSelectReport,
+  onBackToList,
   onOpenActivity,
 }: {
   selectedReportId: string;
   command: Command;
-  onSelectReport: (reportId: string) => void;
+  onSelectReport: (reportId: string, replace?: boolean) => void;
+  onBackToList: () => void;
   onOpenActivity: (activityId: string) => void;
 }) {
   const [filterType, setFilterType] = useState<"" | "weekly" | "monthly" | "baseline">("");
@@ -60,7 +64,9 @@ export default function Reports({
     4000
   );
   const items = listQuery.data ?? [];
+  // Desktop split view previews items[0] without mutating URL history; mobile master-detail uses explicit selection.
   const activeId = selectedReportId || items[0]?.report_id || "";
+  const hasExplicitSelection = Boolean(selectedReportId);
   const detailQuery = useData<PeriodicReportDetail>(
     activeId ? `/reports/${encodeURIComponent(activeId)}` : "/reports",
     4000,
@@ -69,15 +75,15 @@ export default function Reports({
   const report = activeId ? detailQuery.data : undefined;
 
   useEffect(() => {
-    if (awaitingNewFromId !== null && items[0]?.report_id && items[0].report_id !== awaitingNewFromId) {
+    if (
+      awaitingNewFromId !== null &&
+      items[0]?.report_id &&
+      items[0].report_id !== awaitingNewFromId
+    ) {
       setAwaitingNewFromId(null);
-      onSelectReport(items[0].report_id);
-      return;
+      onSelectReport(items[0].report_id, hasExplicitSelection);
     }
-    if (!selectedReportId && items[0]?.report_id) {
-      onSelectReport(items[0].report_id);
-    }
-  }, [selectedReportId, items, onSelectReport, awaitingNewFromId]);
+  }, [items, onSelectReport, awaitingNewFromId, hasExplicitSelection]);
 
   async function submitGenerate() {
     setSubmitting(true);
@@ -105,16 +111,20 @@ export default function Reports({
   const seiler = stats?.seiler_80_20;
 
   return (
-    <div className="space-y-5">
-      {/* Header Bar */}
-      <section className="surface-card p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-coral-soft text-coral">
+    <div className="space-y-4 sm:space-y-5">
+      {/* Header Bar (Hidden on mobile when reading a single report for immersive reading) */}
+      <section
+        className={`surface-card p-4 sm:p-5 flex-wrap items-center justify-between gap-3.5 ${
+          hasExplicitSelection ? "hidden lg:flex" : "flex"
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-coral-soft text-coral">
             <FileTextIcon size={19} />
           </span>
-          <div>
+          <div className="min-w-0">
             <h1 className="text-base font-bold text-ink">周期训练复盘归档</h1>
-            <p className="text-xs text-ink-subtle mt-0.5">
+            <p className="text-xs text-ink-subtle mt-0.5 leading-relaxed">
               客观统计快照与 AI / 本地算法解读解耦落盘；同一周期重新生成保留修订版本，绝不静默覆盖历史报告
             </p>
           </div>
@@ -122,7 +132,7 @@ export default function Reports({
 
         <button
           type="button"
-          className="btn-coral"
+          className="btn-coral w-full sm:w-auto"
           onClick={() => setShowGenModal(true)}
         >
           <PlusIcon size={15} />
@@ -130,11 +140,15 @@ export default function Reports({
         </button>
       </section>
 
-      {/* Main Split Archive & Reader */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Archive Sidebar */}
-        <aside className="surface-card lg:col-span-4 overflow-hidden">
-          <div className="border-b border-slate-100 px-4 py-3 flex items-center justify-between gap-2">
+      {/* Main Master-Detail (Mobile: 2-screen push; Desktop >= lg: side-by-side split) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
+        {/* Archive List Pane */}
+        <aside
+          className={`surface-card lg:col-span-4 overflow-hidden ${
+            hasExplicitSelection ? "hidden lg:block" : "block"
+          }`}
+        >
+          <div className="border-b border-slate-100 px-3.5 sm:px-4 py-3 flex items-center justify-between gap-2">
             <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-xs font-medium">
               {(
                 [
@@ -148,7 +162,7 @@ export default function Reports({
                   key={key}
                   type="button"
                   onClick={() => setFilterType(key)}
-                  className={`rounded-lg px-2.5 py-1 transition ${
+                  className={`rounded-lg px-2.5 py-1.5 sm:py-1 transition ${
                     filterType === key
                       ? "bg-white text-ink shadow-card font-semibold"
                       : "text-ink-muted hover:text-ink"
@@ -158,17 +172,17 @@ export default function Reports({
                 </button>
               ))}
             </div>
-            <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
+            <span className="font-mono text-[11px] text-ink-subtle tabular-nums shrink-0">
               {items.length} 份
             </span>
           </div>
 
-          <div className="max-h-[680px] overflow-y-auto thin-scroll p-3 space-y-2">
+          <div className="lg:max-h-[680px] lg:overflow-y-auto thin-scroll p-3 space-y-2">
             {items.length === 0 ? (
               <EmptyState
                 icon={<FileTextIcon size={20} />}
                 title="暂无周期复盘报告"
-                description="点击右上角「手动生成周期报告」即刻汇总任意自然周或自然月训练情况。"
+                description="点击「手动生成周期报告」即刻汇总任意自然周或自然月训练情况。"
               />
             ) : (
               items.map((item) => {
@@ -177,15 +191,15 @@ export default function Reports({
                   <button
                     key={item.report_id}
                     type="button"
-                    onClick={() => onSelectReport(item.report_id)}
-                    className={`w-full rounded-xl border p-3.5 text-left transition ${
+                    onClick={() => onSelectReport(item.report_id, hasExplicitSelection)}
+                    className={`group w-full rounded-xl border p-3.5 text-left transition active:scale-[0.99] ${
                       selected
-                        ? "border-coral/50 bg-coral-soft/45 shadow-card"
-                        : "border-transparent hover:border-slate-200 hover:bg-slate-50"
+                        ? "border-slate-200 bg-white lg:border-coral/50 lg:bg-coral-soft/45 shadow-card"
+                        : "border-slate-100 lg:border-transparent bg-white hover:border-slate-200 hover:bg-slate-50"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <StatusPill
                           tone={
                             item.report_type === "weekly"
@@ -197,21 +211,29 @@ export default function Reports({
                         >
                           {REPORT_TYPE_LABELS[item.report_type] ?? item.report_type}
                         </StatusPill>
-                        <span className="font-mono text-xs font-bold text-ink">
-                          {item.period_key}
-                        </span>
+                        {item.period_key !== (REPORT_TYPE_LABELS[item.report_type] ?? item.report_type) && (
+                          <span className="font-mono text-xs font-bold text-ink truncate">
+                            {item.period_key}
+                          </span>
+                        )}
                         {item.revision > 1 && (
                           <span className="rounded bg-slate-200/80 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-ink-muted">
                             v{item.revision}
                           </span>
                         )}
                       </div>
-                      <StatusPill tone={statusTone(item.status)} dot>
-                        {STATES[item.status] ?? item.status}
-                      </StatusPill>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <StatusPill tone={statusTone(item.status)} dot>
+                          {STATES[item.status] ?? item.status}
+                        </StatusPill>
+                        <ChevronRightIcon
+                          size={15}
+                          className="lg:hidden text-slate-300 group-hover:text-coral"
+                        />
+                      </div>
                     </div>
 
-                    <p className="mt-2 text-xs font-semibold text-ink line-clamp-2 leading-snug">
+                    <p className="mt-2 text-sm lg:text-xs font-semibold text-ink line-clamp-2 leading-snug">
                       {item.headline}
                     </p>
 
@@ -234,22 +256,44 @@ export default function Reports({
           </div>
         </aside>
 
-        {/* Right Reading Pane */}
-        <article className="surface-card lg:col-span-8 p-5 sm:p-6 space-y-5">
+        {/* Report Reader Pane */}
+        <article
+          className={`surface-card lg:col-span-8 p-4 sm:p-6 space-y-5 ${
+            hasExplicitSelection ? "block" : "hidden lg:block"
+          }`}
+        >
+          {/* Tablet back button (md..lg where mobile header is hidden but list is still single-col) */}
+          {hasExplicitSelection && (
+            <button
+              type="button"
+              onClick={onBackToList}
+              className="hidden md:inline-flex lg:hidden items-center gap-1.5 text-xs font-semibold text-ink-muted hover:text-coral transition"
+            >
+              <ArrowLeftIcon size={14} />
+              返回周期复盘列表
+            </button>
+          )}
+
           {!report ? (
             <EmptyState
               icon={<SparklesIcon size={20} />}
-              title="选择或生成一份周期训练复盘"
+              title={
+                detailQuery.isLoading && activeId
+                  ? "正在加载周期复盘详情…"
+                  : "选择或生成一份周期训练复盘"
+              }
               description="支持本地专业算法零成本生成，或在系统设置中为周报/月报单独指定深度 AI 推理模型。"
               action={
-                <button
-                  type="button"
-                  className="btn-coral"
-                  onClick={() => setShowGenModal(true)}
-                >
-                  <PlusIcon size={15} />
-                  立即生成周报 / 月报
-                </button>
+                !activeId ? (
+                  <button
+                    type="button"
+                    className="btn-coral"
+                    onClick={() => setShowGenModal(true)}
+                  >
+                    <PlusIcon size={15} />
+                    立即生成周报 / 月报
+                  </button>
+                ) : undefined
               }
             />
           ) : (
@@ -257,7 +301,7 @@ export default function Reports({
               {/* Report Meta Header */}
               <div className="border-b border-slate-100 pb-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <StatusPill
                       tone={
                         report.report_type === "weekly"
@@ -269,9 +313,11 @@ export default function Reports({
                     >
                       {REPORT_TYPE_LABELS[report.report_type] ?? report.report_type}
                     </StatusPill>
-                    <span className="font-mono text-xs font-bold text-ink">
-                      {report.period_key}
-                    </span>
+                    {report.period_key !== (REPORT_TYPE_LABELS[report.report_type] ?? report.report_type) && (
+                      <span className="font-mono text-xs font-bold text-ink">
+                        {report.period_key}
+                      </span>
+                    )}
                     <span className="font-mono text-xs text-ink-subtle">
                       {report.period_start} ～ {report.period_end}
                     </span>
@@ -285,9 +331,9 @@ export default function Reports({
                     {report.revisions && report.revisions.length > 1 && (
                       <select
                         aria-label="切换周期修订版本"
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-ink focus:border-coral focus:outline-none"
+                        className="max-w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 sm:py-1 text-base sm:text-xs text-ink focus:border-coral focus:outline-none"
                         value={report.report_id}
-                        onChange={(e) => onSelectReport(e.target.value)}
+                        onChange={(e) => onSelectReport(e.target.value, true)}
                       >
                         {report.revisions.map((rev) => (
                           <option key={rev.report_id} value={rev.report_id}>
@@ -300,7 +346,7 @@ export default function Reports({
 
                     <button
                       type="button"
-                      className="btn-secondary py-1.5 px-3 text-xs"
+                      className="btn-secondary min-h-[36px] sm:min-h-0 py-1.5 px-3 text-xs"
                       disabled={report.status !== "ready"}
                       onClick={() =>
                         command("周期报告卡片已加入飞书发件箱", () =>
@@ -314,7 +360,9 @@ export default function Reports({
                   </div>
                 </div>
 
-                <h2 className="text-xl font-bold tracking-tight text-ink">{report.headline}</h2>
+                <h2 className="text-lg sm:text-xl font-bold tracking-tight text-ink">
+                  {report.headline}
+                </h2>
                 <p className="font-mono text-[11px] text-ink-subtle">
                   生成引擎：
                   {report.ai_provider in PROVIDER_META
@@ -341,7 +389,7 @@ export default function Reports({
                   </div>
                   <button
                     type="button"
-                    className="btn-coral py-1.5 px-3.5 text-xs shrink-0"
+                    className="btn-coral py-1.5 px-3.5 text-xs shrink-0 w-full sm:w-auto"
                     onClick={() =>
                       command("已提交报告解读单独重试任务", () =>
                         api(
@@ -362,21 +410,23 @@ export default function Reports({
               {stats && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono tabular-nums">
-                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+                    <div className="col-span-2 sm:col-span-1 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
                       <span className="font-sans text-[10px] text-ink-subtle">周期跑量</span>
-                      <strong className="mt-0.5 block text-base text-ink">
-                        {stats.total_distance_km.toFixed(1)} km
-                      </strong>
-                      {stats.volume_change_pct != null && (
-                        <span
-                          className={`text-[11px] font-semibold ${
-                            stats.volume_change_pct >= 0 ? "text-emerald-700" : "text-amber-700"
-                          }`}
-                        >
-                          环比 {stats.volume_change_pct >= 0 ? "+" : ""}
-                          {stats.volume_change_pct.toFixed(1)}%
-                        </span>
-                      )}
+                      <div className="mt-0.5 flex items-baseline justify-between sm:block">
+                        <strong className="block text-lg sm:text-base text-ink">
+                          {stats.total_distance_km.toFixed(1)} km
+                        </strong>
+                        {stats.volume_change_pct != null && (
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              stats.volume_change_pct >= 0 ? "text-emerald-700" : "text-amber-700"
+                            }`}
+                          >
+                            环比 {stats.volume_change_pct >= 0 ? "+" : ""}
+                            {stats.volume_change_pct.toFixed(1)}%
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
@@ -423,7 +473,7 @@ export default function Reports({
                   {/* Seiler 80/20 Intensity Distribution with Explicit HR Coverage Ratio */}
                   <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-ink">
                           强度分布结构（Seiler 80/20 极化模型）
                         </span>
@@ -473,7 +523,7 @@ export default function Reports({
                             />
                           </svg>
                         </div>
-                        <div className="flex flex-wrap items-center gap-4 text-[11px] text-ink-muted">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-muted">
                           <span className="inline-flex items-center gap-1.5">
                             <span className="h-2 w-2 rounded-full bg-blue-500" />
                             Z1–Z2 低强度有氧 ({seiler.low_pct}%)
@@ -502,47 +552,47 @@ export default function Reports({
                 (Boolean(report.structured.highlights?.length) ||
                   Boolean(report.structured.next_period_focus?.length) ||
                   Boolean(report.structured.recommendations?.length)) && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {Boolean(report.structured.highlights?.length) && (
-                    <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 p-4">
-                      <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
-                        <CheckCircleIcon size={14} />
-                        周期亮点
-                      </p>
-                      <ul className="mt-2 space-y-1.5 text-xs text-emerald-950 list-disc list-inside leading-relaxed">
-                        {report.structured.highlights!.map((h, i) => (
-                          <li key={i}>{h}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {Boolean(report.structured.highlights?.length) && (
+                      <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 p-4">
+                        <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                          <CheckCircleIcon size={14} />
+                          周期亮点
+                        </p>
+                        <ul className="mt-2 space-y-1.5 text-xs text-emerald-950 list-disc list-inside leading-relaxed">
+                          {report.structured.highlights!.map((h, i) => (
+                            <li key={i}>{h}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
-                  {Boolean(
-                    report.structured.next_period_focus?.length ||
-                      report.structured.recommendations?.length
-                  ) && (
-                    <div className="rounded-xl border border-road-border/70 bg-road-soft/50 p-4">
-                      <p className="flex items-center gap-1.5 text-xs font-bold text-road">
-                        <SparklesIcon size={14} />
-                        下周期重点建议
-                      </p>
-                      <ul className="mt-2 space-y-1.5 text-xs text-ink-soft list-disc list-inside leading-relaxed">
-                        {(
-                          report.structured.next_period_focus ||
-                          report.structured.recommendations ||
-                          []
-                        ).map((item, i) => (
-                          <li key={i}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
+                    {Boolean(
+                      report.structured.next_period_focus?.length ||
+                        report.structured.recommendations?.length
+                    ) && (
+                      <div className="rounded-xl border border-road-border/70 bg-road-soft/50 p-4">
+                        <p className="flex items-center gap-1.5 text-xs font-bold text-road">
+                          <SparklesIcon size={14} />
+                          下周期重点建议
+                        </p>
+                        <ul className="mt-2 space-y-1.5 text-xs text-ink-soft list-disc list-inside leading-relaxed">
+                          {(
+                            report.structured.next_period_focus ||
+                            report.structured.recommendations ||
+                            []
+                          ).map((item, i) => (
+                            <li key={i}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* Full Safe Markdown Body */}
               {report.content_markdown && (
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5">
                   <MarkdownView content={report.content_markdown} />
                 </div>
               )}
@@ -557,7 +607,7 @@ export default function Reports({
                         key={run.activity_id}
                         type="button"
                         onClick={() => onOpenActivity(run.activity_id)}
-                        className="group rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 text-left transition hover:border-coral/50 hover:bg-white"
+                        className="group rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 text-left transition hover:border-coral/50 hover:bg-white active:scale-[0.99]"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-ink group-hover:text-coral transition truncate">
@@ -586,107 +636,85 @@ export default function Reports({
         </article>
       </div>
 
-      {/* Generate Report Modal */}
-      {showGenModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[2px]"
-          onClick={() => setShowGenModal(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="gen-report-title"
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-float space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <CalendarIcon size={17} className="text-coral" />
-                <h3 id="gen-report-title" className="text-base font-bold text-ink">
-                  手动生成周期训练报告
-                </h3>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                onClick={() => setShowGenModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-ink"
-              >
-                <CloseIcon size={16} />
-              </button>
-            </div>
-
-            <div className="space-y-3.5">
-              <div>
-                <span className="field-label">报告周期类型</span>
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      ["weekly", "自然周报", "周一至周日（ISO 周）"],
-                      ["monthly", "自然月报", "全月趋势与强度复盘"],
-                    ] as const
-                  ).map(([val, title, desc]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setGenType(val)}
-                      className={`rounded-xl border p-3 text-left transition ${
-                        genType === val
-                          ? "border-coral bg-coral-soft/50"
-                          : "border-slate-200 bg-white hover:border-slate-300"
-                      }`}
-                    >
-                      <p className="text-xs font-bold text-ink">{title}</p>
-                      <p className="mt-0.5 text-[11px] text-ink-subtle">{desc}</p>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="block">
-                <span className="field-label">目标日期（留空默认本周 / 本月）</span>
-                <input
-                  type="date"
-                  className="field-input font-mono"
-                  value={genDate}
-                  onChange={(e) => setGenDate(e.target.value)}
-                />
-                <span className="mt-1 block text-[11px] text-ink-subtle">
-                  任意选择目标周或月内的某一天即可补生成历史周期报告；同周期将自动递增修订版号。
-                </span>
-              </label>
-
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
-                <ToggleSwitch
-                  checked={genNotify}
-                  onChange={setGenNotify}
-                  label="生成完成后同步推送飞书复盘卡"
-                  description="需已在系统设置中配置飞书 Webhook 或自建应用通道"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setShowGenModal(false)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn-coral"
-                disabled={submitting}
-                onClick={() => void submitGenerate()}
-              >
-                <SparklesIcon size={14} />
-                {submitting ? "提交中…" : "立即生成"}
-              </button>
+      {/* Generate Report Bottom Sheet / Modal (History-synced: Back closes it!) */}
+      <BottomSheet
+        open={showGenModal}
+        onClose={() => setShowGenModal(false)}
+        title="手动生成周期训练报告"
+        icon={<CalendarIcon size={17} className="text-coral" />}
+        titleId="gen-report-title"
+        historyKey="report-generate"
+        footer={
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
+            <button
+              type="button"
+              className="btn-secondary w-full sm:w-auto"
+              onClick={() => setShowGenModal(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn-coral w-full sm:w-auto"
+              disabled={submitting}
+              onClick={() => void submitGenerate()}
+            >
+              <SparklesIcon size={14} />
+              {submitting ? "提交中…" : "立即生成"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3.5">
+          <div>
+            <span className="field-label">报告周期类型</span>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  ["weekly", "自然周报", "周一至周日（ISO 周）"],
+                  ["monthly", "自然月报", "全月趋势与强度复盘"],
+                ] as const
+              ).map(([val, title, desc]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setGenType(val)}
+                  className={`rounded-xl border p-3 text-left transition active:scale-[0.98] ${
+                    genType === val
+                      ? "border-coral bg-coral-soft/50"
+                      : "border-slate-200 bg-white hover:border-slate-300"
+                  }`}
+                >
+                  <p className="text-xs font-bold text-ink">{title}</p>
+                  <p className="mt-0.5 text-[11px] text-ink-subtle">{desc}</p>
+                </button>
+              ))}
             </div>
           </div>
+
+          <label className="block">
+            <span className="field-label">目标日期（留空默认本周 / 本月）</span>
+            <input
+              type="date"
+              className="field-input font-mono"
+              value={genDate}
+              onChange={(e) => setGenDate(e.target.value)}
+            />
+            <span className="mt-1 block text-[11px] text-ink-subtle">
+              任意选择目标周或月内的某一天即可补生成历史周期报告；同周期将自动递增修订版号。
+            </span>
+          </label>
+
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+            <ToggleSwitch
+              checked={genNotify}
+              onChange={setGenNotify}
+              label="生成完成后同步推送飞书复盘卡"
+              description="需已在系统设置中配置飞书 Webhook 或自建应用通道"
+            />
+          </div>
         </div>
-      )}
+      </BottomSheet>
     </div>
   );
 }

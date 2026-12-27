@@ -1,0 +1,22 @@
+{
+  "name": "Chasqui · 跑步训练分析工作台",
+  "short_name": "Chasqui",
+  "description": "本地跑步数据、双轨能力评估与 AI 私教工作台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6F7F9",
+  "theme_color": "#FFFFFF",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/chasqui-avatar-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

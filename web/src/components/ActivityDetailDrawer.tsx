@@ -34,7 +34,9 @@ import {
   StatusPill,
   subtypeTone,
   type Tone,
+  useBodyScrollLock,
 } from "./UiPrimitives";
+import { navigator, useOverlayHistory } from "../lib/navigation";
 
 const ZONE_META: { label: string; name: string; fill: string; bg: string }[] = [
   { label: "Z1", name: "恢复", fill: "#94A3B8", bg: "bg-slate-100 text-slate-700" },
@@ -81,6 +83,9 @@ export default function ActivityDetailDrawer({
     onConfirm: () => void;
   } | null>(null);
 
+  const overlayId = useOverlayHistory(true, close, "activity-drawer");
+  useBodyScrollLock(true);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !confirmState) close();
@@ -121,18 +126,18 @@ export default function ActivityDetailDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-ink/45 backdrop-blur-[2px]"
+      className="fixed inset-0 z-40 flex items-end md:items-stretch justify-end bg-ink/45 backdrop-blur-[2px]"
       onClick={close}
     >
       <aside
         role="dialog"
         aria-modal="true"
         aria-label="跑步详情"
-        className="drawer-enter relative flex h-full w-full max-w-2xl flex-col bg-white shadow-drawer"
+        className="sheet-enter md:drawer-enter relative flex h-[92dvh] md:h-full w-full max-w-2xl flex-col rounded-t-3xl md:rounded-none bg-white shadow-drawer overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky Drawer Header */}
-        <div className="shrink-0 border-b border-slate-200 bg-white px-6 py-4">
+        <div className="shrink-0 border-b border-slate-200 bg-white px-4 sm:px-6 py-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -177,7 +182,13 @@ export default function ActivityDetailDrawer({
               {onOpenFullPage && (
                 <button
                   type="button"
-                  onClick={() => onOpenFullPage(id)}
+                  onClick={() => {
+                    navigator.replaceOverlayWithRoute(
+                      overlayId,
+                      `#/activities/${encodeURIComponent(id)}`
+                    );
+                    close();
+                  }}
                   className="btn-coral py-1.5 px-3 text-xs"
                 >
                   完整秒级详情
@@ -904,7 +915,7 @@ export default function ActivityDetailDrawer({
 
         {/* Sticky Drawer Footer: Single-Activity Controls */}
         {data && (
-          <div className="shrink-0 border-t border-slate-200 bg-white px-6 py-4 space-y-3">
+          <div className="shrink-0 border-t border-slate-200 bg-white px-4 sm:px-6 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <label htmlFor="drawer-subtype" className="text-xs font-semibold text-ink-muted">

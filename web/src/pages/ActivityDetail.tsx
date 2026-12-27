@@ -70,10 +70,12 @@ function precisionLabel(precision?: string): { text: string; tone: Tone } {
 export default function ActivityDetail({
   id,
   command,
+  backLabel = "跑步记录",
   onBack,
 }: {
   id: string;
   command: Command;
+  backLabel?: string;
   onBack: () => void;
 }) {
   const detail = useData<ActivityDetailModel>(`/activities/${id}`, 5000);
@@ -211,20 +213,20 @@ export default function ActivityDetail({
   const hasCadenceSeries = Boolean(series.data?.spm.some((v) => v != null));
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* Top Breadcrumb + War-Room Header */}
-      <section className="surface-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <section className="surface-card p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-muted hover:text-coral transition"
+            className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-ink-muted hover:text-coral transition"
           >
             <ArrowLeftIcon size={14} />
-            返回跑步记录
+            返回{backLabel}
           </button>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <StatusPill tone={prec.tone}>{prec.text}</StatusPill>
             <StatusPill tone={gradeTone(data.data_quality_grade)}>
               数据质量 {data.data_quality_grade}
@@ -235,9 +237,9 @@ export default function ActivityDetail({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <StatusPill tone={subtypeTone(data.run_subtype)}>
                 {SUBTYPE_LABELS[data.run_subtype] ?? data.run_subtype}
               </StatusPill>
@@ -250,37 +252,39 @@ export default function ActivityDetail({
                 {formatDateTime(data.start_time_local)}
               </span>
             </div>
-            <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-ink">{data.title}</h1>
+            <h1 className="mt-1.5 text-xl sm:text-2xl font-bold tracking-tight text-ink">
+              {data.title}
+            </h1>
           </div>
 
-          {/* Core Headline KPI Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono tabular-nums">
+          {/* Core Headline KPI Strip (Balanced 6-col Bento on mobile -> 5-col on sm+) */}
+          <div className="grid grid-cols-6 sm:grid-cols-5 gap-2 sm:gap-2.5 font-mono tabular-nums w-full lg:w-auto">
             {[
-              ["距离", `${(data.calibrated_distance_m / 1000).toFixed(2)} km`],
-              ["移动时长", formatDuration(data.moving_duration_s)],
-              ["均配速", `${formatPace(avgPaceSec)}/km`],
-              ["累计爬升", data.elevation_gain_m ? `+${Math.round(data.elevation_gain_m)} m` : "0 m"],
-              ["均心率", metrics?.avg_hr != null ? `${Math.round(metrics.avg_hr)} bpm` : "—"],
-            ].map(([label, val]) => (
+              { label: "距离", val: `${(data.calibrated_distance_m / 1000).toFixed(2)} km`, span: "col-span-2 sm:col-span-1" },
+              { label: "均配速", val: `${formatPace(avgPaceSec)}/km`, span: "col-span-2 sm:col-span-1" },
+              { label: "移动时长", val: formatDuration(data.moving_duration_s), span: "col-span-2 sm:col-span-1" },
+              { label: "均心率", val: metrics?.avg_hr != null ? `${Math.round(metrics.avg_hr)} bpm` : "—", span: "col-span-3 sm:col-span-1" },
+              { label: "累计爬升", val: data.elevation_gain_m ? `+${Math.round(data.elevation_gain_m)} m` : "0 m", span: "col-span-3 sm:col-span-1" },
+            ].map((item) => (
               <div
-                key={label}
-                className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2"
+                key={item.label}
+                className={`${item.span} rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2`}
               >
-                <span className="block font-sans text-[10px] text-ink-subtle">{label}</span>
-                <strong className="mt-0.5 block text-sm font-bold text-ink">{val}</strong>
+                <span className="block font-sans text-[10px] text-ink-subtle">{item.label}</span>
+                <strong className="mt-0.5 block text-sm font-bold text-ink">{item.val}</strong>
               </div>
             ))}
           </div>
         </div>
 
         {/* Action Strip */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+        <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
               <span>子类型</span>
               <select
                 aria-label="修正子类型"
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-ink focus:border-coral focus:outline-none"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-base sm:text-xs text-ink focus:border-coral focus:outline-none"
                 value={pendingSubtype}
                 onChange={(e) => setPendingSubtype(e.target.value)}
               >
@@ -294,7 +298,7 @@ export default function ActivityDetail({
             {pendingSubtype && pendingSubtype !== data.run_subtype && (
               <button
                 type="button"
-                className="btn-secondary py-1 px-3 text-xs"
+                className="btn-secondary min-h-[36px] sm:min-h-0 py-1 px-3 text-xs"
                 onClick={() =>
                   setConfirmState({
                     title: "更正运动子类型并重新评分？",
@@ -313,10 +317,10 @@ export default function ActivityDetail({
               </button>
             )}
 
-            <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted cursor-pointer select-none ml-1">
+            <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted cursor-pointer select-none">
               <input
                 type="checkbox"
-                className="h-3.5 w-3.5 rounded border-slate-300 accent-coral"
+                className="h-4 w-4 sm:h-3.5 sm:w-3.5 rounded border-slate-300 accent-coral"
                 checked={cascade}
                 onChange={(e) => setCascade(e.target.checked)}
               />
@@ -324,10 +328,10 @@ export default function ActivityDetail({
             </label>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             <button
               type="button"
-              className="btn-secondary py-1.5 px-3 text-xs"
+              className="btn-secondary py-2 sm:py-1.5 px-3 text-xs"
               disabled={!evaluation}
               onClick={() =>
                 command("单次跑步战报已加入飞书发件箱", () =>
@@ -340,7 +344,7 @@ export default function ActivityDetail({
             </button>
             <button
               type="button"
-              className="btn-primary py-1.5 px-3.5 text-xs"
+              className="btn-primary py-2 sm:py-1.5 px-3.5 text-xs"
               disabled={loadingPreview || ["conflict", "ignored_short"].includes(data.status)}
               onClick={() => void triggerRecalc()}
             >
@@ -352,8 +356,8 @@ export default function ActivityDetail({
       </section>
 
       {/* Band 2: FIT Telemetry Chart + Privacy-First GPS TrackMap (Synchronized Hover) */}
-      <section className={`grid grid-cols-1 ${hasGps ? "xl:grid-cols-12" : ""} gap-5`}>
-        <article className={`surface-card p-5 ${hasGps ? "xl:col-span-7" : ""}`}>
+      <section className={`grid grid-cols-1 ${hasGps ? "xl:grid-cols-12" : ""} gap-4 sm:gap-5`}>
+        <article className={`surface-card p-4 sm:p-5 ${hasGps ? "xl:col-span-7" : ""}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-road-soft text-road">
@@ -463,7 +467,7 @@ export default function ActivityDetail({
         </article>
 
         {hasGps && track.data && (
-          <div className="xl:col-span-5 flex flex-col">
+          <div className="xl:col-span-5 flex flex-col min-w-0">
             <TrackMap
               trackData={track.data}
               hoverTime={hoverTime}
@@ -474,11 +478,11 @@ export default function ActivityDetail({
       </section>
 
       {/* Band 3: AI Review + Optional Side-by-Side Version Comparison */}
-      <section className="surface-card p-5 space-y-4">
+      <section className="surface-card p-4 sm:p-5 space-y-4 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-          <div className="flex items-center gap-2">
-            <SparklesIcon size={17} className="text-coral" />
-            <div>
+          <div className="flex items-center gap-2 min-w-0">
+            <SparklesIcon size={17} className="text-coral shrink-0" />
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-ink">AI 双轨评分与私教复盘</h2>
               <p className="text-xs text-ink-subtle">
                 {versions.length > 1
@@ -489,10 +493,10 @@ export default function ActivityDetail({
           </div>
 
           {versions.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
               <select
                 aria-label="选择查阅版本"
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-ink focus:border-coral focus:outline-none"
+                className="w-full sm:w-auto max-w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-base sm:text-xs text-ink focus:border-coral focus:outline-none"
                 value={leftVersion?.scoring_run_id || ""}
                 onChange={(e) => setSelectedRunId(e.target.value)}
               >
@@ -541,7 +545,7 @@ export default function ActivityDetail({
               <span className="font-semibold text-ink">右侧对照版本：</span>
               <select
                 aria-label="选择右侧对比版本"
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-ink focus:border-coral focus:outline-none"
+                className="w-full sm:w-auto max-w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 sm:py-1 text-base sm:text-xs text-ink focus:border-coral focus:outline-none"
                 value={rightVersion.scoring_run_id}
                 onChange={(e) => setCompareRightId(e.target.value)}
               >
@@ -713,7 +717,9 @@ export default function ActivityDetail({
                       className="rounded-lg border border-slate-100 bg-slate-50 px-1.5 py-1.5 text-center"
                     >
                       <span className="block text-[10px] text-ink-subtle truncate">
-                        {ROAD_DIM_LABELS[key]?.slice(0, 2) ?? key}
+                        {key === "consistency"
+                          ? "规律"
+                          : ROAD_DIM_LABELS[key]?.slice(0, 2) ?? key}
                       </span>
                       <span className="font-mono text-xs font-bold text-ink tabular-nums">
                         {evaluation.overall_scores_update.road_five_dimensions![key].toFixed(0)}
@@ -788,9 +794,9 @@ export default function ActivityDetail({
         )}
       </section>
 
-      {/* Band 4: Enriched Per-km Splits Table (Tail Isolated) */}
+      {/* Band 4: Enriched Per-km Splits (Mobile Cards + Desktop Table, Tail Isolated) */}
       {splits.length > 0 && (
-        <section className="surface-card p-5 space-y-3">
+        <section className="surface-card p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-ink">每公里分段明细（Splits）</h2>
@@ -803,7 +809,88 @@ export default function ActivityDetail({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Splits Visual List (< sm) */}
+          <div className="sm:hidden divide-y divide-slate-100">
+            {splits.map((s) => {
+              const isPartial = Boolean(s.is_partial || s.distance_m < 980);
+              const isFastest = !isPartial && fastestPace != null && s.pace_s_km === fastestPace;
+              const isSlowest = !isPartial && slowestPace != null && s.pace_s_km === slowestPace;
+              const ratio =
+                fastestPace && slowestPace && slowestPace > fastestPace
+                  ? Math.max(
+                      22,
+                      Math.min(
+                        100,
+                        100 - ((s.pace_s_km - fastestPace) / (slowestPace - fastestPace)) * 60
+                      )
+                    )
+                  : 74;
+              return (
+                <div
+                  key={s.km}
+                  className={`py-2.5 space-y-1.5 font-mono tabular-nums ${
+                    isPartial ? "opacity-80" : ""
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-ink">KM {s.km}</span>
+                      {isPartial && (
+                        <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-sans text-[10px] text-ink-muted">
+                          尾段 {(s.distance_m / 1000).toFixed(2)}km
+                        </span>
+                      )}
+                      {isFastest && (
+                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-emerald-700">
+                          最快
+                        </span>
+                      )}
+                      {isSlowest && (
+                        <span className="rounded bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-800">
+                          最慢
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-baseline gap-2">
+                      <strong className="text-sm font-bold text-ink">
+                        {formatPace(s.pace_s_km)}/km
+                      </strong>
+                      {s.avg_hr != null && (
+                        <span className="text-xs text-coral font-semibold">
+                          {Math.round(s.avg_hr)} bpm
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <ProgressBar
+                    value={ratio}
+                    tone={
+                      isPartial
+                        ? "neutral"
+                        : isFastest
+                          ? "success"
+                          : isSlowest
+                            ? "warning"
+                            : "road"
+                    }
+                    height={6}
+                  />
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-subtle">
+                    {s.avg_gap_s_km != null && <span>GAP {formatPace(s.avg_gap_s_km)}</span>}
+                    {s.avg_cadence != null && <span>步频 {Math.round(s.avg_cadence)}</span>}
+                    {((s.elevation_gain_m ?? 0) > 0 || (s.elevation_loss_m ?? 0) > 0) && (
+                      <span>
+                        +{Math.round(s.elevation_gain_m ?? 0)}/-{Math.round(s.elevation_loss_m ?? 0)}m
+                      </span>
+                    )}
+                    {s.avg_power_w != null && <span>{Math.round(s.avg_power_w)}W</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden sm:block overflow-x-auto">
             <table className="w-full text-left text-xs font-mono tabular-nums">
               <thead>
                 <tr className="border-b border-slate-100 text-ink-subtle font-sans">
@@ -909,8 +996,8 @@ export default function ActivityDetail({
       {/* Band 5: Complete Objective Physiology & Sensor Breakdown */}
       {metrics && (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Aerobic + HR Zones */}
-          <article className="surface-card lg:col-span-6 p-5 space-y-4">
+            {/* Aerobic + HR Zones */}
+          <article className="surface-card lg:col-span-6 p-4 sm:p-5 space-y-4 min-w-0">
             <h2 className="text-sm font-bold text-ink">有氧效率与心率区间</h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {[
@@ -983,7 +1070,7 @@ export default function ActivityDetail({
           </article>
 
           {/* Power, Running Form & Trail Terrain */}
-          <article className="surface-card lg:col-span-6 p-5 space-y-4">
+          <article className="surface-card lg:col-span-6 p-4 sm:p-5 space-y-4 min-w-0">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-ink">功率、跑姿动力学与地形</h2>
               {metrics.device_product && (

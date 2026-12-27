@@ -226,11 +226,11 @@ export default function Dashboard({
   const totalRangeClimb = volumeBuckets.reduce((s, b) => s + b.elevation_gain_m, 0);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* Row 1: Editorial Hero Band — Road Ability + Trail Ability + Training Load */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4">
         {/* Road Ability Hero */}
-        <article className="surface-card lg:col-span-5 p-5 flex flex-col justify-between relative overflow-hidden">
+        <article className="surface-card lg:col-span-5 p-4 sm:p-5 flex flex-col justify-between relative overflow-hidden">
           <div>
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -279,13 +279,17 @@ export default function Dashboard({
             </div>
 
             {latest?.road_five_dimensions ? (
-              <div className="mt-4 grid grid-cols-5 gap-1.5">
+              <div className="mt-4 grid grid-cols-5 gap-1 sm:gap-1.5">
                 {ROAD_DIM_KEYS.map((key) => {
                   const val = latest.road_five_dimensions![key];
+                  const shortName =
+                    key === "consistency"
+                      ? "规律"
+                      : ROAD_DIM_LABELS[key]?.slice(0, 2) ?? key;
                   return (
-                    <div key={key} className="rounded-xl bg-slate-50 px-2 py-2 border border-slate-100">
+                    <div key={key} className="rounded-xl bg-slate-50 px-1.5 sm:px-2 py-2 border border-slate-100 min-w-0">
                       <span className="block text-[10px] text-ink-subtle truncate">
-                        {ROAD_DIM_LABELS[key]?.slice(0, 2) ?? key}
+                        {shortName}
                       </span>
                       <span className="mt-0.5 block font-mono text-xs font-bold text-ink tabular-nums">
                         {val.toFixed(0)}
@@ -303,7 +307,7 @@ export default function Dashboard({
           </div>
 
           {latest?.estimated_race_times && (
-            <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-4 gap-2 text-center">
+            <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
               {(
                 [
                   ["5K", latest.estimated_race_times["5k"]],
@@ -312,9 +316,11 @@ export default function Dashboard({
                   ["全马", latest.estimated_race_times.marathon],
                 ] as const
               ).map(([label, val]) => (
-                <div key={label} className="rounded-lg bg-slate-50/90 px-2 py-1.5">
-                  <span className="block text-[10px] text-ink-subtle">{label}</span>
-                  <span className="font-mono text-xs font-bold text-ink tabular-nums">{val}</span>
+                <div key={label} className="rounded-xl bg-slate-50/90 px-2.5 py-2 sm:px-2 sm:py-1.5">
+                  <span className="block text-[10px] text-ink-subtle">{label} 完赛预估</span>
+                  <span className="mt-0.5 block font-mono text-xs font-bold text-ink tabular-nums whitespace-nowrap">
+                    {val}
+                  </span>
                 </div>
               ))}
             </div>
@@ -322,7 +328,7 @@ export default function Dashboard({
         </article>
 
         {/* Trail Ability Hero */}
-        <article className="surface-card lg:col-span-4 p-5 flex flex-col justify-between">
+        <article className="surface-card lg:col-span-4 p-4 sm:p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -395,7 +401,7 @@ export default function Dashboard({
         </article>
 
         {/* Training Load & Readiness Hero */}
-        <article className="surface-card lg:col-span-3 p-5 flex flex-col justify-between bg-gradient-to-b from-white to-slate-50/60">
+        <article className="surface-card lg:col-span-3 p-4 sm:p-5 flex flex-col justify-between bg-gradient-to-b from-white to-slate-50/60">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -410,23 +416,23 @@ export default function Dashboard({
             </div>
 
             {currentLoad ? (
-              <div className="mt-4 grid grid-cols-2 gap-2.5 font-mono tabular-nums">
+              <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2 font-mono tabular-nums">
                 <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
                   <span className="block font-sans text-[10px] text-ink-subtle">长期体能 CTL</span>
-                  <strong className="mt-0.5 block text-xl font-bold text-road">
+                  <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-road">
                     {currentLoad.ctl.toFixed(1)}
                   </strong>
                 </div>
                 <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
                   <span className="block font-sans text-[10px] text-ink-subtle">短期疲劳 ATL</span>
-                  <strong className="mt-0.5 block text-xl font-bold text-coral">
+                  <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-coral">
                     {currentLoad.atl.toFixed(1)}
                   </strong>
                 </div>
                 <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
                   <span className="block font-sans text-[10px] text-ink-subtle">竞技状态 TSB</span>
                   <strong
-                    className={`mt-0.5 block text-xl font-bold ${
+                    className={`mt-0.5 block text-lg sm:text-xl font-bold ${
                       currentLoad.tsb >= 0 ? "text-emerald-600" : "text-amber-600"
                     }`}
                   >
@@ -436,7 +442,7 @@ export default function Dashboard({
                 </div>
                 <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
                   <span className="block font-sans text-[10px] text-ink-subtle">急慢负荷比 ACWR</span>
-                  <strong className="mt-0.5 block text-xl font-bold text-ink">
+                  <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-ink">
                     {currentLoad.acwr != null ? currentLoad.acwr.toFixed(2) : "—"}
                   </strong>
                 </div>
@@ -465,8 +471,8 @@ export default function Dashboard({
       </section>
 
       {/* Row 2: Five-Dimension Radar + Evolution Curve */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <article className="surface-card lg:col-span-5 p-5 flex flex-col justify-between">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+        <article className="surface-card lg:col-span-5 p-4 sm:p-5 flex flex-col justify-between">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm font-bold text-ink">五维能力雷达图</h3>
@@ -505,7 +511,7 @@ export default function Dashboard({
           )}
         </article>
 
-        <article className="surface-card lg:col-span-7 p-5 flex flex-col justify-between">
+        <article className="surface-card lg:col-span-7 p-4 sm:p-5 flex flex-col justify-between">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm font-bold text-ink">路跑 / 越野能力演进曲线</h3>
@@ -518,7 +524,7 @@ export default function Dashboard({
               {data && data.published_runs.length > 1 && (
                 <select
                   aria-label="叠加历史发布版本曲线"
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-ink focus:border-coral focus:outline-none"
+                  className="max-w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-ink focus:border-coral focus:outline-none"
                   value={compareRunId}
                   onChange={(e) => setCompareRunId(e.target.value)}
                 >
@@ -578,8 +584,8 @@ export default function Dashboard({
       </section>
 
       {/* Row 3: Volume & Climb + Training Load Curve */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <article className="surface-card lg:col-span-6 p-5">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+        <article className="surface-card lg:col-span-6 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm font-bold text-ink">
@@ -618,7 +624,7 @@ export default function Dashboard({
           <VolumeClimbChart buckets={volumeBuckets} />
         </article>
 
-        <article className="surface-card lg:col-span-6 p-5">
+        <article className="surface-card lg:col-span-6 p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm font-bold text-ink">训练负荷走势（CTL / ATL / TSB）</h3>
@@ -640,9 +646,9 @@ export default function Dashboard({
       </section>
 
       {/* Row 4: Upcoming Race Goals + Recent 8 Runs */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
         {/* Goals Countdown */}
-        <article className="surface-card lg:col-span-4 p-5 space-y-3.5">
+        <article className="surface-card lg:col-span-4 p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CalendarIcon size={16} className="text-coral" />
@@ -709,7 +715,7 @@ export default function Dashboard({
 
         {/* Recent 8 Activities Feed */}
         <article className="surface-card lg:col-span-8 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center justify-between border-b border-slate-100 px-4 sm:px-5 py-3.5 sm:py-4">
             <div>
               <h3 className="text-sm font-bold text-ink">最近跑步动态</h3>
               <p className="text-xs text-ink-subtle">点击任意记录直达秒级曲线、GPS 轨迹与双轨复盘详情页</p>
@@ -717,7 +723,7 @@ export default function Dashboard({
             <button
               type="button"
               onClick={() => onNavigateHash("#/activities")}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-coral hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-coral hover:underline shrink-0"
             >
               全部记录
               <ChevronRightIcon size={14} />
@@ -735,11 +741,11 @@ export default function Dashboard({
                   key={item.activity_id}
                   type="button"
                   onClick={() => onNavigateHash(`#/activities/${item.activity_id}`)}
-                  className="group w-full px-5 py-3.5 text-left transition hover:bg-slate-50/90 flex flex-wrap items-center justify-between gap-3"
+                  className="group w-full px-4 sm:px-5 py-3.5 text-left transition hover:bg-slate-50/90 active:bg-slate-100/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-ink group-hover:text-coral transition truncate">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                      <span className="text-sm font-bold text-ink group-hover:text-coral transition truncate max-w-full">
                         {item.title}
                       </span>
                       <StatusPill tone={subtypeTone(item.run_subtype)}>
@@ -752,9 +758,9 @@ export default function Dashboard({
                       )}
                     </div>
                     {item.headline && (
-                      <p className="mt-1 text-xs text-ink-muted truncate">{item.headline}</p>
+                      <p className="mt-1 text-xs text-ink-muted line-clamp-1">{item.headline}</p>
                     )}
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-ink-subtle tabular-nums">
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-ink-subtle tabular-nums">
                       <span>{formatDateTime(item.start_time_local)}</span>
                       <span>·</span>
                       <strong className="text-ink">
@@ -773,7 +779,7 @@ export default function Dashboard({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                     {item.single_ability_score != null ? (
                       <div className="flex items-center gap-1.5 font-mono tabular-nums">
                         <StatusPill tone="road">
@@ -788,9 +794,13 @@ export default function Dashboard({
                         {STATES[item.status] ?? item.status}
                       </StatusPill>
                     )}
+                    <ChevronRightIcon
+                      size={16}
+                      className="sm:hidden text-slate-300 group-hover:text-coral transition"
+                    />
                     <ExternalLinkIcon
                       size={14}
-                      className="text-slate-300 group-hover:text-coral transition"
+                      className="hidden sm:block text-slate-300 group-hover:text-coral transition"
                     />
                   </div>
                 </button>

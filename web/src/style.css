@@ -9,6 +9,23 @@
     color: #16202A;
     background-color: #F6F7F9;
     font-synthesis: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    overscroll-behavior-y: none;
+  }
+
+  body {
+    overflow-x: clip;
+    touch-action: manipulation;
+  }
+
+  select {
+    max-width: 100%;
+  }
+
+  body.sheet-scroll-lock {
+    overflow: hidden;
+    overscroll-behavior: contain;
   }
 
   .tabular-nums {
@@ -21,8 +38,9 @@
     @apply bg-white border border-slate-200/90 rounded-2xl shadow-card;
   }
 
+  /* 16px on mobile prevents iOS Safari auto-zoom on focus; 14px on sm+ */
   .field-input {
-    @apply w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-ink
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-base sm:text-sm text-ink
       placeholder:text-slate-400 transition
       hover:border-slate-300
       focus:border-coral focus:outline-none focus:ring-2 focus:ring-coral/15
@@ -34,37 +52,59 @@
   }
 
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-white
-      transition hover:bg-ink-soft active:scale-[0.99]
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-ink px-4 py-2.5 sm:py-2 text-sm font-semibold text-white
+      min-h-[42px] sm:min-h-0 transition hover:bg-ink-soft active:scale-[0.98]
       focus:outline-none focus:ring-2 focus:ring-ink/20
       disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100;
   }
 
   .btn-coral {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-coral px-4 py-2 text-sm font-semibold text-white
-      transition hover:bg-coral-hover active:scale-[0.99]
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-coral px-4 py-2.5 sm:py-2 text-sm font-semibold text-white
+      min-h-[42px] sm:min-h-0 transition hover:bg-coral-hover active:scale-[0.98]
       focus:outline-none focus:ring-2 focus:ring-coral/30
       disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-ink
-      transition hover:bg-slate-50 hover:border-slate-300 active:scale-[0.99]
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 sm:py-2 text-sm font-medium text-ink
+      min-h-[42px] sm:min-h-0 transition hover:bg-slate-50 hover:border-slate-300 active:scale-[0.98]
       focus:outline-none focus:ring-2 focus:ring-slate-300/60
       disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100;
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-medium text-rose-700
-      transition hover:bg-rose-100 hover:border-rose-300 active:scale-[0.99]
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 sm:py-2 text-sm font-medium text-rose-700
+      min-h-[42px] sm:min-h-0 transition hover:bg-rose-100 hover:border-rose-300 active:scale-[0.98]
       disabled:opacity-45 disabled:cursor-not-allowed;
   }
 
   .btn-ghost {
     @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-600
-      transition hover:bg-slate-100 hover:text-ink
+      transition hover:bg-slate-100 hover:text-ink active:scale-[0.98]
       disabled:opacity-45 disabled:cursor-not-allowed;
   }
+}
+
+/* Safe-area spacing utilities (iOS home indicator & notch) */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-tabbar {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.bottom-above-tabbar {
+  bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Hide scrollbars on horizontal pill strips while keeping smooth touch momentum */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Subtle custom scrollbars for terminal & drawer */
@@ -114,4 +154,43 @@
 
 .drawer-enter {
   animation: slideInRight 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes sheetUp {
+  from {
+    transform: translateY(28px);
+    opacity: 0.5;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.sheet-enter {
+  animation: sheetUp 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0.6;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: pageFadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-enter,
+  .sheet-enter,
+  .page-enter,
+  .animate-pulse-dot {
+    animation: none;
+  }
 }

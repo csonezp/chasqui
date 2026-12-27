@@ -94,6 +94,9 @@ export default function SyncCenter({
   const [recalibrateFit, setRecalibrateFit] = useState(false);
   const [replayStartDate, setReplayStartDate] = useState("");
 
+  // Mobile section switcher (< lg) to avoid 6000px endless scroll while keeping all 5 bands visible on desktop
+  const [mobileSection, setMobileSection] = useState<"import" | "tasks" | "policy">("import");
+
   // Task & SSE state
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [taskFilter, setTaskFilter] = useState<"all" | "active" | "issue">("all");
@@ -221,11 +224,98 @@ export default function SyncCenter({
   });
 
   const activeProviderLabel = boot?.provider ? PROVIDER_META[boot.provider].label : "—";
+  const runningTasksCount = (tasks.data ?? []).filter((t) => ACTIVE_TASK_STATES.has(t.status)).length;
+  const issueTasksCount = (tasks.data ?? []).filter((t) => RESUMABLE_TASK_STATES.has(t.status)).length;
+  const liveBannerTask = (tasks.data ?? []).find(
+    (t) => ACTIVE_TASK_STATES.has(t.status) || RESUMABLE_TASK_STATES.has(t.status)
+  );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
+      {/* Mobile Section Switcher (< lg) */}
+      <div className="lg:hidden sticky top-14 z-20 -mx-3.5 px-3.5 py-2 bg-canvas/95 backdrop-blur-md border-b border-slate-200/70 space-y-2">
+        <div
+          role="tablist"
+          aria-label="同步中心分区"
+          className="grid grid-cols-3 rounded-xl bg-slate-200/70 p-1 text-xs font-medium"
+        >
+          {(
+            [
+              ["import", "导入与授权", 0],
+              ["tasks", "任务与日志", runningTasksCount || issueTasksCount],
+              ["policy", "重评与策略", 0],
+            ] as const
+          ).map(([key, label, badge]) => {
+            const active = mobileSection === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobileSection(key)}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 transition ${
+                  active
+                    ? "bg-white text-ink font-bold shadow-card"
+                    : "text-ink-muted"
+                }`}
+              >
+                <span>{label}</span>
+                {badge > 0 && (
+                  <span
+                    className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold text-white ${
+                      runningTasksCount > 0 ? "bg-coral" : "bg-amber-500"
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Always-accessible live task banner when viewing other sections on mobile */}
+        {liveBannerTask && mobileSection !== "tasks" && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTaskId(liveBannerTask.task_id);
+              setMobileSection("tasks");
+            }}
+            className="w-full rounded-xl border border-coral-border bg-white px-3 py-2 flex items-center justify-between gap-2 text-left shadow-card active:scale-[0.99]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`h-2 w-2 rounded-full shrink-0 ${
+                    ACTIVE_TASK_STATES.has(liveBannerTask.status)
+                      ? "bg-coral animate-pulse-dot"
+                      : "bg-amber-500"
+                  }`}
+                />
+                <span className="text-xs font-bold text-ink truncate">
+                  {TASK_TYPE_LABELS[liveBannerTask.task_type] ?? liveBannerTask.task_type}
+                </span>
+                <span className="font-mono text-[11px] text-ink-subtle tabular-nums shrink-0">
+                  {liveBannerTask.processed_items}/{liveBannerTask.total_items || "?"}
+                </span>
+              </div>
+              <p className="text-[11px] text-ink-muted truncate mt-0.5">
+                {liveBannerTask.current_message}
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-coral shrink-0">查看日志 ›</span>
+          </button>
+        )}
+      </div>
+
       {/* Band 1: Garmin Auth + Historical Backfill */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div
+        className={`grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 ${
+          mobileSection === "import" ? "grid" : "hidden lg:grid"
+        }`}
+      >
         {/* Card 1: Garmin CN Auth */}
         <article className="surface-card p-5 flex flex-col justify-between">
           <div>
@@ -696,7 +786,11 @@ export default function SyncCenter({
 
       {/* Band 2: Published Initial Baseline Report (if present) */}
       {boot?.baseline && (
-        <section className="surface-card overflow-hidden border-coral-border/80">
+        <section
+          className={`surface-card overflow-hidden border-coral-border/80 ${
+            mobileSection === "import" ? "block" : "hidden lg:block"
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-coral-soft/80 to-white px-5 py-3 border-b border-coral-border/40">
             <div className="flex items-center gap-2">
               <SparklesIcon size={16} className="text-coral" />
@@ -729,7 +823,11 @@ export default function SyncCenter({
       )}
 
       {/* Band 3: Background Tasks Queue & Live SSE Terminal Console */}
-      <section className="surface-card overflow-hidden">
+      <section
+        className={`surface-card overflow-hidden ${
+          mobileSection === "tasks" ? "block" : "hidden lg:block"
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-ink text-white">
@@ -775,7 +873,7 @@ export default function SyncCenter({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
           {/* Task list column */}
-          <div className="lg:col-span-5 max-h-[380px] overflow-y-auto thin-scroll p-3 space-y-1.5">
+          <div className="lg:col-span-5 max-h-[260px] lg:max-h-[380px] overflow-y-auto thin-scroll p-3 space-y-1.5">
             {filteredTasks.length === 0 ? (
               <EmptyState
                 icon={<ClockIcon size={20} />}
@@ -1016,7 +1114,11 @@ export default function SyncCenter({
       </section>
 
       {/* Band 4: Replay Studio + Daily Sync Policy */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div
+        className={`grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 ${
+          mobileSection === "policy" ? "grid" : "hidden lg:grid"
+        }`}
+      >
         {/* Replay Studio */}
         <section className="surface-card p-5 space-y-4">
           <div className="flex items-start justify-between gap-2">
@@ -1189,7 +1291,11 @@ export default function SyncCenter({
       </div>
 
       {/* Band 5: Feishu Notification Outbox */}
-      <section className="surface-card overflow-hidden">
+      <section
+        className={`surface-card overflow-hidden ${
+          mobileSection === "policy" ? "block" : "hidden lg:block"
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-100 text-ink">
@@ -1215,7 +1321,70 @@ export default function SyncCenter({
               description="在系统设置配置飞书渠道后，测试卡、单次战报与基线汇总的投递状态将实时显示在此。"
             />
           ) : (
-            <div className="overflow-x-auto">
+            <>
+              {/* Mobile Outbox Cards (< md) */}
+              <div className="md:hidden space-y-2.5">
+                {outbox.data.map((row) => (
+                  <div
+                    key={row.id}
+                    className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-ink">
+                        {CARD_TYPE_LABELS[row.card_type] ?? row.card_type}
+                      </span>
+                      <StatusPill tone={statusTone(row.status)} dot>
+                        {STATES[row.status] ?? row.status}
+                      </StatusPill>
+                    </div>
+                    <div className="flex items-center justify-between font-mono text-[11px] text-ink-subtle tabular-nums">
+                      <span>{formatDateTime(row.created_at) || formatTimeOnly(row.sent_at)}</span>
+                      <span>重试 {row.attempt_count ?? 0} 次</span>
+                    </div>
+                    {(row.last_error || row.sent_at) && (
+                      <p className="text-[11px] text-ink-muted leading-relaxed break-words">
+                        {row.last_error || `送达于 ${formatDateTime(row.sent_at)}`}
+                      </p>
+                    )}
+                    {["failed", "uncertain"].includes(row.status) && (
+                      <button
+                        type="button"
+                        className="btn-secondary w-full py-2 text-xs"
+                        onClick={() => {
+                          if (row.status === "uncertain") {
+                            setConfirmState({
+                              title: "确认手动补发该条飞书通知？",
+                              description:
+                                "上次 Webhook 请求发生超时，飞书可能已经收到该卡片。请先在飞书群内确认未收到，再点击补发以避免重复刷屏。",
+                              confirmLabel: "确认未收到并补发",
+                              danger: true,
+                              onConfirm: () => {
+                                setConfirmState(null);
+                                void command("已加入补发队列", () =>
+                                  api(`/notifications/${row.id}/resend`, "POST", {
+                                    confirmed: true,
+                                  })
+                                );
+                              },
+                            });
+                          } else {
+                            void command("已加入补发队列", () =>
+                              api(`/notifications/${row.id}/resend`, "POST", {
+                                confirmed: true,
+                              })
+                            );
+                          }
+                        }}
+                      >
+                        手动补发通知
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Outbox Table (>= md) */}
+              <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 text-ink-subtle">
@@ -1288,7 +1457,8 @@ export default function SyncCenter({
                   ))}
                 </tbody>
               </table>
-            </div>
+              </div>
+            </>
           )}
         </div>
       </section>

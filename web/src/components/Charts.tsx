@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart, RadarChart, ScatterChart } from "echarts/charts";
 import {
@@ -43,13 +43,14 @@ echarts.use([
 
 const TOOLTIP_BASE = {
   renderMode: "richText" as const,
+  confine: true,
   backgroundColor: "rgba(22, 32, 42, 0.94)",
   borderColor: "#334155",
   borderWidth: 1,
   padding: [8, 12],
   textStyle: {
     color: "#F8FAFC",
-    fontSize: 12,
+    fontSize: 11,
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
   },
 };
@@ -58,15 +59,19 @@ function EChartCanvas({
   option,
   className = "h-72 w-full",
   onInit,
+  onNarrowChange,
 }: {
   option: Record<string, unknown>;
   className?: string;
   onInit?: (chart: echarts.ECharts) => () => void;
+  onNarrowChange?: (narrow: boolean) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const onInitRef = useRef(onInit);
   onInitRef.current = onInit;
+  const onNarrowRef = useRef(onNarrowChange);
+  onNarrowRef.current = onNarrowChange;
 
   useEffect(() => {
     const el = hostRef.current;
@@ -75,7 +80,20 @@ function EChartCanvas({
     chartRef.current = chart;
     const cleanupEvents = onInitRef.current?.(chart);
 
-    const observer = new ResizeObserver(() => {
+    let lastNarrow: boolean | null = null;
+    const checkWidth = (w: number) => {
+      if (w <= 0) return;
+      const narrow = w < 440;
+      if (narrow !== lastNarrow) {
+        lastNarrow = narrow;
+        onNarrowRef.current?.(narrow);
+      }
+    };
+    checkWidth(el.clientWidth);
+
+    const observer = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? el.clientWidth;
+      checkWidth(w);
       chart.resize();
     });
     observer.observe(el);
@@ -107,6 +125,10 @@ export function AbilityRadarChart({
   showPrevious: boolean;
   previousDate?: string | null;
 }) {
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 460
+  );
+
   const option = useMemo(() => {
     const curVals = ROAD_DIM_KEYS.map((k) => Number((current[k] ?? 0).toFixed(1)));
     const seriesData: Record<string, unknown>[] = [
@@ -143,13 +165,14 @@ export function AbilityRadarChart({
         textStyle: { color: "#52606D", fontSize: 11 },
       },
       radar: {
-        radius: "66%",
-        center: ["50%", "47%"],
+        radius: isNarrow ? "56%" : "66%",
+        center: ["50%", "46%"],
         splitNumber: 4,
         indicator: ROAD_DIM_KEYS.map((k) => ({ name: ROAD_DIM_LABELS[k] ?? k, max: 100 })),
+        axisNameGap: isNarrow ? 8 : 12,
         axisName: {
           color: "#2D3B48",
-          fontSize: 11,
+          fontSize: isNarrow ? 10 : 11,
           fontWeight: 600,
         },
         splitLine: { lineStyle: { color: "#E2E8F0" } },
@@ -158,9 +181,15 @@ export function AbilityRadarChart({
       },
       series: [{ type: "radar", data: seriesData }],
     };
-  }, [current, previous, showPrevious, previousDate]);
+  }, [current, previous, showPrevious, previousDate, isNarrow]);
 
-  return <EChartCanvas option={option} className="h-[270px] w-full" />;
+  return (
+    <EChartCanvas
+      option={option}
+      className="h-[240px] sm:h-[270px] w-full"
+      onNarrowChange={setIsNarrow}
+    />
+  );
 }
 
 // 2. Road & Trail Ability Evolution Line + Scatter Chart
@@ -173,6 +202,9 @@ export function AbilityEvolutionChart({
   compareEvolution?: CompareEvolutionPoint[];
   onSelectActivity?: (activityId: string) => void;
 }) {
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 460
+  );
   const onSelectRef = useRef(onSelectActivity);
   onSelectRef.current = onSelectActivity;
   const evolutionRef = useRef(evolution);
@@ -261,33 +293,36 @@ export function AbilityEvolutionChart({
         },
       },
       legend: {
+        type: "scroll",
         top: 0,
+        left: isNarrow ? 0 : undefined,
         right: 4,
-        itemWidth: 12,
+        itemWidth: 10,
         itemHeight: 8,
-        textStyle: { color: "#52606D", fontSize: 11 },
+        textStyle: { color: "#52606D", fontSize: isNarrow ? 10 : 11 },
       },
-      grid: { top: 34, left: 38, right: 16, bottom: 26 },
+      grid: { top: 34, left: isNarrow ? 32 : 38, right: isNarrow ? 10 : 16, bottom: 24 },
       xAxis: {
         type: "category",
         data: labels,
         axisLine: { lineStyle: { color: "#E2E8F0" } },
-        axisLabel: { color: "#7B8794", fontSize: 11 },
+        axisLabel: { color: "#7B8794", fontSize: isNarrow ? 10 : 11 },
       },
       yAxis: {
         type: "value",
         scale: true,
         splitLine: { lineStyle: { color: "#F1F5F9" } },
-        axisLabel: { color: "#7B8794", fontSize: 11 },
+        axisLabel: { color: "#7B8794", fontSize: isNarrow ? 10 : 11 },
       },
       series,
     };
-  }, [evolution, compareEvolution]);
+  }, [evolution, compareEvolution, isNarrow]);
 
   return (
     <EChartCanvas
       option={option}
-      className="h-[270px] w-full"
+      className="h-[235px] sm:h-[270px] w-full"
+      onNarrowChange={setIsNarrow}
       onInit={(chart) => {
         const handler = (params: { dataIndex?: number }) => {
           if (params.dataIndex == null) return;
@@ -303,6 +338,10 @@ export function AbilityEvolutionChart({
 
 // 3. Volume (km) & Elevation Gain (m) Dual-Axis Chart
 export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 460
+  );
+
   const option = useMemo(() => {
     const hasClimb = buckets.some((b) => b.elevation_gain_m > 0);
     return {
@@ -323,13 +362,19 @@ export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
         },
       },
       legend: {
+        type: "scroll",
         top: 0,
         left: "center",
-        itemWidth: 12,
+        itemWidth: 10,
         itemHeight: 8,
-        textStyle: { color: "#52606D", fontSize: 11 },
+        textStyle: { color: "#52606D", fontSize: isNarrow ? 10 : 11 },
       },
-      grid: { top: 44, left: 40, right: hasClimb ? 48 : 16, bottom: 26 },
+      grid: {
+        top: 42,
+        left: isNarrow ? 34 : 40,
+        right: hasClimb ? (isNarrow ? 38 : 48) : 14,
+        bottom: 24,
+      },
       xAxis: {
         type: "category",
         data: buckets.map((b) => b.label),
@@ -360,7 +405,7 @@ export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
         {
           name: "跑量 (km)",
           type: "bar",
-          barMaxWidth: 20,
+          barMaxWidth: isNarrow ? 14 : 20,
           itemStyle: {
             borderRadius: [5, 5, 0, 0],
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
@@ -386,13 +431,23 @@ export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
           : []),
       ],
     };
-  }, [buckets]);
+  }, [buckets, isNarrow]);
 
-  return <EChartCanvas option={option} className="h-[248px] w-full" />;
+  return (
+    <EChartCanvas
+      option={option}
+      className="h-[225px] sm:h-[248px] w-full"
+      onNarrowChange={setIsNarrow}
+    />
+  );
 }
 
 // 4. Training Load (CTL / ATL / TSB) Curve
 export function TrainingLoadChart({ curve }: { curve: LoadPoint[] }) {
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 460
+  );
+
   const option = useMemo(() => {
     return {
       tooltip: {
@@ -412,13 +467,15 @@ export function TrainingLoadChart({ curve }: { curve: LoadPoint[] }) {
         },
       },
       legend: {
+        type: "scroll",
         top: 0,
+        left: isNarrow ? 0 : undefined,
         right: 4,
-        itemWidth: 12,
+        itemWidth: 10,
         itemHeight: 8,
-        textStyle: { color: "#52606D", fontSize: 11 },
+        textStyle: { color: "#52606D", fontSize: isNarrow ? 10 : 11 },
       },
-      grid: { top: 34, left: 38, right: 16, bottom: 26 },
+      grid: { top: 34, left: isNarrow ? 32 : 38, right: isNarrow ? 10 : 16, bottom: 24 },
       xAxis: {
         type: "category",
         data: curve.map((p) => p.date.slice(5)),
@@ -467,9 +524,15 @@ export function TrainingLoadChart({ curve }: { curve: LoadPoint[] }) {
         },
       ],
     };
-  }, [curve]);
+  }, [curve, isNarrow]);
 
-  return <EChartCanvas option={option} className="h-[248px] w-full" />;
+  return (
+    <EChartCanvas
+      option={option}
+      className="h-[225px] sm:h-[248px] w-full"
+      onNarrowChange={setIsNarrow}
+    />
+  );
 }
 
 // 5. Synchronized Multi-Panel FIT Telemetry Chart (Pace/GAP + HR Zones/Masked + Elevation + Zoom-to-1Hz)
@@ -488,6 +551,9 @@ export function FitTelemetryChart({
   onHoverTime?: (t: number | null) => void;
   onZoomRange?: (startS: number, endS: number) => void;
 }) {
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 520
+  );
   const seriesRef = useRef(series);
   seriesRef.current = series;
   const hoverRef = useRef(onHoverTime);
@@ -514,8 +580,12 @@ export function FitTelemetryChart({
 
     const paceValues = paceMode === "gap" ? series.gap_s_km : series.pace_s_km;
     const validPaces = paceValues.filter((v): v is number => v != null && Number.isFinite(v));
-    const paceMin = validPaces.length ? Math.max(150, Math.floor((Math.min(...validPaces) - 15) / 10) * 10) : 240;
-    const paceMax = validPaces.length ? Math.min(900, Math.ceil((Math.max(...validPaces) + 20) / 10) * 10) : 480;
+    const paceMin = validPaces.length
+      ? Math.max(150, Math.floor((Math.min(...validPaces) - 15) / 10) * 10)
+      : 240;
+    const paceMax = validPaces.length
+      ? Math.min(900, Math.ceil((Math.max(...validPaces) + 20) / 10) * 10)
+      : 480;
 
     // Build masked HR contiguous markArea bands
     const hrMaskAreas: [{ xAxis: number }, { xAxis: number }][] = [];
@@ -533,7 +603,8 @@ export function FitTelemetryChart({
     }
 
     // Build HR Zone subtle horizontal bands
-    const bounds = series.hr_zone_bounds?.length === 4 ? series.hr_zone_bounds : [135, 148, 161, 174];
+    const bounds =
+      series.hr_zone_bounds?.length === 4 ? series.hr_zone_bounds : [135, 148, 161, 174];
     const hrZoneAreas = [
       [{ yAxis: 80, itemStyle: { color: "rgba(148, 163, 184, 0.06)" } }, { yAxis: bounds[0] }],
       [{ yAxis: bounds[0], itemStyle: { color: "rgba(59, 130, 246, 0.06)" } }, { yAxis: bounds[1] }],
@@ -548,25 +619,27 @@ export function FitTelemetryChart({
     const yAxes: Record<string, unknown>[] = [];
     const chartSeries: Record<string, unknown>[] = [];
 
-    // Dynamic vertical layout for 1, 2, or 3 stacked panels (generous vertical separation for Y-axis titles)
+    const leftPad = isNarrow ? 44 : 58;
+    const rightPad = hasOverlay ? (isNarrow ? 38 : 50) : isNarrow ? 10 : 18;
+
     const panelSpecs: { top: string; height: string }[] =
       panelCount === 3
         ? [
-            { top: "7%", height: "24%" },
-            { top: "39%", height: "22%" },
-            { top: "69%", height: "16%" },
+            { top: "7%", height: "23%" },
+            { top: "38%", height: "21%" },
+            { top: "67%", height: "16%" },
           ]
         : panelCount === 2
           ? [
-              { top: "8%", height: "38%" },
-              { top: "54%", height: "31%" },
+              { top: "8%", height: "37%" },
+              { top: "53%", height: "30%" },
             ]
-          : [{ top: "8%", height: "76%" }];
+          : [{ top: "8%", height: "74%" }];
 
     let gIdx = 0;
 
     // Panel 0: Pace / GAP (+ optional Power or Cadence right Y-axis)
-    grids.push({ left: 58, right: hasOverlay ? 50 : 18, ...panelSpecs[gIdx] });
+    grids.push({ left: leftPad, right: rightPad, ...panelSpecs[gIdx] });
     xAxes.push({
       type: "category",
       gridIndex: gIdx,
@@ -639,7 +712,7 @@ export function FitTelemetryChart({
     // Panel 1: Heart Rate + Z1-Z5 bands + hr_masked grey sections
     if (hasHr) {
       const isLast = !hasAlt;
-      grids.push({ left: 58, right: hasOverlay ? 50 : 18, ...panelSpecs[gIdx] });
+      grids.push({ left: leftPad, right: rightPad, ...panelSpecs[gIdx] });
       xAxes.push({
         type: "category",
         gridIndex: gIdx,
@@ -651,15 +724,19 @@ export function FitTelemetryChart({
       });
       const hrYAxisIdx = yAxes.length;
       const validHr = series.hr.filter((v): v is number => v != null && Number.isFinite(v));
-      const hrMin = validHr.length ? Math.max(70, Math.floor((Math.min(...validHr) - 10) / 5) * 5) : 100;
-      const hrMax = validHr.length ? Math.min(220, Math.ceil((Math.max(...validHr) + 8) / 5) * 5) : 195;
+      const hrMin = validHr.length
+        ? Math.max(70, Math.floor((Math.min(...validHr) - 10) / 5) * 5)
+        : 100;
+      const hrMax = validHr.length
+        ? Math.min(220, Math.ceil((Math.max(...validHr) + 8) / 5) * 5)
+        : 195;
       yAxes.push({
         type: "value",
         gridIndex: gIdx,
         min: hrMin,
         max: hrMax,
         splitNumber: 3,
-        name: "心率 bpm",
+        name: isNarrow ? "心率" : "心率 bpm",
         nameGap: 8,
         nameTextStyle: { color: "#E85D3F", fontSize: 10, fontWeight: 600, align: "right" },
         splitLine: { lineStyle: { color: "#F1F5F9" } },
@@ -692,7 +769,7 @@ export function FitTelemetryChart({
 
     // Panel 2: Elevation Profile
     if (hasAlt) {
-      grids.push({ left: 58, right: hasOverlay ? 50 : 18, ...panelSpecs[gIdx] });
+      grids.push({ left: leftPad, right: rightPad, ...panelSpecs[gIdx] });
       xAxes.push({
         type: "category",
         gridIndex: gIdx,
@@ -707,7 +784,7 @@ export function FitTelemetryChart({
         gridIndex: gIdx,
         scale: true,
         splitNumber: 2,
-        name: "海拔 m",
+        name: isNarrow ? "海拔" : "海拔 m",
         nameGap: 8,
         nameTextStyle: { color: "#0D9488", fontSize: 10, fontWeight: 600, align: "right" },
         splitLine: { lineStyle: { color: "#F1F5F9" } },
@@ -734,6 +811,28 @@ export function FitTelemetryChart({
     }
 
     const allXIndices = xAxes.map((_, idx) => idx);
+    const dataZoom: Record<string, unknown>[] = [
+      {
+        type: "slider",
+        xAxisIndex: allXIndices,
+        bottom: 4,
+        height: isNarrow ? 28 : 22,
+        borderColor: "#E2E8F0",
+        fillerColor: "rgba(37, 99, 235, 0.14)",
+        handleSize: isNarrow ? "115%" : "100%",
+        handleStyle: { color: "#2563EB", borderColor: "#FFFFFF" },
+        textStyle: { color: "#64748B", fontSize: 10 },
+        filterMode: "none",
+      },
+    ];
+    // Enable wheel/drag inside zoom on desktop; omit on narrow mobile to prevent vertical scroll-trapping
+    if (!isNarrow) {
+      dataZoom.unshift({
+        type: "inside",
+        xAxisIndex: allXIndices,
+        filterMode: "none",
+      });
+    }
 
     return {
       animation: false,
@@ -790,32 +889,22 @@ export function FitTelemetryChart({
       grid: grids,
       xAxis: xAxes,
       yAxis: yAxes,
-      dataZoom: [
-        {
-          type: "inside",
-          xAxisIndex: allXIndices,
-          filterMode: "none",
-        },
-        {
-          type: "slider",
-          xAxisIndex: allXIndices,
-          bottom: 4,
-          height: 22,
-          borderColor: "#E2E8F0",
-          fillerColor: "rgba(37, 99, 235, 0.14)",
-          handleStyle: { color: "#2563EB", borderColor: "#FFFFFF" },
-          textStyle: { color: "#64748B", fontSize: 10 },
-          filterMode: "none",
-        },
-      ],
+      dataZoom,
       series: chartSeries,
     };
-  }, [series, xMode, paceMode, overlayMetric, hasHr, hasAlt, hasOverlay]);
+  }, [series, xMode, paceMode, overlayMetric, hasHr, hasAlt, hasOverlay, isNarrow]);
 
   return (
     <EChartCanvas
       option={option}
-      className={hasHr && hasAlt ? "h-[465px] w-full" : hasHr || hasAlt ? "h-[340px] w-full" : "h-[250px] w-full"}
+      className={
+        hasHr && hasAlt
+          ? "h-[410px] sm:h-[465px] w-full"
+          : hasHr || hasAlt
+            ? "h-[315px] sm:h-[340px] w-full"
+            : "h-[235px] sm:h-[250px] w-full"
+      }
+      onNarrowChange={setIsNarrow}
       onInit={(chart) => {
         const onPointer = (rawEv: unknown) => {
           const ev = rawEv as { axesInfo?: { value?: number }[] };
@@ -826,7 +915,11 @@ export function FitTelemetryChart({
         };
         const onOut = () => hoverRef.current?.(null);
         const onZoom = (rawEv: unknown) => {
-          const ev = rawEv as { start?: number; end?: number; batch?: { start?: number; end?: number }[] };
+          const ev = rawEv as {
+            start?: number;
+            end?: number;
+            batch?: { start?: number; end?: number }[];
+          };
           const item = ev.batch?.[0] ?? ev;
           const startPct = item.start ?? 0;
           const endPct = item.end ?? 100;

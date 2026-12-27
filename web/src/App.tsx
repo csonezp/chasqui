@@ -15,6 +15,7 @@ import {
 import {
   ActivityIcon,
   AlertCircleIcon,
+  ArrowLeftIcon,
   BarChartIcon,
   FileTextIcon,
   LogOutIcon,
@@ -24,6 +25,7 @@ import {
 } from "./components/Icons";
 import LoginView from "./components/LoginView";
 import { StatusPill, Toast } from "./components/UiPrimitives";
+import { isRootTabRoute, settingsTabToHash, useNavigation } from "./lib/navigation";
 import Activities from "./pages/Activities";
 import ActivityDetail from "./pages/ActivityDetail";
 import Dashboard from "./pages/Dashboard";
@@ -31,53 +33,17 @@ import Reports from "./pages/Reports";
 import SettingsPage from "./pages/Settings";
 import SyncCenter from "./pages/SyncCenter";
 
-type RouteState =
-  | { page: "能力总览" }
-  | { page: "跑步记录" }
-  | { page: "活动详情"; activityId: string }
-  | { page: "周期复盘"; reportId: string }
-  | { page: "同步中心" }
-  | { page: "系统设置" };
-
-function parseHash(rawHash: string): RouteState {
-  const cleaned = rawHash.replace(/^#/, "").replace(/\/+$/, "") || "/";
-  if (cleaned === "/" || cleaned === "/dashboard") {
-    return { page: "能力总览" };
-  }
-  if (cleaned === "/activities") {
-    return { page: "跑步记录" };
-  }
-  if (cleaned.startsWith("/activities/")) {
-    const id = decodeURIComponent(cleaned.slice("/activities/".length));
-    if (id) return { page: "活动详情", activityId: id };
-  }
-  if (cleaned === "/reports") {
-    return { page: "周期复盘", reportId: "" };
-  }
-  if (cleaned.startsWith("/reports/")) {
-    const id = decodeURIComponent(cleaned.slice("/reports/".length));
-    return { page: "周期复盘", reportId: id };
-  }
-  if (cleaned === "/sync") {
-    return { page: "同步中心" };
-  }
-  if (cleaned === "/settings") {
-    return { page: "系统设置" };
-  }
-  return { page: "能力总览" };
-}
-
 const NAV_ITEMS = [
-  { id: "能力总览", hash: "#/", icon: <BarChartIcon size={15} /> },
-  { id: "跑步记录", hash: "#/activities", icon: <ActivityIcon size={15} /> },
-  { id: "周期复盘", hash: "#/reports", icon: <FileTextIcon size={15} /> },
-  { id: "同步中心", hash: "#/sync", icon: <TerminalIcon size={15} /> },
-  { id: "系统设置", hash: "#/settings", icon: <SettingsIcon size={15} /> },
+  { id: "能力总览", shortLabel: "总览", hash: "#/", icon: <BarChartIcon size={18} />, desktopIcon: <BarChartIcon size={15} /> },
+  { id: "跑步记录", shortLabel: "记录", hash: "#/activities", icon: <ActivityIcon size={18} />, desktopIcon: <ActivityIcon size={15} /> },
+  { id: "周期复盘", shortLabel: "复盘", hash: "#/reports", icon: <FileTextIcon size={18} />, desktopIcon: <FileTextIcon size={15} /> },
+  { id: "同步中心", shortLabel: "同步", hash: "#/sync", icon: <TerminalIcon size={18} />, desktopIcon: <TerminalIcon size={15} /> },
+  { id: "系统设置", shortLabel: "设置", hash: "#/settings", icon: <SettingsIcon size={18} />, desktopIcon: <SettingsIcon size={15} /> },
 ] as const;
 
 export default function App() {
-  const [route, setRoute] = useState<RouteState>(() => parseHash(window.location.hash));
-  const [settingsTab, setSettingsTab] = useState<string>("档案");
+  const { route, backContext, exitNotice, clearExitNotice, navigate, navigateTab, back } =
+    useNavigation();
   const [notice, setNotice] = useState("");
   const [isError, setIsError] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
@@ -95,27 +61,25 @@ export default function App() {
     return () => setAuthRequiredHandler(null);
   }, []);
 
-  useEffect(() => {
-    const onHash = () => setRoute(parseHash(window.location.hash));
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-
-  const navigateHash = useCallback((hash: string) => {
-    if (window.location.hash === hash) {
-      setRoute(parseHash(hash));
-    } else {
-      window.location.hash = hash;
-    }
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  const navigateHash = useCallback(
+    (hash: string) => {
+      navigate(hash);
+    },
+    [navigate]
+  );
 
   const navigateSettings = useCallback(
     (tab = "档案") => {
-      setSettingsTab(tab);
-      navigateHash("#/settings");
+      navigateTab(settingsTabToHash(tab));
     },
-    [navigateHash]
+    [navigateTab]
+  );
+
+  const setSettingsTab = useCallback(
+    (tab: string) => {
+      navigate(settingsTabToHash(tab), { replace: true });
+    },
+    [navigate]
   );
 
   const boot = useData<Boot>("/bootstrap", 5000, queriesEnabled);
@@ -166,18 +130,55 @@ export default function App() {
     ? PROVIDER_META[boot.data.provider].label
     : "—";
 
-  const activeNavId =
-    route.page === "活动详情" ? "跑步记录" : route.page;
+  const activeNavId = route.page === "活动详情" ? "跑步记录" : route.page;
+  const isMobileSubPage = !isRootTabRoute(route);
+  const mobileSubPageTitle =
+    route.page === "活动详情"
+      ? "跑步复盘详情"
+      : route.page === "周期复盘" && route.reportId
+        ? "周期复盘报告"
+        : route.page;
+
+  const settingsTab = route.page === "系统设置" ? route.settingsTab : "档案";
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-ink">
-      {/* Sticky Top Header */}
+      {/* Sticky Adaptive Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-2.5">
-          {/* Brand Lockup (Always cleanly visible from 320px to desktop) */}
+        {/* Mobile Sub-page Native Back Header (< md on ActivityDetail / Report Detail) */}
+        {isMobileSubPage && (
+          <div className="md:hidden h-14 px-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => back(backContext.fromHash)}
+              aria-label={`返回${backContext.fromLabel}`}
+              className="inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-sm font-semibold text-ink active:bg-slate-100 transition min-h-[44px]"
+            >
+              <ArrowLeftIcon size={18} className="text-ink" />
+              <span className="max-w-[96px] truncate">{backContext.fromLabel}</span>
+            </button>
+            <span className="text-sm font-bold text-ink truncate px-1">{mobileSubPageTitle}</span>
+            <button
+              type="button"
+              onClick={() => navigateTab("#/")}
+              aria-label="回到能力总览"
+              className="inline-flex items-center justify-center rounded-xl px-2.5 py-2 text-xs font-medium text-ink-muted active:bg-slate-100 transition min-h-[44px] min-w-[44px]"
+            >
+              总览
+            </button>
+          </div>
+        )}
+
+        {/* Primary Header (Always shown on desktop; shown on mobile root tabs) */}
+        <div
+          className={`mx-auto max-w-6xl px-3.5 sm:px-6 h-14 md:h-16 items-center justify-between gap-2.5 ${
+            isMobileSubPage ? "hidden md:flex" : "flex"
+          }`}
+        >
+          {/* Brand Lockup (Always cleanly visible from 320px to desktop on root pages) */}
           <button
             type="button"
-            onClick={() => navigateHash("#/")}
+            onClick={() => navigateTab("#/")}
             className="flex items-center gap-2.5 min-w-0 text-left focus:outline-none"
           >
             <img
@@ -192,7 +193,7 @@ export default function App() {
             </span>
           </button>
 
-          {/* Primary Segmented Navigation (Desktop) */}
+          {/* Primary Segmented Navigation (Desktop >= md) */}
           <nav
             aria-label="主导航"
             className="hidden md:inline-flex items-center rounded-xl bg-slate-100 p-1"
@@ -203,7 +204,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => navigateHash(item.hash)}
+                  onClick={() => navigateTab(item.hash)}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition whitespace-nowrap ${
                     active
                       ? "bg-white font-semibold text-ink shadow-card"
@@ -211,7 +212,7 @@ export default function App() {
                   }`}
                 >
                   <span aria-hidden="true" className={active ? "text-coral" : "text-slate-400"}>
-                    {item.icon}
+                    {item.desktopIcon}
                   </span>
                   <span>{item.id}</span>
                   {item.id === "同步中心" && runningCount > 0 && (
@@ -248,7 +249,7 @@ export default function App() {
             </div>
             <button
               type="button"
-              className="btn-coral py-1.5 px-3 sm:px-3.5 text-xs sm:text-sm"
+              className="btn-coral min-h-[36px] sm:min-h-0 py-1.5 px-3 sm:px-3.5 text-xs sm:text-sm"
               disabled={syncingNow}
               onClick={async () => {
                 setSyncingNow(true);
@@ -283,98 +284,99 @@ export default function App() {
             )}
           </div>
         </div>
-
-        {/* Mobile Navigation Strip */}
-        <nav
-          aria-label="移动端主导航"
-          className="md:hidden border-t border-slate-100 bg-white px-2 py-1.5 grid grid-cols-5 gap-1"
-        >
-          {NAV_ITEMS.map((item) => {
-            const active = activeNavId === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-label={item.id}
-                onClick={() => navigateHash(item.hash)}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] transition ${
-                  active
-                    ? "bg-coral-soft font-semibold text-coral"
-                    : "font-medium text-ink-muted"
-                }`}
-              >
-                <span aria-hidden="true">{item.icon}</span>
-                <span className="truncate">{item.id.slice(0, 2)}</span>
-              </button>
-            );
-          })}
-        </nav>
       </header>
 
-      {/* Floating Status Toast */}
-      <Toast message={notice} isError={isError} onClose={() => setNotice("")} />
+      {/* Floating Status Toast (clears bottom tab bar on mobile) */}
+      <Toast
+        message={notice}
+        isError={isError}
+        onClose={() => setNotice("")}
+        aboveTabBar={!isMobileSubPage}
+      />
+
+      {/* Mobile Root Exit-Guard Toast ("再按一次返回将退出当前页面") */}
+      {!notice && exitNotice && (
+        <Toast
+          message={exitNotice}
+          onClose={clearExitNotice}
+          aboveTabBar={!isMobileSubPage}
+          subtle
+        />
+      )}
 
       {/* Workspace Body */}
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-5">
+      <main
+        className={`flex-1 mx-auto w-full max-w-6xl px-3.5 sm:px-6 py-4 sm:py-5 ${
+          isMobileSubPage ? "pb-[max(1.5rem,env(safe-area-inset-bottom))]" : "pb-tabbar md:pb-6"
+        }`}
+      >
         {boot.error && (
           <div className="mb-4 flex items-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-            <AlertCircleIcon size={18} className="text-rose-600" />
+            <AlertCircleIcon size={18} className="text-rose-600 shrink-0" />
             <span>无法连接本地后端服务：{boot.error.message}</span>
           </div>
         )}
 
-        {route.page === "能力总览" && (
-          <Dashboard
-            boot={boot.data}
-            probes={probes.data}
-            feishuConfigured={Boolean(settings.data && settings.data.feishu.mode !== "off")}
-            onNavigateHash={navigateHash}
-            onNavigateSettings={navigateSettings}
-          />
-        )}
+        <div key={route.page === "活动详情" ? `detail-${route.activityId}` : route.page} className="page-enter">
+          {route.page === "能力总览" && (
+            <Dashboard
+              boot={boot.data}
+              probes={probes.data}
+              feishuConfigured={Boolean(settings.data && settings.data.feishu.mode !== "off")}
+              onNavigateHash={navigateHash}
+              onNavigateSettings={navigateSettings}
+            />
+          )}
 
-        {route.page === "跑步记录" && (
-          <Activities
-            command={command}
-            onOpenDetail={(actId) => navigateHash(`#/activities/${encodeURIComponent(actId)}`)}
-          />
-        )}
+          {route.page === "跑步记录" && (
+            <Activities
+              command={command}
+              onOpenDetail={(actId) => navigateHash(`#/activities/${encodeURIComponent(actId)}`)}
+            />
+          )}
 
-        {route.page === "活动详情" && (
-          <ActivityDetail
-            key={route.activityId}
-            id={route.activityId}
-            command={command}
-            onBack={() => navigateHash("#/activities")}
-          />
-        )}
+          {route.page === "活动详情" && (
+            <ActivityDetail
+              key={route.activityId}
+              id={route.activityId}
+              command={command}
+              backLabel={backContext.fromLabel}
+              onBack={() => back(backContext.fromHash)}
+            />
+          )}
 
-        {route.page === "周期复盘" && (
-          <Reports
-            selectedReportId={route.reportId}
-            command={command}
-            onSelectReport={(rid) =>
-              navigateHash(rid ? `#/reports/${encodeURIComponent(rid)}` : "#/reports")
-            }
-            onOpenActivity={(actId) => navigateHash(`#/activities/${encodeURIComponent(actId)}`)}
-          />
-        )}
+          {route.page === "周期复盘" && (
+            <Reports
+              selectedReportId={route.reportId}
+              command={command}
+              onSelectReport={(rid, replace) =>
+                rid
+                  ? navigate(`#/reports/${encodeURIComponent(rid)}`, { replace })
+                  : back("#/reports")
+              }
+              onBackToList={() => back("#/reports")}
+              onOpenActivity={(actId) =>
+                navigateHash(`#/activities/${encodeURIComponent(actId)}`)
+              }
+            />
+          )}
 
-        {route.page === "同步中心" && (
-          <SyncCenter command={command} boot={boot.data} />
-        )}
+          {route.page === "同步中心" && (
+            <SyncCenter command={command} boot={boot.data} />
+          )}
 
-        {route.page === "系统设置" && (
-          <SettingsPage
-            command={command}
-            tab={settingsTab}
-            setTab={setSettingsTab}
-          />
-        )}
+          {route.page === "系统设置" && (
+            <SettingsPage
+              command={command}
+              tab={settingsTab}
+              setTab={setSettingsTab}
+            />
+          )}
+        </div>
       </main>
 
-      {/* Minimal Local Footer */}
-      <footer className="border-t border-slate-200/70 bg-white/60 mt-8">
+      {/* Desktop Footer (Hidden on mobile so Bottom Tab Bar feels native) */}
+      <footer className="hidden md:block border-t border-slate-200/70 bg-white/60 mt-8">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-subtle">
           <span>Chasqui（查斯基）· 单进程本地跑步分析与 AI 私教工作台</span>
           <span className="font-mono">
@@ -382,6 +384,50 @@ export default function App() {
           </span>
         </div>
       </footer>
+
+      {/* Modern Fixed Mobile Bottom Tab Bar (Thumb-reachable, frosted glass, hidden on sub-pages) */}
+      {!isMobileSubPage && (
+        <nav
+          aria-label="移动端主导航"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-lg pb-safe shadow-[0_-4px_20px_rgba(22,32,42,0.06)]"
+        >
+          <div className="grid grid-cols-5 h-[60px] px-1">
+            {NAV_ITEMS.map((item) => {
+              const active = activeNavId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-label={item.id}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => navigateTab(item.hash)}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
+                    active ? "text-coral" : "text-ink-muted"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`relative flex h-7 w-11 items-center justify-center rounded-full transition-colors ${
+                      active ? "bg-coral-soft text-coral" : "text-slate-500"
+                    }`}
+                  >
+                    {item.icon}
+                    {item.id === "同步中心" && runningCount > 0 && (
+                      <span className="absolute top-0.5 right-2 h-2 w-2 rounded-full bg-coral ring-2 ring-white animate-pulse-dot" />
+                    )}
+                    {item.id === "同步中心" && runningCount === 0 && pausedCount > 0 && (
+                      <span className="absolute top-0.5 right-2 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white" />
+                    )}
+                  </span>
+                  <span className={`text-[11px] leading-none ${active ? "font-bold" : "font-medium"}`}>
+                    {item.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }
