@@ -15,6 +15,7 @@ import itertools
 import json
 
 from chasqui.ai.physiology import (
+    DEFAULT_ITRA_SCORE_MODEL,
     ability_to_vdot,
     fit_critical_speed,
     predict_overall_itra_index,
@@ -947,6 +948,11 @@ def _build_coach_review(
         f"路跑综合分更新为 {road_score:.1f}（{road_delta:+.1f}），越野综合分更新为 {trail_score:.1f}（{trail_delta:+.1f}）。"
     )
     if itra_score is not None:
+        range_part = (
+            f"（盲估区间 {itra_score['range_low']}–{itra_score['range_high']}）"
+            if itra_score.get("range_low") is not None and itra_score.get("range_high") is not None
+            else ""
+        )
         pot_part = f"（同等全力推算约 {itra_score['potential_score']}）" if itra_score.get("potential_score") else ""
         idx_part = (
             f"，综合 ITRA 预估 {itra_index['score']}（{itra_index['tier_label_zh']}）"
@@ -954,7 +960,7 @@ def _build_coach_review(
             else ""
         )
         summary_parts.append(
-            f"本场 ITRA 估算 {itra_score['realized_score']} 分{pot_part}"
+            f"本场 ITRA 估算 {itra_score['realized_score']} 分{range_part}{pot_part}"
             f"（{itra_score['category']} 组 · {itra_score['itra_points']} 积分 · {itra_score['km_effort']:.1f} km-eq）{idx_part}。"
         )
 
@@ -1052,7 +1058,11 @@ def _build_coach_review(
 
 
 def _evaluate_activity(
-    packet, prior_override, preset_name, physiology_variant=DEFAULT_PHYSIOLOGY_VARIANT, itra_score_model="legacy"
+    packet,
+    prior_override,
+    preset_name,
+    physiology_variant=DEFAULT_PHYSIOLOGY_VARIANT,
+    itra_score_model=DEFAULT_ITRA_SCORE_MODEL,
 ):
     preset = PRESETS.get(preset_name) or PRESETS["balanced_v1"]
     var_cfg = PHYSIOLOGY_VARIANTS.get(physiology_variant) or PHYSIOLOGY_VARIANTS[DEFAULT_PHYSIOLOGY_VARIANT]
@@ -1552,6 +1562,7 @@ def _evaluate_activity(
             distance_m,
             float(metrics.get("elevation_gain_m") or 0.0),
             duration_s,
+            elev_loss_m=float(metrics["elevation_loss_m"]) if metrics.get("elevation_loss_m") is not None else None,
             elapsed_duration_s=packet.get("elapsed_duration_s"),
             is_race=(run_type == "trail_race"),
             hrr_pct=float(hrr_val) if hrr_val is not None else None,
@@ -1565,6 +1576,7 @@ def _evaluate_activity(
         trail_history_36m=history_summary.get("trail_history_36m"),
         as_of_date=str(packet.get("start_time_local") or "")[:10] or None,
         longest_itra_eq_km_6w=longest_itra_eq_km,
+        score_model=itra_score_model,
     )
     ai_review = _build_coach_review(
         run_type,
@@ -1834,7 +1846,7 @@ def score_local(prompt, config, schema):
     data = envelope.get("data", envelope)
     preset_name = (config or {}).get("model") or "balanced_v1"
     physiology_variant = (config or {}).get("physiology_variant") or DEFAULT_PHYSIOLOGY_VARIANT
-    itra_score_model = (config or {}).get("itra_score_model", "legacy")
+    itra_score_model = (config or {}).get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL
 
     if schema is BaselineReportOutput:
         return _evaluate_baseline(data, preset_name)

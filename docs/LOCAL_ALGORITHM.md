@@ -196,25 +196,31 @@ $$\min_{a, b, c} \sum_i \big(H_i - a - b E_i - c t_i\big)^2 + \lambda (b - b_0)^
 
 > 完整留出验证指标、按周跑量/成绩段分层表现与复现命令请查阅 [ALGORITHM_BENCHMARK_REPORT.md](ALGORITHM_BENCHMARK_REPORT.md)。
 
-### 5.x 越野跑 ITRA 表现分预测（`0–1000`，单场 + 综合）
+### 5.7 越野跑 ITRA 表现分预测（`0–1000`，单场 + 综合，默认 `wr_v2`）
 
-单场估算可在「设置 → AI → 本地算法」中选择原有公式或公开赛道拟合版。拟合版用 995 条赛道档案估计距离与爬升的影响，再用 7 个赛道组别的真实单场成绩校准分值。它在不同赛道上有明显误差，目前作为试用选项。此设置只影响本地算法及其 AI 协同基线的单场估算和全力潜力。下面的 VDOT 曲线是原有公式，综合指数另按原有模型计算。[训练方法、外部验证和复现命令](../benchmarks/reports/itra_refit_report.md)
+单场与综合 ITRA 表现分统一受「设置 → AI → 越野跑 ITRA 表现分估算模型」控制（同时作用于 `local_algo` 与 AI 协同基线 `algo_anchored` / `algo_score_ai_review`），提供 3 个可选模型：
 
+| 模型标识 | 名称 | 核心原理与定位 |
+| --- | --- | --- |
+| **`wr_v2`（默认推荐）** | **世界纪录基准 v2** | 锚定 World Athletics & IAU 官方平路世界纪录（5K / 10K / 半马 / 全马 / 50K / 100K / 100mi / 24h）× `0.92` 理论人类上限，零赛道参数拟合；有下降数据时采用 `0.85·D+ + 0.15·D-` 非对称爬降（环线与 `d + D+/100` 严格等价，纯爬坡/VK 修正更准）；统一作用于单场与综合指数，附带诚实的 ±8% 盲估区间 |
+| `course_refit_v1` | 公开赛道拟合（Astra 对比） | 基于 CTRA 995 条中国赛道与 7 场官方赛拟合的幂律曲线（平缓百英里与短距离易低估，保留作 A/B 对照） |
+| `legacy` | 旧版公式 v1（历史对照） | 早期按 UTMB 2025 最佳 5 场总榜标定 + 陡坡补偿的曲线（相对真实官方单场表现分系统性偏高约 +50–90 分，仅作历史对照） |
 
 - **概念区分**：官方 **ITRA 积分（0–6 分，`XXS..XXL`）** 仅衡量赛道规模，严格采用 `km_effort = d_km + D+_m / 100`；**ITRA 表现分（PI，`0–1000`）** 衡量跑者竞技水平，Chasqui 定位为「预估等效 ITRA 表现分」。
-- **基准耗时曲线 $T_{1000}(d, D^+)$（Layer 1：[physiology.py](../src/chasqui/ai/physiology.py)）**：
-  - 对陡峭山地（爬升密度 $> 35\text{ m/km}$）施加生理技术补偿 `+0.22% / (m/km)`（上限 `+16%`），消除陡坡比赛相对于平缓赛道的系统性低估（未补偿前陡坡低估约 47 分）；
-  - $\le 42.195\text{ km-eq}$ 严格锚定 Daniels-Gilbert `VDOT = 85.0` 世界纪录曲线（10K≈26:19、半马≈57:51、全马≈2:01:18）；
-  - $> 42.195\text{ km-eq}$ 对数线性衔接超马节点（经 Dev 集 `D2` 标定）：`75 → 192`、`115 → 208`、`175 → 238`、`240 → 255`、`270 → 263` s/eff-km；
-  - 单场实测分：$\text{PI}_{\text{realized}} = \text{clamp}(\text{round}(1000 \cdot T_{1000} / T_{\text{run}}), 50, 1000)$（$\alpha = 1.00$）。
+- **默认基准耗时曲线 $T_{1000}(d, D^+, D^-)$（`wr_v2`，[physiology.py](../src/chasqui/ai/physiology.py)）**：
+  - 有效等强距离：无下降数据时 $E = d + D^+/100$；有下降数据时 $E = d + (0.85 D^+ + 0.15 D^-)/100$（环线 $D^- \approx D^+$ 时恒等，纯爬坡 VK 不再高估参考时间）；
+  - 平路世界纪录曲线 $\text{WR}_{\text{flat}}(E)$：在 8 个官方世界纪录节点（`5K 12:35`、`10K 26:11`、`半马 57:30`、`全马 2:00:35`、`50K 2:38:43`、`100K 6:05:35`、`100mi 10:51:39`、`24h 319.614 km`）间做对数-对数配速插值；
+  - 理论人类上限：$T_{1000} = 0.92 \times \text{WR}_{\text{flat}}(E)$（对应 ITRA 理论 1000 分比现实世界纪录快约 8% 的定义）；
+  - 单场实测分：$\text{PI}_{\text{realized}} = \text{clamp}(\text{round}(1000 \cdot T_{1000} / T_{\text{run}}), 50, 1000)$（$\alpha = 1.00$），同时输出盲估不确定度区间 `range_low..range_high`（半宽 `max(25, round(0.08 * realized))`，用于诚实反映 ITRA 赛后基于完赛人群拟合的技术/天气修正系数 $K_c$ 与手表 GPS/官方 GPX 的测量差异）。
 - **单场边界规则（`predict_single_itra_score`）**：
   - 门槛：仅对 `trail_run` 且 `distance_m >= 5000`、`km_effort >= 8.0` 产出；
   - 耗时口径：正式越野赛（`trail_race`）或非比赛停表占比 `≤ 15%` 用 `elapsed_duration_s`；非比赛停表 `> 15%` 或无总耗时时自动切用 `moving_duration_s`（对应手表 `total_timer_time`，排除手动暂停及自动暂停）并标注 `duration_basis`；
   - 双数字显示：非比赛且 `45% ≤ HRR < 82%` 时，额外给出按可持续心率余量折算的 `potential_score`（同等全力推算分），高强度/比赛只显实测分。
 - **综合表现分自适应融合（`predict_overall_itra_index`）**：
-  - 将 `v2.4+` 的 `20K/30K/50K/100K` 中位完赛时间代入同一套 `itra_score_from_time()` 得到 `category_scores` 与 `model_score`（与完赛时间预测 100% 数学自洽）；
-  - 从 `engine.py` 注入的近 36 个月（1,095 天）历史越野 `trail_history_36m` 中选最佳 5 场，叠加时间衰减（`1.00 / 0.85 / 0.70`）与名次权重（`[5,4,3,2,1]`）得到 `history_best5_score`；
+  - 将 `v2.4+` 的 `20K/30K/50K/100K` 中位完赛时间代入**同一生效模型**（`score_model`）的 `itra_score_from_time()` 得到 `category_scores` 与 `model_score`（与单场口径及完赛时间预测 100% 数学自洽）；
+  - 从 `engine.py` 注入的近 36 个月（1,095 天）历史越野 `trail_history_36m`（含 `elevation_loss_m`）中选最佳 5 场，叠加时间衰减（`1.00 / 0.85 / 0.70`）与名次权重（`[5,4,3,2,1]`）得到 `history_best5_score`；
   - 按有效高强度样本数平滑融合：`0` 场 → `model_only`（`±45`），`1–4` 场 → `hybrid`（`±30–39`），`≥5` 场 → `race_anchored`（`70%` 历史 + `30%` 当前模型，含上行保护，`±25`）。
+- 完整评测报告与对照见 [benchmarks/reports/itra_benchmark_report.md](../benchmarks/reports/itra_benchmark_report.md) 与 [benchmarks/reports/itra_refit_report.md](../benchmarks/reports/itra_refit_report.md)。
 
 ---
 

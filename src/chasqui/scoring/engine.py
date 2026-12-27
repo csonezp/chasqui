@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from chasqui.ai.call_log import call_context
 from chasqui.ai.local_algo import DEFAULT_PHYSIOLOGY_VARIANT, PRESETS, score_local
-from chasqui.ai.physiology import fit_critical_speed
+from chasqui.ai.physiology import DEFAULT_ITRA_SCORE_MODEL, fit_critical_speed
 from chasqui.ai.providers import BASE_PROMPT
 from chasqui.ai.schemas import (
     BaselineReportOutput,
@@ -240,21 +240,28 @@ def guard(
         overall["trail_confidence"] = "low"
     if road_count is not None and road_count < 2:
         overall["road_confidence"] = "low"
-    # Validate ITRA Performance Index bounds & anchor strictly to deterministic physiology in anchored/review modes
-    itra_s = scores.get("itra_score")
-    if isinstance(itra_s, dict) and not (0 <= int(itra_s["realized_score"]) <= 1000):
-        raise ValueError("单场 ITRA 表现分超出 0-1000 合法范围")
-    itra_o = overall.get("itra_index")
-    if isinstance(itra_o, dict) and not (
-        0 <= int(itra_o["range_low"]) <= int(itra_o["score"]) <= int(itra_o["range_high"]) <= 1000
-    ):
-        raise ValueError("综合 ITRA 表现分区间不合法")
+    # Anchor ITRA PI strictly to deterministic physiology in anchored/review modes, then validate bounds
     if algo_baseline and collaboration_mode in {"algo_anchored", "algo_score_ai_review"}:
         base_s = algo_baseline["single_scores"]
         base_o = algo_baseline["overall_scores_update"]
         # Always inject deterministic ITRA PI objects so LLMs never hallucinate or drift ITRA indices
         scores["itra_score"] = base_s.get("itra_score")
         overall["itra_index"] = base_o.get("itra_index")
+    itra_s = scores.get("itra_score")
+    if isinstance(itra_s, dict):
+        if not (0 <= int(itra_s["realized_score"]) <= 1000):
+            raise ValueError("单场 ITRA 表现分超出 0-1000 合法范围")
+        if (
+            itra_s.get("range_low") is not None
+            and itra_s.get("range_high") is not None
+            and not (0 <= int(itra_s["range_low"]) <= int(itra_s["realized_score"]) <= int(itra_s["range_high"]) <= 1000)
+        ):
+            raise ValueError("单场 ITRA 表现分盲估区间不合法")
+    itra_o = overall.get("itra_index")
+    if isinstance(itra_o, dict) and not (
+        0 <= int(itra_o["range_low"]) <= int(itra_o["score"]) <= int(itra_o["range_high"]) <= 1000
+    ):
+        raise ValueError("综合 ITRA 表现分区间不合法")
     if algo_baseline and collaboration_mode == "algo_anchored":
         base_s = algo_baseline["single_scores"]
         base_o = algo_baseline["overall_scores_update"]
@@ -299,8 +306,8 @@ class Engine:
         ai, profile = self.store.settings("ai"), self.store.settings("profile")
         collab_mode = "local_algo" if ai["active"] == "local_algo" else ai.get("collaboration_mode", "algo_anchored")
         local_model = (ai["providers"].get("local_algo") or {}).get("model") or "balanced_v1"
-        itra_score_model = ai.get("itra_score_model", "legacy")
-        itra_version = "itra_v1" if itra_score_model == "legacy" else itra_score_model
+        itra_score_model = ai.get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL
+        itra_version = {"legacy": "itra_v1", "wr_v2": "itra_v2"}.get(itra_score_model, itra_score_model)
         config = {
             "provider": ai["active"],
             "provider_config": ai["providers"][ai["active"]],
@@ -334,6 +341,7 @@ class Engine:
                     "moving_duration_s",
                     "elapsed_duration_s",
                     "elevation_gain_m",
+                    "elevation_loss_m",
                     "calibration_version",
                     "raw_fit_path",
                     "summary_json",
@@ -438,7 +446,7 @@ class Engine:
         hint = ""
         provider = config["provider_config"]
         if config["provider"] == "local_algo":
-            provider = {**provider, "itra_score_model": config.get("itra_score_model", "legacy")}
+            provider = {**provider, "itra_score_model": config.get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL}
         for attempt in range(provider["retries"] + 1):
             ctx.check()
             started = time.monotonic()
@@ -539,6 +547,10 @@ class Engine:
                     item["hr_reserve_pct"] = metrics.get("hr_reserve_pct")
                     item["best_mmp_vdot"] = metrics.get("best_mmp_vdot")
                     item["mmp_gap_speed_m_s"] = metrics.get("mmp_gap_speed_m_s")
+                    if metrics.get("elevation_gain_m") is not None:
+                        item["elevation_gain_m"] = metrics["elevation_gain_m"]
+                    if metrics.get("elevation_loss_m") is not None:
+                        item["elevation_loss_m"] = metrics["elevation_loss_m"]
                     loads = load_history(history)
                 day = date.fromisoformat(item["start_time_local"][:10])
                 prior = history[:pos]
@@ -663,6 +675,7 @@ class Engine:
                             "date": ed_iso,
                             "distance_m": dist_m_e,
                             "elevation_gain_m": elev_m_e,
+                            "elevation_loss_m": entry.get("elevation_loss_m"),
                             "moving_duration_s": float(entry["moving_duration_s"] or 0.0),
                             "elapsed_duration_s": entry.get("elapsed_duration_s"),
                             "hr_reserve_pct": entry.get("hr_reserve_pct"),
@@ -748,7 +761,10 @@ class Engine:
             }
             algo_baselines: list[dict | None] = [None] * len(inputs)
             if use_baseline:
-                local_cfg = {"model": local_preset, "itra_score_model": config.get("itra_score_model", "legacy")}
+                local_cfg = {
+                    "model": local_preset,
+                    "itra_score_model": config.get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL,
+                }
                 carried_prior = None
                 for idx, pkt in enumerate(inputs):
                     base_pkt = {**pkt}

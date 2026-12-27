@@ -14,6 +14,7 @@ import {
   formatDuration,
   formatNum,
   formatPace,
+  ITRA_METHOD_SHORT_LABELS,
   ITRA_SOURCE_LABELS,
   METRIC_FIELD_LABELS,
   normalizeTrailBreakdown,
@@ -709,11 +710,22 @@ export default function ActivityDetail({
 
                     {isTrail && ev.single_scores.itra_score && (
                       <div className="rounded-xl bg-trail-soft/60 border border-trail-border/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
-                        <span className="font-sans font-semibold text-trail">本场 ITRA 估算{ev.single_scores.itra_score.estimate_method === "course_refit_v1" && "（赛道拟合）"}</span>
+                        <span className="font-sans font-semibold text-trail">
+                          本场 ITRA 估算
+                          {ev.single_scores.itra_score.estimate_method &&
+                            `（${ITRA_METHOD_SHORT_LABELS[ev.single_scores.itra_score.estimate_method] ?? ev.single_scores.itra_score.estimate_method}）`}
+                        </span>
                         <div className="flex items-center gap-1.5">
                           <strong className="text-ink">
                             {ev.single_scores.itra_score.realized_score}
                           </strong>
+                          {ev.single_scores.itra_score.range_low != null &&
+                            ev.single_scores.itra_score.range_high != null && (
+                              <span className="text-[10px] text-ink-muted">
+                                ({ev.single_scores.itra_score.range_low}–
+                                {ev.single_scores.itra_score.range_high})
+                              </span>
+                            )}
                           {label === "版本 A" && other.evaluation.single_scores.itra_score && (
                             <span className="text-[11px] text-ink-subtle">
                               (
@@ -794,10 +806,25 @@ export default function ActivityDetail({
                 <div className="rounded-xl border border-trail-border/70 bg-trail-soft/55 px-3.5 py-2.5 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="text-[11px] font-semibold text-trail">本场 ITRA 估算{evaluation.single_scores.itra_score.estimate_method === "course_refit_v1" && "（赛道拟合）"}</span>
+                      <span className="text-[11px] font-semibold text-trail">
+                        本场 ITRA 估算
+                        {evaluation.single_scores.itra_score.estimate_method &&
+                          evaluation.single_scores.itra_score.estimate_method !== "wr_v2" &&
+                          `（${ITRA_METHOD_SHORT_LABELS[evaluation.single_scores.itra_score.estimate_method] ?? evaluation.single_scores.itra_score.estimate_method}）`}
+                      </span>
                       <strong className="font-mono text-xl font-bold text-ink tabular-nums">
                         {evaluation.single_scores.itra_score.realized_score}
                       </strong>
+                      {evaluation.single_scores.itra_score.range_low != null &&
+                        evaluation.single_scores.itra_score.range_high != null && (
+                          <span
+                            className="font-mono text-[11px] text-ink-muted tabular-nums"
+                            title="单场盲估参考区间（±8%，反映 ITRA 赛后地形/天气/人群修正系数与手表 GPS 偏差）"
+                          >
+                            ({evaluation.single_scores.itra_score.range_low}–
+                            {evaluation.single_scores.itra_score.range_high})
+                          </span>
+                        )}
                       {evaluation.single_scores.itra_score.potential_score != null && (
                         <span
                           className="rounded-md bg-white/80 border border-trail-border/60 px-1.5 py-0.5 text-[11px] font-mono text-ink-muted tabular-nums"
@@ -814,7 +841,7 @@ export default function ActivityDetail({
                     </StatusPill>
                   </div>
                   <p className="text-[10px] text-ink-muted">
-                    预估参考（非官方认证）· 计分口径：
+                    盲估参考（不含赛后赛道/人群修正系数 K_c 与官方 GPX 差异，非官方认证）· 计分口径：
                     {evaluation.single_scores.itra_score.duration_basis === "moving"
                       ? "移动耗时（已自动排除 >15% 停表休息或无总时长记录）"
                       : "总经过时间（贴合正式越野赛规则）"}

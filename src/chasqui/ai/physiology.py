@@ -595,10 +595,38 @@ def predict_trail_hybrid_v24_plus(
 
 # ---------------------------------------------------------------------------
 # ITRA Performance Index (PI, 0-1000) & Race Category Points (0-6)
-# Calibrated strictly on Dev Split (UTMB 2025 + CMU TRAP Results1)
+# Three selectable reference models:
+#   - wr_v2 (default): World Athletics + IAU flat World Record curve scaled by
+#     ITRA's ~0.92 theoretical human ceiling, with asymmetric descent weighting
+#     (0.85*D+ + 0.15*D-) when elevation loss is available (exact loop equivalence).
+#   - course_refit_v1: Empirical power-law fitted on CTRA China course catalog +
+#     7 official scored editions (preserved for A/B comparison & refit_itra.py).
+#   - legacy: Original v1 Daniels VDOT=85.0 + UTMB Best-5 ultra knots + steepness
+#     compensation (preserved for historical comparison only; overestimates ~+50..90).
 # ---------------------------------------------------------------------------
 
-# Log-linear ultra pace knots (s / effective-km) above marathon distance (42.195 km, VDOT=85.0 anchor)
+DEFAULT_ITRA_SCORE_MODEL = "wr_v2"
+
+# Official World Athletics & IAU flat World Record knots: (distance_km, pace_s_per_km)
+# 5K (12:35), 10K (26:11), HM (57:30), FM (2:00:35), 50K (2:38:43),
+# 100K (6:05:35), 100mi (10:51:39), 24h (319.614 km).
+ITRA_WR_KNOTS: tuple[tuple[float, float], ...] = (
+    (5.0, 755.0 / 5.0),
+    (10.0, 1571.0 / 10.0),
+    (21.0975, 3450.0 / 21.0975),
+    (42.195, 7235.0 / 42.195),
+    (50.0, 9523.0 / 50.0),
+    (100.0, 21935.0 / 100.0),
+    (160.9344, 39099.0 / 160.9344),
+    (319.614, 86400.0 / 319.614),
+)
+ITRA_WR_CEILING_FACTOR = 0.92  # ITRA 1000-pt theoretical human ceiling (~8% faster than flat WRs)
+ITRA_WR_GAIN_WEIGHT = 0.85
+ITRA_WR_LOSS_WEIGHT = 0.15
+ITRA_SINGLE_UNCERTAINTY_RATIO = 0.08  # Blind ±8% interval covering ITRA post-race K_c & GPS-vs-GPX variance
+ITRA_SINGLE_UNCERTAINTY_MIN_PTS = 25
+
+# Legacy v1 log-linear ultra pace knots (s / effective-km) above marathon (42.195 km, VDOT=85.0)
 ITRA_ULTRA_KNOTS: tuple[tuple[float, float], ...] = (
     (75.0, 192.0),
     (115.0, 208.0),
@@ -653,8 +681,47 @@ def itra_tier_label_zh(score: float) -> str:
     return "越野入门"
 
 
+def itra_wr_flat_seconds(effort_km: float) -> float:
+    """Log-log pace interpolation across official World Athletics & IAU flat World Records."""
+    e = max(1.0, float(effort_km))
+    if e <= ITRA_WR_KNOTS[0][0]:
+        (e0, p0), (e1, p1) = ITRA_WR_KNOTS[0], ITRA_WR_KNOTS[1]
+        slope = math.log(p1 / p0) / math.log(e1 / e0)
+        return e * p0 * ((e / e0) ** slope)
+    if e >= ITRA_WR_KNOTS[-1][0]:
+        (e0, p0), (e1, p1) = ITRA_WR_KNOTS[-2], ITRA_WR_KNOTS[-1]
+        slope = math.log(p1 / p0) / math.log(e1 / e0)
+        return e * p1 * ((e / e1) ** slope)
+    for (e0, p0), (e1, p1) in itertools.pairwise(ITRA_WR_KNOTS):
+        if e <= e1:
+            t = math.log(e / e0) / math.log(e1 / e0)
+            return e * math.exp(math.log(p0) + t * (math.log(p1) - math.log(p0)))
+    return e * ITRA_WR_KNOTS[-1][1]
+
+
+def itra_wr_reference_seconds(
+    distance_km: float,
+    elev_gain_m: float = 0.0,
+    elev_loss_m: float | None = None,
+) -> float:
+    """World-Record-anchored ITRA 1000-point benchmark time T_1000(d, D+, D-) in seconds.
+
+    Uses ITRA's theoretical human ceiling (~0.92 * WR_flat) over official km-effort.
+    When descent D- is observed (e.g., wearable FIT), applies asymmetric vertical weighting
+    (0.85 * D+ + 0.15 * D-) which is identical to D+ on loops while correcting pure uphills/VKs.
+    """
+    d_km = max(0.0, float(distance_km))
+    gain_m = max(0.0, float(elev_gain_m))
+    if elev_loss_m is not None and float(elev_loss_m) >= 0.0:
+        eff_vert = ITRA_WR_GAIN_WEIGHT * gain_m + ITRA_WR_LOSS_WEIGHT * float(elev_loss_m)
+    else:
+        eff_vert = gain_m
+    eq = max(1.0, d_km + eff_vert / 100.0)
+    return ITRA_WR_CEILING_FACTOR * itra_wr_flat_seconds(eq)
+
+
 def itra_effective_effort(distance_km: float, elev_gain_m: float = 0.0) -> float:
-    """Physiological effort distance compensating for steep mountain technicality above 35 m/km."""
+    """Legacy v1 effort distance with empirical steepness compensation above 35 m/km."""
     d_km = max(0.0, float(distance_km))
     gain_m = max(0.0, float(elev_gain_m))
     eq = d_km + gain_m / 100.0
@@ -666,11 +733,7 @@ def itra_effective_effort(distance_km: float, elev_gain_m: float = 0.0) -> float
 
 
 def itra_reference_time_seconds(distance_km: float, elev_gain_m: float = 0.0) -> float:
-    """Theoretical 1000-point benchmark finish time T_1000(d, D+) in seconds.
-
-    Anchored exactly to World Athletics flat-equivalent VDOT=85.0 up to marathon (42.195 km-eq)
-    and smoothly joined to a log-linear ultra endurance tail through UTMB (270+ km-eq).
-    """
+    """Legacy v1 1000-point benchmark finish time T_1000(d, D+) in seconds."""
     e = max(5.0, itra_effective_effort(distance_km, elev_gain_m))
     if e <= 42.195:
         return solve_daniels_race_seconds(85.0, e * 1000.0)
@@ -687,13 +750,6 @@ def itra_reference_time_seconds(distance_km: float, elev_gain_m: float = 0.0) ->
     return e * pts[-1][1]
 
 
-def itra_score_from_time(distance_km: float, elev_gain_m: float, duration_s: float) -> int:
-    """Compute estimated 0-1000 ITRA Performance Index from finish time (alpha = 1.0)."""
-    dur = max(1.0, float(duration_s))
-    ref_s = itra_reference_time_seconds(distance_km, elev_gain_m)
-    return round(clamp(1000.0 * (ref_s / dur), 50.0, 1000.0))
-
-
 # Reproduced by benchmarks/refit_itra.py. Natural logs, time in seconds, distance in km.
 ITRA_REFIT_COEFFICIENTS = (8.31846874688514, 1.2270834181433792, 1.464397371025945)
 
@@ -705,6 +761,40 @@ def itra_refit_reference_seconds(distance_km: float, ascent_m: float, coefficien
         + distance_power * math.log(distance_km / 30.0)
         + climbing_power * math.log1p(ascent_m / (100.0 * distance_km))
     )
+
+
+def _resolve_itra_reference_seconds(
+    distance_km: float,
+    elev_gain_m: float = 0.0,
+    *,
+    elev_loss_m: float | None = None,
+    score_model: str = DEFAULT_ITRA_SCORE_MODEL,
+) -> tuple[float, str]:
+    d_km = max(0.0, float(distance_km))
+    gain_m = max(0.0, float(elev_gain_m))
+    if score_model == "course_refit_v1":
+        if 5.0 <= d_km <= 180.0 and gain_m <= min(15000.0, d_km * 250.0):
+            return itra_refit_reference_seconds(d_km, gain_m), "course_refit_v1"
+        return itra_reference_time_seconds(d_km, gain_m), "legacy"
+    if score_model == "legacy":
+        return itra_reference_time_seconds(d_km, gain_m), "legacy"
+    return itra_wr_reference_seconds(d_km, gain_m, elev_loss_m), "wr_v2"
+
+
+def itra_score_from_time(
+    distance_km: float,
+    elev_gain_m: float,
+    duration_s: float,
+    *,
+    elev_loss_m: float | None = None,
+    score_model: str = DEFAULT_ITRA_SCORE_MODEL,
+) -> int:
+    """Compute estimated 0-1000 ITRA Performance Index from finish time (alpha = 1.0)."""
+    dur = max(1.0, float(duration_s))
+    ref_s, _ = _resolve_itra_reference_seconds(
+        distance_km, elev_gain_m, elev_loss_m=elev_loss_m, score_model=score_model
+    )
+    return round(clamp(1000.0 * (ref_s / dur), 50.0, 1000.0))
 
 
 def select_itra_duration_basis(
@@ -731,12 +821,13 @@ def predict_single_itra_score(
     elev_gain_m: float,
     moving_duration_s: float,
     *,
+    elev_loss_m: float | None = None,
     elapsed_duration_s: float | None = None,
     is_race: bool = False,
     hrr_pct: float | None = None,
-    score_model: str = "legacy",
+    score_model: str = DEFAULT_ITRA_SCORE_MODEL,
 ) -> dict | None:
-    """Estimate a single-run ITRA race score (realized + optional HRR-adjusted potential for easy runs)."""
+    """Estimate a single-run ITRA race score (realized + blind range + optional HRR potential)."""
     dist_km = max(0.0, float(distance_m or 0.0)) / 1000.0
     elev_m = max(0.0, float(elev_gain_m or 0.0))
     km_eff = itra_km_effort(dist_km, elev_m)
@@ -749,12 +840,13 @@ def predict_single_itra_score(
     )
     if eff_dur <= 0:
         return None
-    use_refit = score_model == "course_refit_v1" and 5 <= dist_km <= 180 and elev_m <= min(15000, dist_km * 250)
-    if use_refit:
-        reference_s = itra_refit_reference_seconds(dist_km, elev_m)
-        realized = round(clamp(1000.0 * reference_s / eff_dur, 50.0, 1000.0))
-    else:
-        realized = itra_score_from_time(dist_km, elev_m, eff_dur)
+    ref_s, method = _resolve_itra_reference_seconds(
+        dist_km, elev_m, elev_loss_m=elev_loss_m, score_model=score_model
+    )
+    realized = round(clamp(1000.0 * (ref_s / eff_dur), 50.0, 1000.0))
+    half_w = max(ITRA_SINGLE_UNCERTAINTY_MIN_PTS, round(realized * ITRA_SINGLE_UNCERTAINTY_RATIO))
+    range_low = int(max(50, realized - half_w))
+    range_high = int(min(1000, realized + half_w))
     category, points = itra_category_and_points(km_eff)
 
     potential: int | None = None
@@ -767,17 +859,17 @@ def predict_single_itra_score(
         if cand >= realized + 15:
             potential = cand
 
-    result = {
+    return {
+        "estimate_method": method,
         "realized_score": realized,
+        "range_low": range_low,
+        "range_high": range_high,
         "potential_score": potential,
         "km_effort": round(km_eff, 1),
         "category": category,
         "itra_points": points,
         "duration_basis": basis,
     }
-    if score_model == "course_refit_v1":
-        result["estimate_method"] = "course_refit_v1" if use_refit else "legacy"
-    return result
 
 
 def _itra_recency_weight(days_ago: int) -> float:
@@ -794,6 +886,7 @@ def predict_overall_itra_index(
     trail_history_36m: list[dict] | None = None,
     as_of_date: str | None = None,
     longest_itra_eq_km_6w: float | None = None,
+    score_model: str = DEFAULT_ITRA_SCORE_MODEL,
 ) -> dict:
     """Compute overall estimated ITRA PI by fusing v2.4+ model curves with 36m best-5 history."""
     bracket_specs = (
@@ -802,8 +895,11 @@ def predict_overall_itra_index(
         ("50k", 50.0, 2500.0),
         ("100k", 100.0, 5000.0),
     )
+    resolved_method = score_model if score_model in {"wr_v2", "course_refit_v1", "legacy"} else DEFAULT_ITRA_SCORE_MODEL
     category_scores = {
-        key: itra_score_from_time(d_km, gain_m, float(trail_mid_seconds[key]))
+        key: itra_score_from_time(
+            d_km, gain_m, float(trail_mid_seconds[key]), elev_loss_m=gain_m, score_model=resolved_method
+        )
         for key, d_km, gain_m in bracket_specs
         if trail_mid_seconds.get(key)
     }
@@ -833,6 +929,7 @@ def predict_overall_itra_index(
     for rec in trail_history_36m or []:
         dist_m = float(rec.get("distance_m") or 0.0)
         elev_m = float(rec.get("elevation_gain_m") or 0.0)
+        loss_m = rec.get("elevation_loss_m")
         mov_s = float(rec.get("moving_duration_s") or rec.get("duration_s") or 0.0)
         elap_s = rec.get("elapsed_duration_s")
         dist_km = dist_m / 1000.0
@@ -854,7 +951,13 @@ def predict_overall_itra_index(
         eff_dur, _ = select_itra_duration_basis(mov_s, elap_s, is_race=is_race)
         if eff_dur <= 0:
             continue
-        sc = itra_score_from_time(dist_km, elev_m, eff_dur)
+        sc = itra_score_from_time(
+            dist_km,
+            elev_m,
+            eff_dur,
+            elev_loss_m=float(loss_m) if loss_m is not None else None,
+            score_model=resolved_method,
+        )
         rec_w = _itra_recency_weight(days_ago)
         scored_hist.append((sc * rec_w, sc, rec_w))
         if km_eff >= 18.0 and (
@@ -895,6 +998,7 @@ def predict_overall_itra_index(
         source = "race_anchored"
 
     return {
+        "estimate_method": resolved_method,
         "score": final_score,
         "range_low": int(max(50, final_score - half_w)),
         "range_high": int(min(1000, final_score + half_w)),

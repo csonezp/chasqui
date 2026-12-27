@@ -11,6 +11,7 @@ import {
   formatDuration,
   formatPace,
   METRIC_FIELD_LABELS,
+  ITRA_METHOD_SHORT_LABELS,
   normalizeTrailBreakdown,
   QUALITY_BREAKDOWN_KEYS,
   QUALITY_BREAKDOWN_LABELS,
@@ -328,10 +329,22 @@ export default function ActivityDetailDrawer({
                   {isTrail && evaluation.single_scores.itra_score && (
                     <div className="rounded-xl border border-trail-border/60 bg-trail-soft/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex flex-wrap items-baseline gap-2">
-                        <span className="font-semibold text-trail">本场 ITRA 估算{evaluation.single_scores.itra_score.estimate_method === "course_refit_v1" && "（赛道拟合）"}</span>
+                        <span className="font-semibold text-trail">
+                          本场 ITRA 估算
+                          {evaluation.single_scores.itra_score.estimate_method &&
+                            evaluation.single_scores.itra_score.estimate_method !== "wr_v2" &&
+                            `（${ITRA_METHOD_SHORT_LABELS[evaluation.single_scores.itra_score.estimate_method] ?? evaluation.single_scores.itra_score.estimate_method}）`}
+                        </span>
                         <strong className="font-mono text-base font-bold text-ink tabular-nums">
                           {evaluation.single_scores.itra_score.realized_score}
                         </strong>
+                        {evaluation.single_scores.itra_score.range_low != null &&
+                          evaluation.single_scores.itra_score.range_high != null && (
+                            <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                              ({evaluation.single_scores.itra_score.range_low}–
+                              {evaluation.single_scores.itra_score.range_high})
+                            </span>
+                          )}
                         {evaluation.single_scores.itra_score.potential_score != null && (
                           <span className="font-mono text-[11px] text-ink-muted tabular-nums">
                             同等全力 ~{evaluation.single_scores.itra_score.potential_score}

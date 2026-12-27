@@ -1,131 +1,577 @@
 {
-  "generated_at": "2026-12-27T20:37:30",
+  "generated_at": "2026-12-27T23:50:29",
+  "default_model": "wr_v2",
+  "official_single_race": {
+    "summary": {
+      "fit": {
+        "legacy": {
+          "finishes": 24,
+          "events": 7,
+          "mae": 80.42,
+          "race_macro_mae": 58.25,
+          "bias": 80.42,
+          "max_abs_error": 129,
+          "blind_range_hit_pct": 41.7
+        },
+        "course_refit_v1": {
+          "finishes": 24,
+          "events": 7,
+          "mae": 15.42,
+          "race_macro_mae": 23.1,
+          "bias": 7.0,
+          "max_abs_error": 71,
+          "blind_range_hit_pct": 95.8
+        },
+        "wr_v2": {
+          "finishes": 24,
+          "events": 7,
+          "mae": 7.04,
+          "race_macro_mae": 14.19,
+          "bias": -0.21,
+          "max_abs_error": 32,
+          "blind_range_hit_pct": 100.0
+        }
+      },
+      "runner_log": {
+        "legacy": {
+          "finishes": 4,
+          "events": 4,
+          "mae": 28.25,
+          "race_macro_mae": 28.25,
+          "bias": 26.75,
+          "max_abs_error": 49,
+          "blind_range_hit_pct": 50.0
+        },
+        "course_refit_v1": {
+          "finishes": 4,
+          "events": 4,
+          "mae": 19.25,
+          "race_macro_mae": 19.25,
+          "bias": -17.25,
+          "max_abs_error": 36,
+          "blind_range_hit_pct": 50.0
+        },
+        "wr_v2": {
+          "finishes": 4,
+          "events": 4,
+          "mae": 16.5,
+          "race_macro_mae": 16.5,
+          "bias": -6.5,
+          "max_abs_error": 32,
+          "blind_range_hit_pct": 75.0
+        }
+      },
+      "elite_holdout": {
+        "legacy": {
+          "finishes": 7,
+          "events": 7,
+          "mae": 54.0,
+          "race_macro_mae": 54.0,
+          "bias": 31.71,
+          "max_abs_error": 96,
+          "blind_range_hit_pct": 57.1
+        },
+        "course_refit_v1": {
+          "finishes": 7,
+          "events": 7,
+          "mae": 37.57,
+          "race_macro_mae": 37.57,
+          "bias": -20.43,
+          "max_abs_error": 177,
+          "blind_range_hit_pct": 85.7
+        },
+        "wr_v2": {
+          "finishes": 7,
+          "events": 7,
+          "mae": 40.86,
+          "race_macro_mae": 40.86,
+          "bias": -18.86,
+          "max_abs_error": 206,
+          "blind_range_hit_pct": 85.7
+        }
+      },
+      "additional_race_reports": {
+        "legacy": {
+          "finishes": 3,
+          "events": 3,
+          "mae": 10.67,
+          "race_macro_mae": 10.67,
+          "bias": -10.67,
+          "max_abs_error": 24,
+          "blind_range_hit_pct": 100.0
+        },
+        "course_refit_v1": {
+          "finishes": 3,
+          "events": 3,
+          "mae": 59.67,
+          "race_macro_mae": 59.67,
+          "bias": -59.67,
+          "max_abs_error": 68,
+          "blind_range_hit_pct": 0.0
+        },
+        "wr_v2": {
+          "finishes": 3,
+          "events": 3,
+          "mae": 45.67,
+          "race_macro_mae": 45.67,
+          "bias": -45.67,
+          "max_abs_error": 54,
+          "blind_range_hit_pct": 33.3
+        }
+      },
+      "all_external": {
+        "legacy": {
+          "finishes": 14,
+          "events": 13,
+          "mae": 37.36,
+          "race_macro_mae": 39.96,
+          "bias": 21.21,
+          "max_abs_error": 96,
+          "blind_range_hit_pct": 64.3
+        },
+        "course_refit_v1": {
+          "finishes": 14,
+          "events": 13,
+          "mae": 37.07,
+          "race_macro_mae": 36.31,
+          "bias": -27.93,
+          "max_abs_error": 177,
+          "blind_range_hit_pct": 57.1
+        },
+        "wr_v2": {
+          "finishes": 14,
+          "events": 13,
+          "mae": 34.93,
+          "race_macro_mae": 35.73,
+          "bias": -21.07,
+          "max_abs_error": 206,
+          "blind_range_hit_pct": 71.4
+        }
+      },
+      "external_excl_jinshanling": {
+        "legacy": {
+          "finishes": 13,
+          "events": 12,
+          "mae": 34.23,
+          "race_macro_mae": 36.79,
+          "bias": 28.85,
+          "max_abs_error": 96,
+          "blind_range_hit_pct": 69.2
+        },
+        "course_refit_v1": {
+          "finishes": 13,
+          "events": 12,
+          "mae": 26.31,
+          "race_macro_mae": 24.58,
+          "bias": -16.46,
+          "max_abs_error": 68,
+          "blind_range_hit_pct": 61.5
+        },
+        "wr_v2": {
+          "finishes": 13,
+          "events": 12,
+          "mae": 21.77,
+          "race_macro_mae": 21.54,
+          "bias": -6.85,
+          "max_abs_error": 54,
+          "blind_range_hit_pct": 76.9
+        }
+      },
+      "all_editions": {
+        "legacy": {
+          "finishes": 38,
+          "events": 20,
+          "mae": 64.55,
+          "race_macro_mae": 46.36,
+          "bias": 58.61,
+          "max_abs_error": 129,
+          "blind_range_hit_pct": 50.0
+        },
+        "course_refit_v1": {
+          "finishes": 38,
+          "events": 20,
+          "mae": 23.39,
+          "race_macro_mae": 31.69,
+          "bias": -5.87,
+          "max_abs_error": 177,
+          "blind_range_hit_pct": 81.6
+        },
+        "wr_v2": {
+          "finishes": 38,
+          "events": 20,
+          "mae": 17.32,
+          "race_macro_mae": 28.19,
+          "bias": -7.89,
+          "max_abs_error": 206,
+          "blind_range_hit_pct": 89.5
+        }
+      }
+    },
+    "per_event_sample": [
+      {
+        "event": "Innsbruck 2023 short",
+        "split": "fit",
+        "distance_km": 45.2,
+        "ascent_m": 3121.0,
+        "km_effort": 76.4,
+        "observed": 935,
+        "legacy": 1000,
+        "course_refit_v1": 933,
+        "wr_v2": 931
+      },
+      {
+        "event": "Innsbruck 2023 long",
+        "split": "fit",
+        "distance_km": 86.9,
+        "ascent_m": 6500.0,
+        "km_effort": 151.9,
+        "observed": 937,
+        "legacy": 1000,
+        "course_refit_v1": 963,
+        "wr_v2": 942
+      },
+      {
+        "event": "Canfranc 2025 short",
+        "split": "fit",
+        "distance_km": 44.5,
+        "ascent_m": 3660.0,
+        "km_effort": 81.1,
+        "observed": 877,
+        "legacy": 973,
+        "course_refit_v1": 877,
+        "wr_v2": 859
+      },
+      {
+        "event": "Canfranc 2025 long",
+        "split": "fit",
+        "distance_km": 82.0,
+        "ascent_m": 5414.0,
+        "km_effort": 136.1,
+        "observed": 970,
+        "legacy": 1000,
+        "course_refit_v1": 957,
+        "wr_v2": 950
+      },
+      {
+        "event": "Chianti Castles 2025",
+        "split": "fit",
+        "distance_km": 118.0,
+        "ascent_m": 4840.0,
+        "km_effort": 166.4,
+        "observed": 968,
+        "legacy": 1000,
+        "course_refit_v1": 1000,
+        "wr_v2": 1000
+      },
+      {
+        "event": "UTMB 2025",
+        "split": "fit",
+        "distance_km": 174.0,
+        "ascent_m": 9900.0,
+        "km_effort": 273.0,
+        "observed": 966,
+        "legacy": 1000,
+        "course_refit_v1": 986,
+        "wr_v2": 953
+      },
+      {
+        "event": "Javelina 100 miles 2025",
+        "split": "fit",
+        "distance_km": 160.5,
+        "ascent_m": 1720.0,
+        "km_effort": 177.7,
+        "observed": 836,
+        "legacy": 871,
+        "course_refit_v1": 765,
+        "wr_v2": 828,
+        "itra_pre_race_fl": 998
+      },
+      {
+        "event": "Kunyu Wenshui 2025",
+        "split": "runner_log",
+        "distance_km": 29.0,
+        "ascent_m": 977.0,
+        "km_effort": 38.8,
+        "observed": 335,
+        "legacy": 374,
+        "course_refit_v1": 339,
+        "wr_v2": 342
+      },
+      {
+        "event": "Yantai Starlight 2025",
+        "split": "runner_log",
+        "distance_km": 22.0,
+        "ascent_m": 670.0,
+        "km_effort": 28.7,
+        "observed": 374,
+        "legacy": 423,
+        "course_refit_v1": 363,
+        "wr_v2": 387
+      },
+      {
+        "event": "Weihai 35 day 2026",
+        "split": "runner_log",
+        "distance_km": 35.0,
+        "ascent_m": 1358.0,
+        "km_effort": 48.6,
+        "observed": 298,
+        "legacy": 295,
+        "course_refit_v1": 272,
+        "wr_v2": 284
+      },
+      {
+        "event": "Qingdao Mountaintop 15 2026",
+        "split": "runner_log",
+        "distance_km": 15.0,
+        "ascent_m": 1091.0,
+        "km_effort": 25.9,
+        "observed": 314,
+        "legacy": 336,
+        "course_refit_v1": 278,
+        "wr_v2": 282
+      },
+      {
+        "event": "Jinshanling elite 2026",
+        "split": "elite_holdout",
+        "distance_km": 23.7,
+        "ascent_m": 1509.0,
+        "km_effort": 38.8,
+        "observed": 971,
+        "legacy": 893,
+        "course_refit_v1": 794,
+        "wr_v2": 765,
+        "itra_pre_race_fl": 761
+      },
+      {
+        "event": "Tsaigu 50 2026",
+        "split": "elite_holdout",
+        "distance_km": 49.44,
+        "ascent_m": 2521.0,
+        "km_effort": 74.7,
+        "observed": 891,
+        "legacy": 936,
+        "course_refit_v1": 868,
+        "wr_v2": 890,
+        "itra_pre_race_fl": 867
+      },
+      {
+        "event": "Tsaigu 105 2026",
+        "split": "elite_holdout",
+        "distance_km": 107.43,
+        "ascent_m": 6113.0,
+        "km_effort": 168.6,
+        "observed": 970,
+        "legacy": 1000,
+        "course_refit_v1": 967,
+        "wr_v2": 968,
+        "itra_pre_race_fl": 1000
+      },
+      {
+        "event": "Neirivue Moleson 2026",
+        "split": "elite_holdout",
+        "distance_km": 10.6,
+        "ascent_m": 1290.0,
+        "km_effort": 23.5,
+        "observed": 987,
+        "legacy": 1000,
+        "course_refit_v1": 1000,
+        "wr_v2": 1000
+      },
+      {
+        "event": "Marato dels Dements 2026",
+        "split": "elite_holdout",
+        "distance_km": 42.0,
+        "ascent_m": 3903.0,
+        "km_effort": 81.0,
+        "observed": 970,
+        "legacy": 1000,
+        "course_refit_v1": 1000,
+        "wr_v2": 1000
+      },
+      {
+        "event": "Marathon du Mont Blanc 2026",
+        "split": "elite_holdout",
+        "distance_km": 42.0,
+        "ascent_m": 2540.0,
+        "km_effort": 67.4,
+        "observed": 873,
+        "legacy": 959,
+        "course_refit_v1": 878,
+        "wr_v2": 890
+      },
+      {
+        "event": "Zegama Aizkorri 2026",
+        "split": "elite_holdout",
+        "distance_km": 42.195,
+        "ascent_m": 2736.0,
+        "km_effort": 69.6,
+        "observed": 858,
+        "legacy": 954,
+        "course_refit_v1": 870,
+        "wr_v2": 875
+      },
+      {
+        "event": "Mogan 100 2026",
+        "split": "additional_race_reports",
+        "distance_km": 91.86,
+        "ascent_m": 4903.0,
+        "km_effort": 140.9,
+        "observed": 445,
+        "legacy": 421,
+        "course_refit_v1": 387,
+        "wr_v2": 391,
+        "itra_pre_race_fl": 386
+      },
+      {
+        "event": "Huangshan Huizhou 100 2026",
+        "split": "additional_race_reports",
+        "distance_km": 102.0,
+        "ascent_m": 5409.0,
+        "km_effort": 156.1,
+        "observed": 550,
+        "legacy": 546,
+        "course_refit_v1": 497,
+        "wr_v2": 502
+      },
+      {
+        "event": "Weihai 35 day 2026 winner",
+        "split": "additional_race_reports",
+        "distance_km": 35.0,
+        "ascent_m": 1358.0,
+        "km_effort": 48.6,
+        "observed": 822,
+        "legacy": 818,
+        "course_refit_v1": 754,
+        "wr_v2": 787
+      }
+    ]
+  },
   "utmb_2025": {
     "dev_D1": {
       "best_per_runner": {
         "n": 197,
-        "mae": 58.3,
-        "rmse": 74.5,
-        "bias": 12.8,
-        "pearson_r": 0.8863,
-        "spearman_rho": 0.8669,
-        "within_45_pct": 48.2,
-        "within_60_pct": 60.9,
-        "within_75_pct": 70.1,
-        "within_100_pct": 81.2
+        "mae": 79.5,
+        "rmse": 96.1,
+        "bias": -71.2,
+        "pearson_r": 0.8838,
+        "spearman_rho": 0.867,
+        "within_45_pct": 33.0,
+        "within_60_pct": 40.1,
+        "within_75_pct": 50.3,
+        "within_100_pct": 70.1
       },
       "all_finishes": {
         "n": 309,
-        "mae": 59.6,
-        "rmse": 76.4,
-        "bias": 10.8,
-        "pearson_r": 0.8736,
-        "spearman_rho": 0.8486,
-        "within_45_pct": 48.2,
-        "within_60_pct": 61.2,
-        "within_75_pct": 68.9,
-        "within_100_pct": 79.6
+        "mae": 82.5,
+        "rmse": 99.8,
+        "bias": -74.0,
+        "pearson_r": 0.8715,
+        "spearman_rho": 0.8485,
+        "within_45_pct": 31.7,
+        "within_60_pct": 39.2,
+        "within_75_pct": 51.5,
+        "within_100_pct": 68.9
       },
       "by_tier": {
         "<550": {
           "n": 76,
-          "mae": 38.6,
-          "rmse": 55.0,
-          "bias": 17.3,
-          "pearson_r": 0.3621,
-          "spearman_rho": 0.5469,
-          "within_45_pct": 75.0,
-          "within_60_pct": 84.2,
-          "within_75_pct": 90.8,
-          "within_100_pct": 94.7
+          "mae": 61.1,
+          "rmse": 70.4,
+          "bias": -51.1,
+          "pearson_r": 0.3636,
+          "spearman_rho": 0.5501,
+          "within_45_pct": 42.1,
+          "within_60_pct": 51.3,
+          "within_75_pct": 61.8,
+          "within_100_pct": 88.2
         },
         "550-749": {
           "n": 85,
-          "mae": 62.8,
-          "rmse": 76.1,
-          "bias": -18.2,
-          "pearson_r": 0.6535,
+          "mae": 104.3,
+          "rmse": 120.5,
+          "bias": -102.7,
+          "pearson_r": 0.6533,
           "spearman_rho": 0.6435,
-          "within_45_pct": 38.8,
-          "within_60_pct": 52.9,
-          "within_75_pct": 63.5,
-          "within_100_pct": 76.5
+          "within_45_pct": 20.0,
+          "within_60_pct": 23.5,
+          "within_75_pct": 32.9,
+          "within_100_pct": 47.1
         },
         ">=750": {
           "n": 36,
-          "mae": 89.5,
-          "rmse": 101.6,
-          "bias": 76.2,
-          "pearson_r": 0.5698,
-          "spearman_rho": 0.5716,
-          "within_45_pct": 13.9,
-          "within_60_pct": 30.6,
-          "within_75_pct": 41.7,
-          "within_100_pct": 63.9
+          "mae": 59.6,
+          "rmse": 76.3,
+          "bias": -39.5,
+          "pearson_r": 0.5666,
+          "spearman_rho": 0.5677,
+          "within_45_pct": 44.4,
+          "within_60_pct": 55.6,
+          "within_75_pct": 66.7,
+          "within_100_pct": 86.1
         }
       }
     },
     "holdout_R1": {
       "best_per_runner": {
         "n": 190,
-        "mae": 53.4,
-        "rmse": 68.6,
-        "bias": 9.5,
-        "pearson_r": 0.8967,
-        "spearman_rho": 0.8485,
-        "within_45_pct": 50.5,
-        "within_60_pct": 63.7,
-        "within_75_pct": 73.7,
-        "within_100_pct": 87.9
+        "mae": 77.8,
+        "rmse": 96.2,
+        "bias": -74.1,
+        "pearson_r": 0.8961,
+        "spearman_rho": 0.8492,
+        "within_45_pct": 35.3,
+        "within_60_pct": 43.2,
+        "within_75_pct": 56.3,
+        "within_100_pct": 71.1
       },
       "all_finishes": {
         "n": 291,
-        "mae": 52.2,
-        "rmse": 65.5,
-        "bias": 8.2,
-        "pearson_r": 0.9108,
-        "spearman_rho": 0.8533,
-        "within_45_pct": 48.8,
-        "within_60_pct": 64.3,
-        "within_75_pct": 75.3,
-        "within_100_pct": 89.0
+        "mae": 79.0,
+        "rmse": 96.3,
+        "bias": -75.9,
+        "pearson_r": 0.9103,
+        "spearman_rho": 0.8536,
+        "within_45_pct": 34.0,
+        "within_60_pct": 41.9,
+        "within_75_pct": 53.6,
+        "within_100_pct": 69.4
       },
       "by_tier": {
         "<550": {
           "n": 86,
-          "mae": 38.7,
-          "rmse": 50.5,
-          "bias": 18.0,
-          "pearson_r": 0.2759,
-          "spearman_rho": 0.336,
-          "within_45_pct": 64.0,
-          "within_60_pct": 81.4,
-          "within_75_pct": 89.5,
-          "within_100_pct": 96.5
+          "mae": 57.2,
+          "rmse": 67.1,
+          "bias": -50.4,
+          "pearson_r": 0.2769,
+          "spearman_rho": 0.3448,
+          "within_45_pct": 43.0,
+          "within_60_pct": 53.5,
+          "within_75_pct": 70.9,
+          "within_100_pct": 84.9
         },
         "550-749": {
           "n": 68,
-          "mae": 56.5,
-          "rmse": 69.4,
-          "bias": -17.1,
-          "pearson_r": 0.7421,
-          "spearman_rho": 0.7273,
-          "within_45_pct": 45.6,
-          "within_60_pct": 57.4,
-          "within_75_pct": 67.6,
-          "within_100_pct": 86.8
+          "mae": 103.2,
+          "rmse": 117.8,
+          "bias": -103.2,
+          "pearson_r": 0.7424,
+          "spearman_rho": 0.7284,
+          "within_45_pct": 20.6,
+          "within_60_pct": 23.5,
+          "within_75_pct": 35.3,
+          "within_100_pct": 50.0
         },
         ">=750": {
           "n": 36,
-          "mae": 82.8,
-          "rmse": 98.1,
-          "bias": 39.7,
-          "pearson_r": 0.5921,
-          "spearman_rho": 0.6818,
-          "within_45_pct": 27.8,
-          "within_60_pct": 33.3,
-          "within_75_pct": 47.2,
-          "within_100_pct": 69.4
+          "mae": 79.1,
+          "rmse": 108.8,
+          "bias": -75.9,
+          "pearson_r": 0.602,
+          "spearman_rho": 0.6811,
+          "within_45_pct": 44.4,
+          "within_60_pct": 55.6,
+          "within_75_pct": 61.1,
+          "within_100_pct": 77.8
         }
       }
     }
@@ -134,206 +580,206 @@
     "dev_D2": {
       "top5_weighted": {
         "n": 694,
-        "mae": 71.5,
-        "rmse": 89.9,
-        "bias": 22.0,
-        "pearson_r": 0.7544,
-        "spearman_rho": 0.6922,
-        "within_45_pct": 39.0,
-        "within_60_pct": 50.6,
-        "within_75_pct": 60.4,
-        "within_100_pct": 74.4
+        "mae": 65.0,
+        "rmse": 85.0,
+        "bias": -14.9,
+        "pearson_r": 0.7481,
+        "spearman_rho": 0.6805,
+        "within_45_pct": 44.5,
+        "within_60_pct": 56.1,
+        "within_75_pct": 66.0,
+        "within_100_pct": 78.2
       },
       "all_single_finishes": {
         "n": 3504,
-        "mae": 77.2,
-        "rmse": 100.4,
-        "bias": -7.8,
-        "pearson_r": 0.7428,
-        "spearman_rho": 0.6901,
-        "within_45_pct": 38.7,
-        "within_60_pct": 49.8,
-        "within_75_pct": 58.8,
-        "within_100_pct": 71.1
+        "mae": 82.3,
+        "rmse": 107.5,
+        "bias": -45.8,
+        "pearson_r": 0.7283,
+        "spearman_rho": 0.6756,
+        "within_45_pct": 36.8,
+        "within_60_pct": 46.9,
+        "within_75_pct": 55.4,
+        "within_100_pct": 68.4
       },
-      "within_runner_sd": 58.3,
+      "within_runner_sd": 56.3,
       "by_distance": {
         "short_<50": {
           "n": 587,
-          "mae": 91.2,
-          "rmse": 116.2,
-          "bias": -0.9,
-          "pearson_r": 0.6065,
-          "spearman_rho": 0.5839,
+          "mae": 96.3,
+          "rmse": 124.9,
+          "bias": -59.4,
+          "pearson_r": 0.5914,
+          "spearman_rho": 0.5706,
           "within_45_pct": 31.0,
-          "within_60_pct": 41.9,
-          "within_75_pct": 49.9,
-          "within_100_pct": 62.5
+          "within_60_pct": 40.7,
+          "within_75_pct": 50.3,
+          "within_100_pct": 63.0
         },
         "mid_50-119": {
           "n": 1934,
-          "mae": 74.4,
-          "rmse": 96.7,
-          "bias": -9.2,
-          "pearson_r": 0.7556,
-          "spearman_rho": 0.6938,
-          "within_45_pct": 40.1,
-          "within_60_pct": 51.5,
-          "within_75_pct": 60.4,
-          "within_100_pct": 73.0
+          "mae": 76.7,
+          "rmse": 100.9,
+          "bias": -35.7,
+          "pearson_r": 0.7437,
+          "spearman_rho": 0.683,
+          "within_45_pct": 40.3,
+          "within_60_pct": 51.1,
+          "within_75_pct": 58.8,
+          "within_100_pct": 70.8
         },
         "long_>=120": {
           "n": 983,
-          "mae": 74.1,
-          "rmse": 97.2,
-          "bias": -9.2,
-          "pearson_r": 0.7872,
-          "spearman_rho": 0.7452,
-          "within_45_pct": 40.5,
-          "within_60_pct": 51.3,
-          "within_75_pct": 61.0,
-          "within_100_pct": 72.5
+          "mae": 85.0,
+          "rmse": 108.6,
+          "bias": -57.5,
+          "pearson_r": 0.7722,
+          "spearman_rho": 0.7311,
+          "within_45_pct": 33.5,
+          "within_60_pct": 42.5,
+          "within_75_pct": 51.9,
+          "within_100_pct": 66.9
         }
       },
       "by_steepness": {
         "flat_<40m_km": {
           "n": 1010,
-          "mae": 77.2,
-          "rmse": 102.1,
-          "bias": -8.3,
-          "pearson_r": 0.6727,
-          "spearman_rho": 0.6313,
-          "within_45_pct": 40.5,
-          "within_60_pct": 50.8,
-          "within_75_pct": 59.6,
-          "within_100_pct": 70.9
+          "mae": 76.0,
+          "rmse": 101.8,
+          "bias": -24.9,
+          "pearson_r": 0.6767,
+          "spearman_rho": 0.6357,
+          "within_45_pct": 41.3,
+          "within_60_pct": 51.5,
+          "within_75_pct": 59.3,
+          "within_100_pct": 73.2
         },
         "mod_40-60m_km": {
           "n": 1626,
-          "mae": 76.5,
-          "rmse": 99.0,
-          "bias": -10.6,
-          "pearson_r": 0.7469,
-          "spearman_rho": 0.6944,
-          "within_45_pct": 38.6,
-          "within_60_pct": 49.9,
-          "within_75_pct": 58.5,
-          "within_100_pct": 71.8
+          "mae": 82.2,
+          "rmse": 106.5,
+          "bias": -48.3,
+          "pearson_r": 0.7391,
+          "spearman_rho": 0.686,
+          "within_45_pct": 36.7,
+          "within_60_pct": 46.9,
+          "within_75_pct": 55.4,
+          "within_100_pct": 68.3
         },
         "steep_>60m_km": {
           "n": 868,
-          "mae": 78.4,
-          "rmse": 101.1,
-          "bias": -2.1,
-          "pearson_r": 0.7788,
-          "spearman_rho": 0.7342,
-          "within_45_pct": 36.6,
-          "within_60_pct": 48.5,
-          "within_75_pct": 58.4,
-          "within_100_pct": 70.0
+          "mae": 90.0,
+          "rmse": 115.4,
+          "bias": -65.5,
+          "pearson_r": 0.7726,
+          "spearman_rho": 0.7231,
+          "within_45_pct": 32.0,
+          "within_60_pct": 41.7,
+          "within_75_pct": 50.9,
+          "within_100_pct": 63.2
         }
       }
     },
     "holdout_R1_multi": {
       "top5_weighted": {
         "n": 710,
-        "mae": 74.4,
-        "rmse": 98.4,
-        "bias": 17.0,
-        "pearson_r": 0.6922,
-        "spearman_rho": 0.6329,
-        "within_45_pct": 40.0,
-        "within_60_pct": 52.8,
-        "within_75_pct": 61.7,
-        "within_100_pct": 73.0
+        "mae": 70.2,
+        "rmse": 94.8,
+        "bias": -19.8,
+        "pearson_r": 0.6888,
+        "spearman_rho": 0.6276,
+        "within_45_pct": 41.8,
+        "within_60_pct": 55.5,
+        "within_75_pct": 66.3,
+        "within_100_pct": 77.0
       },
       "all_single_finishes": {
         "n": 3583,
-        "mae": 80.8,
-        "rmse": 107.2,
-        "bias": -9.7,
-        "pearson_r": 0.6918,
-        "spearman_rho": 0.6481,
-        "within_45_pct": 37.5,
-        "within_60_pct": 48.3,
-        "within_75_pct": 57.1,
-        "within_100_pct": 69.8
+        "mae": 86.3,
+        "rmse": 114.2,
+        "bias": -47.9,
+        "pearson_r": 0.6806,
+        "spearman_rho": 0.6323,
+        "within_45_pct": 36.6,
+        "within_60_pct": 46.4,
+        "within_75_pct": 55.3,
+        "within_100_pct": 67.3
       },
-      "within_runner_sd": 58.9,
+      "within_runner_sd": 57.5,
       "by_distance": {
         "short_<50": {
           "n": 602,
-          "mae": 92.7,
-          "rmse": 121.9,
-          "bias": 8.0,
-          "pearson_r": 0.4919,
-          "spearman_rho": 0.4625,
-          "within_45_pct": 33.4,
-          "within_60_pct": 43.0,
-          "within_75_pct": 50.5,
-          "within_100_pct": 62.6
+          "mae": 95.4,
+          "rmse": 126.3,
+          "bias": -52.2,
+          "pearson_r": 0.4861,
+          "spearman_rho": 0.4582,
+          "within_45_pct": 34.1,
+          "within_60_pct": 44.4,
+          "within_75_pct": 52.2,
+          "within_100_pct": 64.6
         },
         "mid_50-119": {
           "n": 1913,
-          "mae": 77.9,
-          "rmse": 103.1,
-          "bias": -13.0,
-          "pearson_r": 0.7239,
-          "spearman_rho": 0.6732,
-          "within_45_pct": 39.2,
-          "within_60_pct": 49.4,
-          "within_75_pct": 58.0,
-          "within_100_pct": 71.5
+          "mae": 81.7,
+          "rmse": 108.0,
+          "bias": -39.7,
+          "pearson_r": 0.7103,
+          "spearman_rho": 0.6569,
+          "within_45_pct": 38.0,
+          "within_60_pct": 48.2,
+          "within_75_pct": 57.8,
+          "within_100_pct": 69.3
         },
         "long_>=120": {
           "n": 1068,
-          "mae": 79.4,
-          "rmse": 105.6,
-          "bias": -13.7,
-          "pearson_r": 0.7236,
-          "spearman_rho": 0.6885,
-          "within_45_pct": 36.9,
-          "within_60_pct": 49.3,
-          "within_75_pct": 59.3,
-          "within_100_pct": 70.9
+          "mae": 89.4,
+          "rmse": 117.7,
+          "bias": -60.2,
+          "pearson_r": 0.7117,
+          "spearman_rho": 0.6687,
+          "within_45_pct": 35.6,
+          "within_60_pct": 44.1,
+          "within_75_pct": 52.4,
+          "within_100_pct": 65.2
         }
       },
       "by_steepness": {
         "flat_<40m_km": {
           "n": 1038,
-          "mae": 83.7,
-          "rmse": 112.5,
-          "bias": -14.6,
-          "pearson_r": 0.6097,
-          "spearman_rho": 0.5984,
-          "within_45_pct": 37.6,
-          "within_60_pct": 47.8,
-          "within_75_pct": 57.1,
-          "within_100_pct": 68.5
+          "mae": 83.3,
+          "rmse": 113.1,
+          "bias": -31.4,
+          "pearson_r": 0.6121,
+          "spearman_rho": 0.5896,
+          "within_45_pct": 38.4,
+          "within_60_pct": 48.2,
+          "within_75_pct": 57.9,
+          "within_100_pct": 69.6
         },
         "mod_40-60m_km": {
           "n": 1619,
-          "mae": 78.7,
-          "rmse": 104.2,
-          "bias": -7.0,
-          "pearson_r": 0.7126,
-          "spearman_rho": 0.6626,
-          "within_45_pct": 38.7,
-          "within_60_pct": 49.5,
-          "within_75_pct": 57.4,
-          "within_100_pct": 70.7
+          "mae": 83.1,
+          "rmse": 110.0,
+          "bias": -45.2,
+          "pearson_r": 0.7096,
+          "spearman_rho": 0.6587,
+          "within_45_pct": 38.1,
+          "within_60_pct": 48.4,
+          "within_75_pct": 57.0,
+          "within_100_pct": 68.9
         },
         "steep_>60m_km": {
           "n": 926,
-          "mae": 81.5,
-          "rmse": 106.3,
-          "bias": -8.9,
-          "pearson_r": 0.7183,
-          "spearman_rho": 0.6684,
-          "within_45_pct": 35.5,
-          "within_60_pct": 46.7,
-          "within_75_pct": 56.6,
-          "within_100_pct": 69.9
+          "mae": 95.3,
+          "rmse": 122.4,
+          "bias": -71.1,
+          "pearson_r": 0.7157,
+          "spearman_rho": 0.6661,
+          "within_45_pct": 32.0,
+          "within_60_pct": 40.8,
+          "within_75_pct": 49.2,
+          "within_100_pct": 61.9
         }
       }
     }
@@ -342,20 +788,20 @@
     "trap_2015_2017_unseen": {
       "unseen_athletes": 5324,
       "short_to_mid_pairs": 1222,
-      "mid_minus_short_bias": -9.6,
+      "mid_minus_short_bias": 22.9,
       "mid_to_ultra_pairs": 4883,
-      "ultra_minus_mid_bias": -24.0,
+      "ultra_minus_mid_bias": -44.6,
       "next_race_prediction": {
         "n": 5238,
-        "mae": 64.8,
-        "rmse": 85.6,
-        "bias": 27.3,
-        "pearson_r": 0.7092,
-        "spearman_rho": 0.6669,
-        "within_45_pct": 45.8,
-        "within_60_pct": 57.9,
-        "within_75_pct": 67.9,
-        "within_100_pct": 79.6
+        "mae": 66.5,
+        "rmse": 86.6,
+        "bias": 32.2,
+        "pearson_r": 0.6756,
+        "spearman_rho": 0.6259,
+        "within_45_pct": 44.2,
+        "within_60_pct": 56.5,
+        "within_75_pct": 66.1,
+        "within_100_pct": 77.5
       }
     },
     "tidytuesday_2019_2021": {
@@ -363,15 +809,15 @@
       "multi_race_runners": 3632,
       "next_ultra_prediction": {
         "n": 3632,
-        "mae": 59.1,
-        "rmse": 82.5,
-        "bias": -2.8,
-        "pearson_r": 0.672,
-        "spearman_rho": 0.6381,
-        "within_45_pct": 51.7,
-        "within_60_pct": 63.5,
-        "within_75_pct": 73.0,
-        "within_100_pct": 83.5
+        "mae": 55.0,
+        "rmse": 75.9,
+        "bias": -0.1,
+        "pearson_r": 0.662,
+        "spearman_rho": 0.6322,
+        "within_45_pct": 54.2,
+        "within_60_pct": 66.7,
+        "within_75_pct": 75.1,
+        "within_100_pct": 85.6
       }
     }
   },
@@ -383,7 +829,7 @@
     "guard_fails": 0,
     "single_itra_emitted": 36,
     "potential_badges_emitted": 31,
-    "mean_potential_minus_realized": 126.1,
+    "mean_potential_minus_realized": 116.9,
     "model_only_consistency_checks": 796,
     "model_only_max_gap_outside_categories": 0.0
   }

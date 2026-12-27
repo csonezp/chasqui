@@ -913,40 +913,69 @@ def test_itra_performance_index_single_overall_guardrails_and_card():
 def test_itra_refit_respects_frozen_model_in_local_and_anchored_replays(store, tmp_path):
     import json
 
-    from chasqui.ai.physiology import predict_single_itra_score
+    from chasqui.ai.physiology import (
+        itra_score_from_time,
+        predict_overall_itra_index,
+        predict_single_itra_score,
+    )
 
     class LocalOrStubExecutor:
         def call(self, name, config, prompt, schema, *, context=None):
-            # The remote answer deliberately uses legacy ITRA. Its anchored result must use the frozen trial model.
-            return score_local(prompt, config if name == "local_algo" else {}, schema)
+            # The remote answer deliberately uses legacy ITRA. Its anchored result must use the frozen model.
+            return score_local(prompt, config if name == "local_algo" else {"itra_score_model": "legacy"}, schema)
 
     seed(store, tmp_path, 2)
     with store.write() as conn:
         conn.execute("UPDATE activities SET run_subtype='trail_run'")
     manager = TaskManager(store, None, None, Engine(store, LocalOrStubExecutor()))
-    for provider, granularity in (("local_algo", "per_item"), ("llm_api", "window_batch")):
-        store.update(
-            "ai",
-            {"active": provider, "collaboration_mode": "algo_anchored", "itra_score_model": "course_refit_v1"},
-        )
-        params = {"granularity": granularity, "window_size": 2}
-        ctx = Context(manager, manager.submit("full_replay", params)["task_id"])
-        manager.engine.freeze(ctx, "full_replay", None, params)
-        store.update("ai", {"itra_score_model": "legacy"})
-        manager.engine.score(ctx, "full_replay", None, params)
-        rows = store.rows("SELECT output_json FROM activity_evaluations WHERE is_current=1")
-        assert len(rows) == 2
-        for row in rows:
-            score = json.loads(row["output_json"])["single_scores"]["itra_score"]
-            assert score["estimate_method"] == "course_refit_v1"
-    # Out-of-domain inputs explicitly fall back; old callers retain their original shape.
+    for model_name in ("wr_v2", "course_refit_v1"):
+        for provider, granularity in (("local_algo", "per_item"), ("llm_api", "window_batch")):
+            store.update(
+                "ai",
+                {"active": provider, "collaboration_mode": "algo_anchored", "itra_score_model": model_name},
+            )
+            params = {"granularity": granularity, "window_size": 2}
+            ctx = Context(manager, manager.submit("full_replay", params)["task_id"])
+            manager.engine.freeze(ctx, "full_replay", None, params)
+            store.update("ai", {"itra_score_model": "legacy"})
+            manager.engine.score(ctx, "full_replay", None, params)
+            rows = store.rows("SELECT output_json FROM activity_evaluations WHERE is_current=1")
+            assert len(rows) == 2
+            for row in rows:
+                out = json.loads(row["output_json"])
+                score = out["single_scores"]["itra_score"]
+                ov = out["overall_scores_update"]["itra_index"]
+                assert score["estimate_method"] == model_name
+                assert score["range_low"] <= score["realized_score"] <= score["range_high"]
+                assert ov["estimate_method"] == model_name
+
+    # Out-of-domain inputs for course_refit_v1 explicitly fall back to legacy; wr_v2 stays valid across all distances.
     out_of_domain = predict_single_itra_score(200_000, 4000, 110_000, score_model="course_refit_v1")
-    legacy = predict_single_itra_score(200_000, 4000, 110_000)
-    assert out_of_domain == {**legacy, "estimate_method": "legacy"}
-    assert "estimate_method" not in legacy
+    legacy = predict_single_itra_score(200_000, 4000, 110_000, score_model="legacy")
+    wr = predict_single_itra_score(200_000, 4000, 110_000)
+    assert out_of_domain == legacy
+    assert out_of_domain["estimate_method"] == "legacy"
+    assert wr["estimate_method"] == "wr_v2"
+    assert wr["realized_score"] < legacy["realized_score"]
+
+    # Verified reference spot-checks on official single-race scores
     assert (
-        predict_single_itra_score(22000, 670, 11399, is_race=True, score_model="course_refit_v1")[
-            "realized_score"
-        ]
+        predict_single_itra_score(22000, 670, 11399, is_race=True, score_model="course_refit_v1")["realized_score"]
         == 363
     )
+    assert predict_single_itra_score(49440, 2521, 15945, is_race=True)["realized_score"] == 890  # Tsaigu 50 (actual 891)
+    assert predict_single_itra_score(160500, 1720, 48703, is_race=True)["realized_score"] == 828  # Javelina 100mi (actual 836)
+
+    # Asymmetric descent: loop (D- == D+) matches omitted D-; pure uphill VK (D- == 0) reduces reference time properly.
+    loop_no_loss = itra_score_from_time(20.0, 1000.0, 10000.0)
+    loop_with_loss = itra_score_from_time(20.0, 1000.0, 10000.0, elev_loss_m=1000.0)
+    vk_uphill_only = itra_score_from_time(10.6, 1290.0, 3332.0, elev_loss_m=0.0)
+    assert loop_no_loss == loop_with_loss
+    assert 960 <= vk_uphill_only <= 990  # Neirivue Moleson 2026 actual 987
+
+    # Overall ITRA index respects score_model across both model brackets and 36m history
+    mids = {"20k": 9600.0, "30k": 15300.0, "50k": 27300.0, "100k": 67500.0}
+    ov_wr = predict_overall_itra_index(mids, score_model="wr_v2")
+    ov_leg = predict_overall_itra_index(mids, score_model="legacy")
+    assert ov_wr["estimate_method"] == "wr_v2" and ov_leg["estimate_method"] == "legacy"
+    assert ov_wr["model_score"] < ov_leg["model_score"] - 35

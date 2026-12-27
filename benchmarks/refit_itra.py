@@ -181,10 +181,11 @@ def evaluate(editions, params):
         for clock, observed in e["finish_scores"]:
             t = seconds(clock)
             est = {
-                "legacy": itra_score_from_time(km, g, t),
+                "legacy": itra_score_from_time(km, g, t, score_model="legacy"),
                 "simple": bound_score(1000 * params["simple_seconds_per_effort_km"] * (km + g / 100) / t),
                 "catalog": bound_score(1000 * itra_refit_reference_seconds(km, g, params["catalog"]) / t),
                 "refit": bound_score(1000 * itra_refit_reference_seconds(km, g, params["refit"]) / t),
+                "wr_v2": itra_score_from_time(km, g, t, score_model="wr_v2"),
             }
             if "finisher_level" in e:
                 est["cutoff_anchor"] = bound_score(e["finisher_level"] * 3600 * e["cutoff_hours"] / t)
@@ -263,10 +264,20 @@ def main():
             )
             if estimate is None:
                 raise ValueError("course too short for a trail race score")
+            wr_est = predict_single_itra_score(
+                km * 1000,
+                gain,
+                elapsed,
+                elapsed_duration_s=elapsed,
+                is_race=True,
+                score_model="wr_v2",
+            )
             scenario = {
-                "legacy": itra_score_from_time(km, gain, elapsed),
+                "legacy": itra_score_from_time(km, gain, elapsed, score_model="legacy"),
                 "estimate": estimate["realized_score"],
                 "method": estimate["estimate_method"],
+                "wr_v2": wr_est["realized_score"] if wr_est else None,
+                "wr_v2_range": [wr_est["range_low"], wr_est["range_high"]] if wr_est else None,
             }
             if args.peer:
                 peers = [(clock, int(score)) for clock, score in args.peer]

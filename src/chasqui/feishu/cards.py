@@ -65,12 +65,17 @@ def make_card(kind, data, dashboard=""):
             f"**执行质量分**：`{scores['quality_score']:.1f}`",
         ]
         if is_trail and isinstance(itra_single, dict) and itra_single.get("realized_score") is not None:
+            range_txt = (
+                f"（{itra_single['range_low']}–{itra_single['range_high']}）"
+                if itra_single.get("range_low") is not None and itra_single.get("range_high") is not None
+                else "（估算）"
+            )
             pot_txt = (
-                f"（潜力 ~{itra_single['potential_score']}）"
+                f" · 潜力 ~{itra_single['potential_score']}"
                 if itra_single.get("potential_score")
                 else ""
             )
-            left_lines.append(f"**本场 ITRA**：`{itra_single['realized_score']}`（估算）{pot_txt}")
+            left_lines.append(f"**本场 ITRA**：`{itra_single['realized_score']}`{range_txt}{pot_txt}")
         if discipline_profile == "road_only" and not is_trail:
             right_kpi = road_line
         elif discipline_profile == "trail_only" and is_trail:
@@ -80,7 +85,12 @@ def make_card(kind, data, dashboard=""):
         else:
             right_kpi = f"{road_line}\n{trail_line}"
         if is_trail and isinstance(itra_overall, dict) and itra_overall.get("score") is not None:
-            right_kpi += f"\n**综合 ITRA 预估**：`{itra_overall['score']}`"
+            ov_range = (
+                f"（{itra_overall['range_low']}–{itra_overall['range_high']}）"
+                if itra_overall.get("range_low") is not None and itra_overall.get("range_high") is not None
+                else ""
+            )
+            right_kpi += f"\n**综合 ITRA 预估**：`{itra_overall['score']}`{ov_range}"
 
         elements.append(
             {

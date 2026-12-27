@@ -182,11 +182,45 @@ export function normalizeTrailBreakdown(
   };
 }
 
-export type ItraScoreModel = "legacy" | "course_refit_v1";
+export type ItraScoreModel = "wr_v2" | "course_refit_v1" | "legacy";
+
+export const ITRA_SCORE_MODELS: {
+  value: ItraScoreModel;
+  label: string;
+  short: string;
+  desc: string;
+}[] = [
+  {
+    value: "wr_v2",
+    label: "世界纪录基准 v2（默认推荐）",
+    short: "WR 基准 v2",
+    desc: "锚定 World Athletics / IAU 平路世界纪录 × 0.92 理论上限 + 85/15 非对称爬降；零过拟合，覆盖 5–300+ km 全距离，同时统一作用于单场与综合 ITRA 预估。",
+  },
+  {
+    value: "course_refit_v1",
+    label: "公开赛道拟合（Astra 对比）",
+    short: "赛道拟合",
+    desc: "基于 995 条公开中国赛道档案与 7 场官方赛拟合的幂律曲线（平缓百英里与短距离易偏低，供 A/B 对照）。",
+  },
+  {
+    value: "legacy",
+    label: "旧版公式 v1（历史对照）",
+    short: "旧版 v1",
+    desc: "早期按 UTMB 总榜标定的曲线（相对官方单场表现分系统性偏高约 50–90 分，仅作历史版本对照）。",
+  },
+];
+
+export const ITRA_METHOD_SHORT_LABELS: Record<string, string> = {
+  wr_v2: "WR 基准 v2",
+  course_refit_v1: "赛道拟合",
+  legacy: "旧版 v1",
+};
 
 export interface SingleItraScore {
   estimate_method?: ItraScoreModel | null;
   realized_score: number;
+  range_low?: number | null;
+  range_high?: number | null;
   potential_score?: number | null;
   km_effort: number;
   category: "XXS" | "XS" | "S" | "M" | "L" | "XL" | "XXL" | string;
@@ -195,6 +229,7 @@ export interface SingleItraScore {
 }
 
 export interface OverallItraIndex {
+  estimate_method?: ItraScoreModel | null;
   score: number;
   range_low: number;
   range_high: number;

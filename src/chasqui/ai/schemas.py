@@ -43,9 +43,14 @@ class Quality(Model):
     training_fit: Score
 
 
+ItraScoreModel = Literal["wr_v2", "course_refit_v1", "legacy"]
+
+
 class SingleItraScore(Model):
-    estimate_method: Literal["legacy", "course_refit_v1"] | None = None
+    estimate_method: ItraScoreModel | None = None
     realized_score: int = Field(ge=0, le=1000)
+    range_low: int | None = Field(default=None, ge=0, le=1000)
+    range_high: int | None = Field(default=None, ge=0, le=1000)
     potential_score: int | None = Field(default=None, ge=0, le=1000)
     km_effort: float = Field(ge=0)
     category: Literal["XXS", "XS", "S", "M", "L", "XL", "XXL"]
@@ -55,12 +60,14 @@ class SingleItraScore(Model):
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         data = handler(self)
-        if self.estimate_method is None:
-            data.pop("estimate_method", None)
+        for opt_key in ("estimate_method", "range_low", "range_high"):
+            if getattr(self, opt_key) is None:
+                data.pop(opt_key, None)
         return data
 
 
 class OverallItraIndex(Model):
+    estimate_method: ItraScoreModel | None = None
     score: int = Field(ge=0, le=1000)
     range_low: int = Field(ge=0, le=1000)
     range_high: int = Field(ge=0, le=1000)
@@ -70,6 +77,13 @@ class OverallItraIndex(Model):
     sample_count_36m: int = Field(default=0, ge=0)
     source: Literal["model_only", "hybrid", "race_anchored"]
     category_scores: dict[str, int]
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        if self.estimate_method is None:
+            data.pop("estimate_method", None)
+        return data
 
 
 class SingleScores(Model):

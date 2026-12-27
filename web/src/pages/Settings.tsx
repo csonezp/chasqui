@@ -10,6 +10,8 @@ import {
   formatBytes,
   formatDateTime,
   type Goal,
+  ITRA_SCORE_MODELS,
+  type ItraScoreModel,
   LOCAL_ALGO_PRESETS,
   prefix,
   type ProfileReferenceSync,
@@ -897,22 +899,6 @@ function SettingsForm({
                     </div>
                   </div>
 
-                  {ai.itra_score_model !== undefined && (
-                    <label className="block">
-                      <span className="field-label">单场 ITRA 估算</span>
-                      <select
-                        className="field-input text-xs"
-                        value={ai.itra_score_model ?? "legacy"}
-                        onChange={(e) =>
-                          setAI({ ...ai, itra_score_model: e.target.value === "course_refit_v1" ? "course_refit_v1" : "legacy" })
-                        }
-                      >
-                        <option value="legacy">原有公式</option>
-                        <option value="course_refit_v1">公开赛道拟合（试用）</option>
-                      </select>
-                    </label>
-                  )}
-
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {LOCAL_ALGO_PRESETS.map((preset) => {
                       const active = (currentProviderCfg.model || "balanced_v1") === preset.value;
@@ -1352,6 +1338,43 @@ function SettingsForm({
                   提示：当前全局生效引擎为「本地专业算法引擎」，所有分数与评语均由本地离线算法直接产出；切换至任意 AI 引擎时，上方协同方式将自动生效。
                 </p>
               )}
+
+              {/* Unified ITRA Score Model Selector (applies to local_algo + AI anchored/review baselines) */}
+              <div className="pt-3 border-t border-slate-100 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label htmlFor="itra-score-model" className="text-xs font-bold text-ink">
+                      越野跑 ITRA 表现分估算模型（单场 + 综合统一生效）
+                    </label>
+                    <p className="text-[11px] text-ink-subtle mt-0.5">
+                      作用于本地算法与 AI 协同基线；盲估区间已显式反映 ITRA 赛后地形/人群修正系数 K_c 与 GPS 误差。
+                    </p>
+                  </div>
+                  <select
+                    id="itra-score-model"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                    value={ai.itra_score_model ?? "wr_v2"}
+                    onChange={(e) =>
+                      setAI({ ...ai, itra_score_model: e.target.value as ItraScoreModel })
+                    }
+                  >
+                    {ITRA_SCORE_MODELS.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <p className="text-[11px] leading-relaxed text-ink-muted">
+                  {
+                    (
+                      ITRA_SCORE_MODELS.find(
+                        (item) => item.value === (ai.itra_score_model ?? "wr_v2")
+                      ) ?? ITRA_SCORE_MODELS[0]
+                    ).desc
+                  }
+                </p>
+              </div>
             </div>
 
             {/* Coach Persona & Prompt */}

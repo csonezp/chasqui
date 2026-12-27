@@ -213,7 +213,7 @@ def _default_providers():
 
 
 class AI(Model):
-    itra_score_model: Literal["legacy", "course_refit_v1"] = "legacy"
+    itra_score_model: Literal["wr_v2", "course_refit_v1", "legacy"] = "wr_v2"
     active: ProviderName = "llm_api"
     report_provider: ProviderName | None = None
     collaboration_mode: CollaborationMode = "algo_anchored"

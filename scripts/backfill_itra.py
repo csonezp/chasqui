@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from chasqui.ai.local_algo import score_local
+from chasqui.ai.physiology import DEFAULT_ITRA_SCORE_MODEL
 from chasqui.config import Files, dump
 from chasqui.db.repositories import Store
 from chasqui.scoring.engine import Engine
@@ -37,7 +38,7 @@ class LocalScorer:
         return score_local(prompt, config, schema)
 
 
-def compute(snapshot, data_dir, row):
+def compute(snapshot, data_dir, row, score_model=DEFAULT_ITRA_SCORE_MODEL):
     """Use the normal single-activity scoring path with the original athlete profile and preset."""
     original = json.loads(row["frozen_config_json"])
     with tempfile.TemporaryDirectory(prefix="chasqui-itra-") as tmp:
@@ -53,7 +54,14 @@ def compute(snapshot, data_dir, row):
             (files.root / raw).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(data_dir / raw, files.root / raw)
         preset = original.get("local_algo_model") or "balanced_v1"
-        store.put("ai", {"active": "local_algo", "providers": {"local_algo": {"model": preset}}})
+        store.put(
+            "ai",
+            {
+                "active": "local_algo",
+                "itra_score_model": score_model,
+                "providers": {"local_algo": {"model": preset}},
+            },
+        )
         store.put("profile", original["profile"])
         store.put("feishu", {"mode": "off"})
         engine = Engine(store, LocalScorer())
@@ -69,9 +77,12 @@ def compute(snapshot, data_dir, row):
         return output["single_scores"]["itra_score"], output["overall_scores_update"]["itra_index"]
 
 
-def add_missing(obj, key, value):
+def apply_field(obj, key, value, *, replace=False):
     if obj.get(key) is not None and obj[key] != value:
-        raise ValueError(f"Existing {key} differs from the computed value")
+        if not replace:
+            raise ValueError(f"Existing {key} differs from the computed value (pass --replace to upgrade)")
+        obj[key] = value
+        return True
     if value is not None and obj.get(key) is None:
         obj[key] = value
         return True
@@ -88,7 +99,7 @@ def apply_change(conn, change):
         raise RuntimeError(f"Current {table} row changed for {aid}")
 
 
-def plan(snapshot, data_dir, expect):
+def plan(snapshot, data_dir, expect, *, score_model=DEFAULT_ITRA_SCORE_MODEL, replace=False):
     snapshot.row_factory = sqlite3.Row
     rows = snapshot.execute(TARGETS).fetchall()
     if expect is not None and len(rows) != expect:
@@ -98,11 +109,11 @@ def plan(snapshot, data_dir, expect):
         aid, run = row["activity_id"], row["scoring_run_id"]
         if row["run_status"] != "published" or not row["snapshot_json"]:
             raise ValueError(f"No matching published evaluation and snapshot for {aid}")
-        single, overall = compute(snapshot, data_dir, row)
+        single, overall = compute(snapshot, data_dir, row, score_model=score_model)
         evaluation, ability = json.loads(row["output_json"]), json.loads(row["snapshot_json"])
-        added_single = add_missing(evaluation["single_scores"], "itra_score", single)
-        added_index = add_missing(evaluation["overall_scores_update"], "itra_index", overall)
-        added_snapshot = add_missing(ability, "itra_index", overall)
+        added_single = apply_field(evaluation["single_scores"], "itra_score", single, replace=replace)
+        added_index = apply_field(evaluation["overall_scores_update"], "itra_index", overall, replace=replace)
+        added_snapshot = apply_field(ability, "itra_index", overall, replace=replace)
         for changed, table, col, obj in (
             (added_single or added_index, "activity_evaluations", "output_json", evaluation),
             (added_snapshot, "ability_snapshots", "snapshot_json", ability),
@@ -137,6 +148,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path(os.getenv("CHASQUI_DATA", "data")))
     parser.add_argument("--expect-count", type=int)
+    parser.add_argument(
+        "--model",
+        choices=("wr_v2", "course_refit_v1", "legacy"),
+        default=DEFAULT_ITRA_SCORE_MODEL,
+        help="ITRA scoring model to compute (default: wr_v2).",
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace existing ITRA fields when upgrading from an older model (still dry-run unless --apply).",
+    )
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     data_dir = args.data_dir.resolve()
@@ -146,7 +168,7 @@ def main():
         version = live.execute("PRAGMA data_version").fetchone()[0]
         with closing(sqlite3.connect(":memory:")) as snapshot:
             live.backup(snapshot)
-            changes = plan(snapshot, data_dir, args.expect_count)
+            changes = plan(snapshot, data_dir, args.expect_count, score_model=args.model, replace=args.replace)
         if not args.apply or not changes:
             print(f"Rows needing updates: {len(changes)}")
             return
