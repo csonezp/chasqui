@@ -15,13 +15,15 @@ import { CanvasRenderer } from "echarts/renderers";
 import {
   type ActivitySeries,
   type CompareEvolutionPoint,
+  type DisciplineProfile,
   type EvolutionPoint,
   formatDuration,
   formatPace,
   type LoadPoint,
   ROAD_DIM_KEYS,
   ROAD_DIM_LABELS,
-  type RoadFiveDimensions,
+  TRAIL_DIM_KEYS,
+  TRAIL_DIM_LABELS,
   type VolumeBucket,
 } from "../api";
 
@@ -110,18 +112,20 @@ function EChartCanvas({
     chartRef.current?.setOption(option, { notMerge: true, lazyUpdate: true });
   }, [option]);
 
-  return <div ref={hostRef} className={className} />;
+  return <div ref={hostRef} className={`overflow-hidden min-w-0 ${className}`} />;
 }
 
-// 1. Five-Dimension Ability Radar Chart
+// 1. Five-Dimension Ability Radar Chart (Road or Trail)
 export function AbilityRadarChart({
+  variant = "road",
   current,
   previous,
   showPrevious,
   previousDate,
 }: {
-  current: RoadFiveDimensions;
-  previous?: RoadFiveDimensions | null;
+  variant?: "road" | "trail";
+  current: Record<string, number>;
+  previous?: Record<string, number> | null;
   showPrevious: boolean;
   previousDate?: string | null;
 }) {
@@ -130,21 +134,28 @@ export function AbilityRadarChart({
   );
 
   const option = useMemo(() => {
-    const curVals = ROAD_DIM_KEYS.map((k) => Number((current[k] ?? 0).toFixed(1)));
+    const keys = variant === "trail" ? TRAIL_DIM_KEYS : ROAD_DIM_KEYS;
+    const labels = variant === "trail" ? TRAIL_DIM_LABELS : ROAD_DIM_LABELS;
+    const strokeColor = variant === "trail" ? "#0D9488" : "#2563EB";
+    const fillColor =
+      variant === "trail" ? "rgba(13, 148, 136, 0.16)" : "rgba(37, 99, 235, 0.16)";
+    const curName = variant === "trail" ? "当前越野能力" : "当前路跑能力";
+
+    const curVals = keys.map((k) => Number((current[k] ?? 0).toFixed(1)));
     const seriesData: Record<string, unknown>[] = [
       {
         value: curVals,
-        name: "当前能力",
+        name: curName,
         symbol: "circle",
         symbolSize: 6,
-        lineStyle: { width: 2.2, color: "#2563EB" },
-        itemStyle: { color: "#2563EB" },
-        areaStyle: { color: "rgba(37, 99, 235, 0.16)" },
+        lineStyle: { width: 2.2, color: strokeColor },
+        itemStyle: { color: strokeColor },
+        areaStyle: { color: fillColor },
       },
     ];
     if (showPrevious && previous) {
       seriesData.push({
-        value: ROAD_DIM_KEYS.map((k) => Number((previous[k] ?? 0).toFixed(1))),
+        value: keys.map((k) => Number((previous[k] ?? 0).toFixed(1))),
         name: previousDate ? `30天前 (${previousDate})` : "30天前",
         symbol: "none",
         lineStyle: { width: 1.6, type: "dashed", color: "#94A3B8" },
@@ -168,7 +179,7 @@ export function AbilityRadarChart({
         radius: isNarrow ? "56%" : "66%",
         center: ["50%", "46%"],
         splitNumber: 4,
-        indicator: ROAD_DIM_KEYS.map((k) => ({ name: ROAD_DIM_LABELS[k] ?? k, max: 100 })),
+        indicator: keys.map((k) => ({ name: labels[k] ?? k, max: 100 })),
         axisNameGap: isNarrow ? 8 : 12,
         axisName: {
           color: "#2D3B48",
@@ -181,7 +192,7 @@ export function AbilityRadarChart({
       },
       series: [{ type: "radar", data: seriesData }],
     };
-  }, [current, previous, showPrevious, previousDate, isNarrow]);
+  }, [variant, current, previous, showPrevious, previousDate, isNarrow]);
 
   return (
     <EChartCanvas
@@ -196,10 +207,12 @@ export function AbilityRadarChart({
 export function AbilityEvolutionChart({
   evolution,
   compareEvolution,
+  disciplineProfile = "dual",
   onSelectActivity,
 }: {
   evolution: EvolutionPoint[];
   compareEvolution?: CompareEvolutionPoint[];
+  disciplineProfile?: DisciplineProfile;
   onSelectActivity?: (activityId: string) => void;
 }) {
   const [isNarrow, setIsNarrow] = useState(
@@ -217,52 +230,97 @@ export function AbilityEvolutionChart({
       compareMap.set(pt.activity_id, pt);
     }
 
-    const series: Record<string, unknown>[] = [
-      {
+    const showRoad = disciplineProfile !== "trail_only";
+    const showTrail = disciplineProfile !== "road_only";
+
+    const series: Record<string, unknown>[] = [];
+    if (showRoad) {
+      series.push({
         name: "路跑综合分",
         type: "line",
         smooth: 0.25,
         showSymbol: evolution.length <= 24,
         symbolSize: 6,
-        lineStyle: { width: 2.5, color: "#2563EB" },
+        lineStyle: { width: 2.2, color: "#2563EB" },
         itemStyle: { color: "#2563EB" },
         areaStyle: {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: "rgba(37, 99, 235, 0.14)" },
+            { offset: 0, color: "rgba(37, 99, 235, 0.12)" },
             { offset: 1, color: "rgba(37, 99, 235, 0.0)" },
           ]),
         },
         data: evolution.map((p) => p.road_ability_score),
-      },
-      {
-        name: "越野能力分",
+      });
+    }
+    if (showTrail) {
+      series.push({
+        name: "越野综合分",
         type: "line",
         smooth: 0.25,
         showSymbol: evolution.length <= 24,
-        symbolSize: 5,
-        lineStyle: { width: 2, color: "#0D9488" },
+        symbolSize: 6,
+        lineStyle: { width: 2.2, color: "#0D9488" },
         itemStyle: { color: "#0D9488" },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: "rgba(13, 148, 136, 0.12)" },
+            { offset: 1, color: "rgba(13, 148, 136, 0.0)" },
+          ]),
+        },
         data: evolution.map((p) => p.trail_ability_score),
-      },
-      {
+      });
+    }
+
+    if (disciplineProfile === "dual") {
+      series.push(
+        {
+          name: "路跑单次",
+          type: "scatter",
+          symbolSize: 7,
+          itemStyle: { color: "rgba(37, 99, 235, 0.78)", borderColor: "#FFFFFF", borderWidth: 1 },
+          data: evolution.map((p) => (p.run_subtype !== "trail_run" ? p.single_ability_score : null)),
+        },
+        {
+          name: "越野单次",
+          type: "scatter",
+          symbolSize: 7,
+          itemStyle: { color: "rgba(13, 148, 136, 0.82)", borderColor: "#FFFFFF", borderWidth: 1 },
+          data: evolution.map((p) => (p.run_subtype === "trail_run" ? p.single_ability_score : null)),
+        }
+      );
+    } else {
+      series.push({
         name: "单次能力表现",
         type: "scatter",
         symbolSize: 7,
-        itemStyle: { color: "rgba(232, 93, 63, 0.72)", borderColor: "#FFFFFF", borderWidth: 1 },
+        itemStyle: { color: "rgba(232, 93, 63, 0.76)", borderColor: "#FFFFFF", borderWidth: 1 },
         data: evolution.map((p) => p.single_ability_score),
-      },
-    ];
+      });
+    }
 
     if (compareEvolution && compareEvolution.length > 0) {
-      series.push({
-        name: "对比历史版本（路跑）",
-        type: "line",
-        smooth: 0.25,
-        showSymbol: false,
-        lineStyle: { width: 1.8, type: "dashed", color: "#94A3B8" },
-        itemStyle: { color: "#94A3B8" },
-        data: evolution.map((p) => compareMap.get(p.activity_id)?.road_ability_score ?? null),
-      });
+      if (showRoad) {
+        series.push({
+          name: disciplineProfile === "dual" ? "历史版本（路跑）" : "对比历史版本",
+          type: "line",
+          smooth: 0.25,
+          showSymbol: false,
+          lineStyle: { width: 1.7, type: "dashed", color: "#64748B" },
+          itemStyle: { color: "#64748B" },
+          data: evolution.map((p) => compareMap.get(p.activity_id)?.road_ability_score ?? null),
+        });
+      }
+      if (showTrail) {
+        series.push({
+          name: disciplineProfile === "dual" ? "历史版本（越野）" : "对比历史版本",
+          type: "line",
+          smooth: 0.25,
+          showSymbol: false,
+          lineStyle: { width: 1.7, type: "dashed", color: "#14B8A6" },
+          itemStyle: { color: "#14B8A6" },
+          data: evolution.map((p) => compareMap.get(p.activity_id)?.trail_ability_score ?? null),
+        });
+      }
     }
 
     return {
@@ -275,18 +333,22 @@ export function AbilityEvolutionChart({
           const idx = (list[0] as { dataIndex?: number }).dataIndex ?? 0;
           const pt = evolution[idx];
           if (!pt) return "";
-          const lines = [
-            `${pt.date} · ${pt.title}`,
-            `路跑总分: ${pt.road_ability_score.toFixed(1)}   越野总分: ${pt.trail_ability_score.toFixed(1)}`,
-          ];
+          const scoreParts: string[] = [];
+          if (showRoad) scoreParts.push(`路跑综合分: ${pt.road_ability_score.toFixed(1)}`);
+          if (showTrail) scoreParts.push(`越野综合分: ${pt.trail_ability_score.toFixed(1)}`);
+          const lines = [`${pt.date} · ${pt.title}`, scoreParts.join("   ")];
           if (pt.single_ability_score != null || pt.single_quality_score != null) {
+            const singleTag = pt.run_subtype === "trail_run" ? "越野单次" : "路跑单次";
             lines.push(
-              `单次能力: ${pt.single_ability_score?.toFixed(1) ?? "—"}   执行质量: ${pt.single_quality_score?.toFixed(1) ?? "—"}`
+              `${singleTag}: ${pt.single_ability_score?.toFixed(1) ?? "—"}   执行质量: ${pt.single_quality_score?.toFixed(1) ?? "—"}`
             );
           }
           const comp = compareMap.get(pt.activity_id);
           if (comp) {
-            lines.push(`历史版本路跑: ${comp.road_ability_score.toFixed(1)}`);
+            const compParts: string[] = [];
+            if (showRoad) compParts.push(`历史路跑: ${comp.road_ability_score.toFixed(1)}`);
+            if (showTrail) compParts.push(`历史越野: ${comp.trail_ability_score.toFixed(1)}`);
+            lines.push(compParts.join("   "));
           }
           lines.push("点击数据点直达单次详情");
           return lines.join("\n");
@@ -316,7 +378,7 @@ export function AbilityEvolutionChart({
       },
       series,
     };
-  }, [evolution, compareEvolution, isNarrow]);
+  }, [evolution, compareEvolution, disciplineProfile, isNarrow]);
 
   return (
     <EChartCanvas
@@ -337,13 +399,72 @@ export function AbilityEvolutionChart({
 }
 
 // 3. Volume (km) & Elevation Gain (m) Dual-Axis Chart
-export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
+export function VolumeClimbChart({
+  buckets,
+  disciplineProfile = "dual",
+}: {
+  buckets: VolumeBucket[];
+  disciplineProfile?: DisciplineProfile;
+}) {
   const [isNarrow, setIsNarrow] = useState(
     () => typeof window !== "undefined" && window.innerWidth < 460
   );
 
   const option = useMemo(() => {
     const hasClimb = buckets.some((b) => b.elevation_gain_m > 0);
+    const hasSplit =
+      disciplineProfile === "dual" &&
+      buckets.some((b) => b.road_distance_km != null || b.trail_distance_km != null);
+    const climbColor = disciplineProfile === "road_only" ? "#0D9488" : "#D97706";
+
+    const barSeries: Record<string, unknown>[] = hasSplit
+      ? [
+          {
+            name: "路跑跑量 (km)",
+            type: "bar",
+            stack: "volume",
+            barMaxWidth: isNarrow ? 14 : 20,
+            itemStyle: { color: "#2563EB" },
+            data: buckets.map((b) => {
+              const roadKm = b.road_distance_km ?? 0;
+              const trailKm = b.trail_distance_km ?? 0;
+              return {
+                value: roadKm,
+                itemStyle: { borderRadius: trailKm > 0 ? [0, 0, 0, 0] : [4, 4, 0, 0] },
+              };
+            }),
+          },
+          {
+            name: "越野跑量 (km)",
+            type: "bar",
+            stack: "volume",
+            barMaxWidth: isNarrow ? 14 : 20,
+            itemStyle: { color: "#0D9488", borderRadius: [4, 4, 0, 0] },
+            data: buckets.map((b) => b.trail_distance_km ?? 0),
+          },
+        ]
+      : [
+          {
+            name: disciplineProfile === "trail_only" ? "越野跑量 (km)" : "路跑跑量 (km)",
+            type: "bar",
+            barMaxWidth: isNarrow ? 14 : 20,
+            itemStyle: {
+              borderRadius: [5, 5, 0, 0],
+              color:
+                disciplineProfile === "trail_only"
+                  ? new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                      { offset: 0, color: "#0D9488" },
+                      { offset: 1, color: "#5EEAD4" },
+                    ])
+                  : new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                      { offset: 0, color: "#2563EB" },
+                      { offset: 1, color: "#60A5FA" },
+                    ]),
+            },
+            data: buckets.map((b) => b.distance_km),
+          },
+        ];
+
     return {
       tooltip: {
         ...TOOLTIP_BASE,
@@ -354,11 +475,19 @@ export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
           const idx = (list[0] as { dataIndex?: number }).dataIndex ?? 0;
           const b = buckets[idx];
           if (!b) return "";
-          return [
+          const lines = [
             `${b.start ? `周起始 ${b.start}` : b.label}（${b.run_count} 次有效跑）`,
-            `跑量: ${b.distance_km.toFixed(1)} km   时长: ${b.duration_h.toFixed(1)} h`,
-            `爬升: +${Math.round(b.elevation_gain_m)} m`,
-          ].join("\n");
+            `总跑量: ${b.distance_km.toFixed(1)} km   时长: ${b.duration_h.toFixed(1)} h`,
+          ];
+          if (hasSplit) {
+            lines.push(
+              `路跑: ${(b.road_distance_km ?? 0).toFixed(1)} km（${b.road_run_count ?? 0}次）   越野: ${(b.trail_distance_km ?? 0).toFixed(1)} km（${b.trail_run_count ?? 0}次）`
+            );
+          }
+          if (b.elevation_gain_m > 0 || hasClimb) {
+            lines.push(`爬升: +${Math.round(b.elevation_gain_m)} m`);
+          }
+          return lines.join("\n");
         },
       },
       legend: {
@@ -394,27 +523,15 @@ export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
               {
                 type: "value",
                 name: "爬升m",
-                nameTextStyle: { color: "#0D9488", fontSize: 10 },
+                nameTextStyle: { color: climbColor, fontSize: 10 },
                 splitLine: { show: false },
-                axisLabel: { color: "#0D9488", fontSize: 10 },
+                axisLabel: { color: climbColor, fontSize: 10 },
               },
             ]
           : []),
       ],
       series: [
-        {
-          name: "跑量 (km)",
-          type: "bar",
-          barMaxWidth: isNarrow ? 14 : 20,
-          itemStyle: {
-            borderRadius: [5, 5, 0, 0],
-            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: "#2563EB" },
-              { offset: 1, color: "#60A5FA" },
-            ]),
-          },
-          data: buckets.map((b) => b.distance_km),
-        },
+        ...barSeries,
         ...(hasClimb
           ? [
               {
@@ -423,15 +540,15 @@ export function VolumeClimbChart({ buckets }: { buckets: VolumeBucket[] }) {
                 yAxisIndex: 1,
                 smooth: 0.25,
                 symbolSize: 5,
-                lineStyle: { width: 2, color: "#0D9488" },
-                itemStyle: { color: "#0D9488" },
+                lineStyle: { width: 2, color: climbColor },
+                itemStyle: { color: climbColor },
                 data: buckets.map((b) => b.elevation_gain_m),
               },
             ]
           : []),
       ],
     };
-  }, [buckets, isNarrow]);
+  }, [buckets, disciplineProfile, isNarrow]);
 
   return (
     <EChartCanvas

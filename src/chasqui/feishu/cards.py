@@ -47,13 +47,25 @@ def make_card(kind, data, dashboard=""):
         activity_id = data.get("activity_id")
 
         q_score = float(scores["quality_score"])
-        is_trail = "越野" in str(result.get("run_type_label_zh", ""))
+        is_trail = data.get("run_subtype") == "trail_run" or "越野" in str(result.get("run_type_label_zh", ""))
+        discipline_profile = data.get("discipline_profile") or "dual"
         template = "turquoise" if is_trail else ("green" if q_score >= 85 else ("blue" if q_score >= 70 else "orange"))
         icon = "⛰️" if is_trail else "🏃"
         dist_km = data.get("distance_m", 0) / 1000.0
         elev_m = metrics.get("elevation_gain_m")
         elev_str = f" · +{round(elev_m)}m" if elev_m and elev_m >= 50 else ""
         title = f"{icon} {result['run_type_label_zh']} | {dist_km:.2f} km{elev_str}"[:160]
+
+        road_line = f"**路跑综合分**：`{overall['road_ability_score']:.1f}` ({overall['road_delta']:+.1f})"
+        trail_line = f"**越野综合分**：`{overall['trail_ability_score']:.1f}` ({overall['trail_delta']:+.1f})"
+        if discipline_profile == "road_only" and not is_trail:
+            right_kpi = road_line
+        elif discipline_profile == "trail_only" and is_trail:
+            right_kpi = trail_line
+        elif is_trail:
+            right_kpi = f"{trail_line}\n{road_line}"
+        else:
+            right_kpi = f"{road_line}\n{trail_line}"
 
         elements.append(
             {
@@ -81,10 +93,7 @@ def make_card(kind, data, dashboard=""):
                         "elements": [
                             {
                                 "tag": "markdown",
-                                "content": (
-                                    f"**路跑总分**：`{overall['road_ability_score']:.1f}` ({overall['road_delta']:+.1f})\n"
-                                    f"**越野能力**：`{overall['trail_ability_score']:.1f}` ({overall['trail_delta']:+.1f})"
-                                ),
+                                "content": right_kpi,
                             }
                         ],
                     },
@@ -106,6 +115,14 @@ def make_card(kind, data, dashboard=""):
             metric_bits.append(hr_part)
         if elev_m is not None and elev_m > 0:
             metric_bits.append(f"爬升 **+{round(elev_m)} m**")
+        if is_trail or (elev_m is not None and elev_m >= 100):
+            itra_eq = metrics.get("itra_eq_km")
+            if itra_eq is None and elev_m is not None and elev_m >= 50:
+                itra_eq = round(dist_km + elev_m / 100.0, 1)
+            if itra_eq is not None:
+                metric_bits.append(f"ITRA等强 **{float(itra_eq):.1f} km**")
+            if metrics.get("climbing_vam_m_per_h") is not None:
+                metric_bits.append(f"爬坡 VAM **{round(metrics['climbing_vam_m_per_h'])} m/h**")
         if metrics.get("avg_cadence") is not None:
             metric_bits.append(f"步频 **{round(metrics['avg_cadence'])} spm**")
         if metrics.get("normalized_power_w") is not None:
@@ -144,8 +161,13 @@ def make_card(kind, data, dashboard=""):
             elements.append(_button_element("查看 FIT 秒级详情", target))
 
     elif kind == "periodic_report":
-        template = "indigo" if data.get("report_type") == "monthly" else "blue"
         stats = data.get("stats") or {}
+        discipline_profile = stats.get("discipline_profile") or "dual"
+        template = (
+            "indigo"
+            if data.get("report_type") == "monthly"
+            else ("turquoise" if discipline_profile == "trail_only" else "blue")
+        )
         report = data.get("report") or {}
         report_id = data.get("report_id")
 
@@ -160,13 +182,14 @@ def make_card(kind, data, dashboard=""):
         r_delta = stats.get("road_delta")
         t_delta = stats.get("trail_delta")
         kpi_right_lines = []
-        if end_ab.get("road_ability_score") is not None:
+        if discipline_profile != "trail_only" and end_ab.get("road_ability_score") is not None:
             kpi_right_lines.append(
-                f"**路跑总分**：`{end_ab['road_ability_score']:.1f}`"
+                f"**路跑综合分**：`{end_ab['road_ability_score']:.1f}`"
                 + (f" ({r_delta:+.1f})" if r_delta is not None else "")
             )
+        if discipline_profile != "road_only" and end_ab.get("trail_ability_score") is not None:
             kpi_right_lines.append(
-                f"**越野能力**：`{end_ab['trail_ability_score']:.1f}`"
+                f"**越野综合分**：`{end_ab['trail_ability_score']:.1f}`"
                 + (f" ({t_delta:+.1f})" if t_delta is not None else "")
             )
         if seiler:
@@ -213,22 +236,34 @@ def make_card(kind, data, dashboard=""):
     else:
         template = "red" if kind == "ops_alert" else "green"
         lines = []
+        discipline_profile = data.get("discipline_profile") or "dual"
         overall = data.get("overall") or {}
         if overall:
-            lines.append(
-                f"**路跑** `{overall['road_ability_score']:.1f}` ({overall['road_delta']:+.1f}) · "
-                f"**越野** `{overall['trail_ability_score']:.1f}` ({overall['trail_delta']:+.1f}) · "
-                f"置信度 {overall['trail_confidence']}"
-            )
+            score_bits = []
+            if discipline_profile != "trail_only":
+                score_bits.append(
+                    f"**路跑综合分** `{overall['road_ability_score']:.1f}` ({overall['road_delta']:+.1f})"
+                )
+            if discipline_profile != "road_only":
+                score_bits.append(
+                    f"**越野综合分** `{overall['trail_ability_score']:.1f}` ({overall['trail_delta']:+.1f})"
+                )
+            if score_bits:
+                lines.append(" · ".join(score_bits))
         if "count" in data:
             lines.append(f"已评分 **{data['count']}** 条跑步记录")
         if data.get("baseline"):
             report = data["baseline"]
             lines += [f"**{report['headline']}**", report["summary"], *report.get("recommendations", [])]
         if data.get("previous"):
-            lines.append(
-                f"旧版对比：路跑 {data['previous']['road_ability_score']} / 越野 {data['previous']['trail_ability_score']}"
-            )
+            prev = data["previous"]
+            prev_bits = []
+            if discipline_profile != "trail_only":
+                prev_bits.append(f"路跑 {prev['road_ability_score']}")
+            if discipline_profile != "road_only":
+                prev_bits.append(f"越野 {prev['trail_ability_score']}")
+            if prev_bits:
+                lines.append("旧版对比：" + " / ".join(prev_bits))
         if not lines:
             lines.append(data.get("description", "请打开本地同步中心查看。"))
         elements.append({"tag": "markdown", "content": "\n".join(lines)[:6500]})

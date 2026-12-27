@@ -312,3 +312,155 @@ def test_full_db_search_cascade_preview_conflict_and_profile_sync(tmp_path):
         assert prof.json()["max_hr"] == 191
         assert prof.json()["threshold_hr"] == 173
         assert prof.json()["zones"] == [128, 145, 161, 176]
+
+
+def test_discipline_profile_three_modes_offseason_and_legacy_enrichment(tmp_path):
+    def wait_task(client, task_id):
+        for _ in range(120):
+            st = client.get(f"/api/v1/tasks/{task_id}").json()
+            if st["status"] not in ("queued", "running"):
+                return st
+            time.sleep(0.05)
+        raise AssertionError("task timed out")
+
+    # 1. road_only -> off-season dual (trail > 90d ago) -> legacy 4-dim enrichment
+    app = create_app(tmp_path / "data_dual")
+    store = app.state.store
+    store.update("ai", {"active": "local_algo"})
+    now_ts = int(time.time()) - 3600
+    road_ts = [now_ts - 40 * 86400, now_ts]
+    road_ids = []
+    for idx, ts in enumerate(road_ts):
+        fit = tmp_path / f"road-{idx}.fit"
+        fit.write_bytes(make_fit(start=ts, distance=10000, duration=3100, hr=150, variant=idx))
+        aid, _ = ingest(
+            store,
+            fit,
+            {
+                "activityId": 81000 + idx,
+                "activityName": f"路跑-{idx}",
+                "activityType": {"typeKey": "running"},
+                "startTimeGMT": datetime.fromtimestamp(ts, UTC).isoformat(),
+                "distance": 10000,
+                "duration": 3100,
+            },
+            "garmin_personal_api",
+        )
+        road_ids.append(aid)
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        t1 = client.post("/api/v1/replays/full", json={}).json()["task_id"]
+        assert wait_task(client, t1)["status"] == "completed"
+
+        boot = client.get("/api/v1/bootstrap").json()
+        assert boot["discipline_profile"] == "road_only"
+        assert boot["road_activity_count"] == 2
+        assert boot["trail_activity_count"] == 0
+
+        dash = client.get("/api/v1/dashboard?range=all").json()
+        assert dash["discipline_profile"] == "road_only"
+        assert dash["road_90d_runs"] == 2
+        assert dash["trail_90d_runs"] == 0
+        assert dash["latest"]["road_confidence"] in {"medium", "high"}
+        assert set(dash["latest"]["estimated_trail_times"].keys()) == {"20k", "30k", "50k", "100k"}
+
+        # Add an off-season trail run 130 days ago -> profile becomes `dual` even when 90d trail count is 0
+        old_trail_ts = now_ts - 130 * 86400
+        tfit = tmp_path / "old-trail.fit"
+        tfit.write_bytes(make_fit(start=old_trail_ts, distance=18000, duration=7200, hr=152, variant=9))
+        ingest(
+            store,
+            tfit,
+            {
+                "activityId": 81999,
+                "activityName": "冬训越野",
+                "activityType": {"typeKey": "trail_running"},
+                "startTimeGMT": datetime.fromtimestamp(old_trail_ts, UTC).isoformat(),
+                "distance": 18000,
+                "duration": 7200,
+            },
+            "garmin_personal_api",
+        )
+        t2 = client.post("/api/v1/replays/full", json={}).json()["task_id"]
+        assert wait_task(client, t2)["status"] == "completed"
+
+        dash_dual = client.get("/api/v1/dashboard?range=all").json()
+        assert dash_dual["discipline_profile"] == "dual"
+        assert dash_dual["road_activity_count"] == 2
+        assert dash_dual["trail_activity_count"] == 1
+        assert dash_dual["trail_radar_30d_ago"] is not None
+        assert "downhill_control" in dash_dual["trail_radar_30d_ago"]
+        assert any(
+            round((b["road_distance_km"] or 0) + (b["trail_distance_km"] or 0) - b["distance_km"], 1) == 0
+            for b in dash_dual["monthly_volume"]
+            if b["distance_km"] > 0
+        )
+
+        # Simulate legacy 4-dim snapshot JSON in DB -> read-time enrichment restores 5D & estimates cleanly
+        legacy_snap = {
+            "road_ability_score": 68.0,
+            "road_delta": 0.2,
+            "road_five_dimensions": {
+                "endurance": 68.0,
+                "speed": 68.0,
+                "aerobic_efficiency": 68.0,
+                "running_economy": 68.0,
+                "consistency": 68.0,
+            },
+            "estimated_race_times": {"5k": "21:00 - 21:40", "10k": "44:00 - 45:30", "half_marathon": "1:38:00 - 1:42:00", "marathon": "3:30:00 - 3:40:00"},
+            "trail_ability_score": 64.0,
+            "trail_delta": 0.1,
+            "trail_confidence": "medium",
+            "trail_breakdown": {
+                "road_base": 68.0,
+                "climbing": 61.0,
+                "trail_gap_efficiency": 62.0,
+                "mountain_endurance": 60.0,
+            },
+            "update_reasoning": "legacy",
+        }
+        with store.write() as conn:
+            conn.execute(
+                "UPDATE ability_snapshots SET snapshot_json=? WHERE activity_id=? AND is_current=1",
+                (dump(legacy_snap), road_ids[-1]),
+            )
+        dash_compat = client.get("/api/v1/dashboard?range=all").json()
+        assert dash_compat["latest"]["trail_breakdown"]["aerobic_base"] == 68.0
+        assert dash_compat["latest"]["trail_breakdown"]["downhill_control"] > 0
+        assert "50k" in dash_compat["latest"]["estimated_trail_times"]
+        assert dash_compat["latest"]["road_confidence"] in {"low", "medium", "high"}
+
+    # 2. Pure trail_only athlete
+    app_trail = create_app(tmp_path / "data_trail")
+    store_t = app_trail.state.store
+    store_t.update("ai", {"active": "local_algo"})
+    for idx, ts in enumerate([now_ts - 35 * 86400, now_ts]):
+        fit = tmp_path / f"trail-only-{idx}.fit"
+        fit.write_bytes(make_fit(start=ts, distance=16000, duration=6800, hr=150, variant=idx + 3))
+        ingest(
+            store_t,
+            fit,
+            {
+                "activityId": 82000 + idx,
+                "activityName": f"香山越野-{idx}",
+                "activityType": {"typeKey": "trail_running"},
+                "startTimeGMT": datetime.fromtimestamp(ts, UTC).isoformat(),
+                "distance": 16000,
+                "duration": 6800,
+            },
+            "garmin_personal_api",
+        )
+    with TestClient(app_trail, base_url="http://127.0.0.1") as client_t:
+        t3 = client_t.post("/api/v1/replays/full", json={}).json()["task_id"]
+        assert wait_task(client_t, t3)["status"] == "completed"
+        dash_t = client_t.get("/api/v1/dashboard?range=all").json()
+        assert dash_t["discipline_profile"] == "trail_only"
+        assert dash_t["road_activity_count"] == 0
+        assert dash_t["trail_activity_count"] == 2
+        assert dash_t["trail_90d_runs"] == 2
+        assert dash_t["latest_subtype"] == "trail_run"
+        assert dash_t["trail_radar_30d_ago"] is not None
+        assert "aerobic_base" in dash_t["latest"]["trail_breakdown"]
+        assert "downhill_control" in dash_t["latest"]["trail_breakdown"]
+        assert "20k" in dash_t["latest"]["estimated_trail_times"]
+

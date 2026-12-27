@@ -8,12 +8,14 @@ import {
   type CascadePreview,
   type Command,
   CONFIDENCE_LABELS,
+  type DisciplineProfile,
   formatDateTime,
   formatDelta,
   formatDuration,
   formatNum,
   formatPace,
   METRIC_FIELD_LABELS,
+  normalizeTrailBreakdown,
   QUALITY_BREAKDOWN_KEYS,
   QUALITY_BREAKDOWN_LABELS,
   ROAD_DIM_KEYS,
@@ -24,6 +26,8 @@ import {
   STATES,
   SUBTYPE_HINT_LABELS,
   SUBTYPE_LABELS,
+  TRAIL_DIM_KEYS,
+  TRAIL_DIM_LABELS,
   useData,
 } from "../api";
 import { FitTelemetryChart } from "../components/Charts";
@@ -91,6 +95,8 @@ export default function ActivityDetail({
   // Interactive chart & map controls
   const [xMode, setXMode] = useState<"time" | "dist">("time");
   const [paceMode, setPaceMode] = useState<"pace" | "gap">("pace");
+  const [splitsPaceMode, setSplitsPaceMode] = useState<"pace" | "gap">("pace");
+  const [dimView, setDimView] = useState<"auto" | "road" | "trail">("auto");
   const [overlayMetric, setOverlayMetric] = useState<"none" | "power" | "cadence">("none");
   const [hoverTime, setHoverTime] = useState<number | null>(null);
 
@@ -112,9 +118,18 @@ export default function ActivityDetail({
   } | null>(null);
 
   const data = detail.data;
+  const isTrail = data?.run_subtype === "trail_run";
+  const discProfile: DisciplineProfile = data?.discipline_profile ?? "dual";
+
   useEffect(() => {
-    if (data?.run_subtype) setPendingSubtype(data.run_subtype);
-  }, [data?.run_subtype]);
+    if (data?.run_subtype) {
+      setPendingSubtype(data.run_subtype);
+      const trailDefault = data.run_subtype === "trail_run";
+      setPaceMode(trailDefault ? "gap" : "pace");
+      setSplitsPaceMode(trailDefault ? "gap" : "pace");
+      setDimView("auto");
+    }
+  }, [data?.activity_id, data?.run_subtype]);
 
   const versions = data?.versions ?? [];
   const leftVersion: ScoringVersion | undefined =
@@ -132,6 +147,11 @@ export default function ActivityDetail({
       : null;
 
   const metrics = data?.metrics;
+  const itraEqKm =
+    metrics?.itra_eq_km ??
+    (data && data.elevation_gain_m != null && data.elevation_gain_m > 0
+      ? Number(((data.calibrated_distance_m / 1000) + data.elevation_gain_m / 100).toFixed(1))
+      : null);
   const zones = metrics?.hr_zones_s ?? null;
   const totalZoneSec = zones ? zones.reduce((s, v) => s + v, 0) : 0;
   const splits = metrics?.splits ?? [];
@@ -139,21 +159,23 @@ export default function ActivityDetail({
   // Strictly isolate <980m tail splits from fastest / slowest highlights
   const { fastestPace, slowestPace, hasGapCol, hasCadenceCol, hasElevCol, hasPowerCol } =
     useMemo(() => {
+      const hasGap = splits.some((s) => s.avg_gap_s_km != null);
+      const useGap = splitsPaceMode === "gap" && hasGap;
       const complete = splits.filter((s) => !s.is_partial && s.distance_m >= 980);
       const valid = complete
-        .map((s) => s.pace_s_km)
-        .filter((v) => Number.isFinite(v) && v > 0);
+        .map((s) => (useGap ? s.avg_gap_s_km ?? s.pace_s_km : s.pace_s_km))
+        .filter((v): v is number => v != null && Number.isFinite(v) && v > 0);
       return {
         fastestPace: valid.length > 1 ? Math.min(...valid) : null,
         slowestPace: valid.length > 1 ? Math.max(...valid) : null,
-        hasGapCol: splits.some((s) => s.avg_gap_s_km != null),
+        hasGapCol: hasGap,
         hasCadenceCol: splits.some((s) => s.avg_cadence != null),
         hasElevCol: splits.some(
           (s) => (s.elevation_gain_m ?? 0) > 0 || (s.elevation_loss_m ?? 0) > 0
         ),
         hasPowerCol: splits.some((s) => s.avg_power_w != null),
       };
-    }, [splits]);
+    }, [splits, splitsPaceMode]);
 
   const subtypeHint = data?.calibration_log.find(
     (step) => step.step === "subtype" && step.applied
@@ -260,11 +282,48 @@ export default function ActivityDetail({
           {/* Core Headline KPI Strip (Balanced 6-col Bento on mobile -> 5-col on sm+) */}
           <div className="grid grid-cols-6 sm:grid-cols-5 gap-2 sm:gap-2.5 font-mono tabular-nums w-full lg:w-auto">
             {[
-              { label: "距离", val: `${(data.calibrated_distance_m / 1000).toFixed(2)} km`, span: "col-span-2 sm:col-span-1" },
-              { label: "均配速", val: `${formatPace(avgPaceSec)}/km`, span: "col-span-2 sm:col-span-1" },
-              { label: "移动时长", val: formatDuration(data.moving_duration_s), span: "col-span-2 sm:col-span-1" },
-              { label: "均心率", val: metrics?.avg_hr != null ? `${Math.round(metrics.avg_hr)} bpm` : "—", span: "col-span-3 sm:col-span-1" },
-              { label: "累计爬升", val: data.elevation_gain_m ? `+${Math.round(data.elevation_gain_m)} m` : "0 m", span: "col-span-3 sm:col-span-1" },
+              {
+                label: "距离",
+                val: `${(data.calibrated_distance_m / 1000).toFixed(2)} km`,
+                sub:
+                  isTrail && itraEqKm != null
+                    ? `ITRA等强 ${itraEqKm.toFixed(1)}km`
+                    : null,
+                span: "col-span-2 sm:col-span-1",
+              },
+              {
+                label: isTrail && metrics?.avg_gap_s_per_km ? "均 GAP / 配速" : "均配速",
+                val:
+                  isTrail && metrics?.avg_gap_s_per_km
+                    ? `${formatPace(metrics.avg_gap_s_per_km)}/km`
+                    : `${formatPace(avgPaceSec)}/km`,
+                sub:
+                  isTrail && metrics?.avg_gap_s_per_km
+                    ? `实测 ${formatPace(avgPaceSec)}/km`
+                    : null,
+                span: "col-span-2 sm:col-span-1",
+              },
+              {
+                label: "移动时长",
+                val: formatDuration(data.moving_duration_s),
+                sub: null,
+                span: "col-span-2 sm:col-span-1",
+              },
+              {
+                label: "均心率",
+                val: metrics?.avg_hr != null ? `${Math.round(metrics.avg_hr)} bpm` : "—",
+                sub: null,
+                span: "col-span-3 sm:col-span-1",
+              },
+              {
+                label: "累计爬升",
+                val: data.elevation_gain_m ? `+${Math.round(data.elevation_gain_m)} m` : "0 m",
+                sub:
+                  metrics?.climbing_vam_m_per_h != null
+                    ? `VAM ${Math.round(metrics.climbing_vam_m_per_h)}m/h`
+                    : null,
+                span: "col-span-3 sm:col-span-1",
+              },
             ].map((item) => (
               <div
                 key={item.label}
@@ -272,6 +331,9 @@ export default function ActivityDetail({
               >
                 <span className="block font-sans text-[10px] text-ink-subtle">{item.label}</span>
                 <strong className="mt-0.5 block text-sm font-bold text-ink">{item.val}</strong>
+                {item.sub && (
+                  <span className="block text-[10px] text-ink-muted">{item.sub}</span>
+                )}
               </div>
             ))}
           </div>
@@ -360,7 +422,11 @@ export default function ActivityDetail({
         <article className={`surface-card p-4 sm:p-5 ${hasGps ? "xl:col-span-7" : ""}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-road-soft text-road">
+              <span
+                className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+                  isTrail ? "bg-trail-soft text-trail" : "bg-road-soft text-road"
+                }`}
+              >
                 <ActivityIcon size={15} />
               </span>
               <div>
@@ -605,7 +671,13 @@ export default function ActivityDetail({
 
                     <div className="grid grid-cols-2 gap-2.5 font-mono tabular-nums">
                       <div className="rounded-xl bg-white border border-slate-200/80 p-3">
-                        <span className="font-sans text-[11px] text-road font-semibold">单次能力分</span>
+                        <span
+                          className={`font-sans text-[11px] font-semibold ${
+                            isTrail ? "text-trail" : "text-road"
+                          }`}
+                        >
+                          单次能力分
+                        </span>
                         <div className="mt-0.5 flex items-baseline gap-1.5">
                           <strong className="text-2xl text-ink">
                             {ev.single_scores.ability_score.toFixed(1)}
@@ -661,16 +733,25 @@ export default function ActivityDetail({
               )}
 
               <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl bg-road-soft/75 border border-road-border/60 p-3.5">
-                  <p className="text-[11px] font-semibold text-road">单次能力表现分</p>
+                <div
+                  className={`rounded-xl border p-3.5 ${
+                    isTrail
+                      ? "bg-trail-soft/75 border-trail-border/60"
+                      : "bg-road-soft/75 border-road-border/60"
+                  }`}
+                >
+                  <p
+                    className={`text-[11px] font-semibold ${
+                      isTrail ? "text-trail" : "text-road"
+                    }`}
+                  >
+                    单次能力表现分
+                  </p>
                   <p className="mt-1 text-3xl font-bold text-ink font-mono tabular-nums">
                     {evaluation.single_scores.ability_score.toFixed(1)}
                   </p>
                   <p className="mt-1 text-[11px] text-ink-muted">
-                    路跑总分 → {evaluation.overall_scores_update.road_ability_score.toFixed(1)}
-                    {evaluation.overall_scores_update.road_delta != null
-                      ? ` (${formatDelta(evaluation.overall_scores_update.road_delta)})`
-                      : ""}
+                    {isTrail ? "本次越野专项表现（长期同标尺）" : "本次路跑能力表现（长期同标尺）"}
                   </p>
                 </div>
                 <div className="rounded-xl bg-emerald-50/75 border border-emerald-200/70 p-3.5">
@@ -679,9 +760,65 @@ export default function ActivityDetail({
                     {evaluation.single_scores.quality_score.toFixed(1)}
                   </p>
                   <p className="mt-1 text-[11px] text-ink-muted">
-                    越野能力 → {evaluation.overall_scores_update.trail_ability_score.toFixed(1)} ·{" "}
-                    {CONFIDENCE_LABELS[evaluation.overall_scores_update.trail_confidence] ?? ""}
+                    按训练意图独立评定执行科学度
                   </p>
+                </div>
+              </div>
+
+              {/* Symmetric Long-Term Ability Score Impact */}
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-ink-muted">本次对长期能力总分的影响</p>
+                <div
+                  className={`grid gap-2.5 ${
+                    discProfile === "dual" ? "grid-cols-2" : "grid-cols-1"
+                  }`}
+                >
+                  {discProfile !== "trail_only" && (
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/75 px-3 py-2.5">
+                      <span className="block text-[11px] font-semibold text-road">路跑综合分</span>
+                      <div className="mt-0.5 flex items-baseline gap-1.5 font-mono tabular-nums">
+                        <strong className="text-lg font-bold text-ink">
+                          {evaluation.overall_scores_update.road_ability_score.toFixed(1)}
+                        </strong>
+                        {evaluation.overall_scores_update.road_delta != null && (
+                          <StatusPill
+                            tone={
+                              evaluation.overall_scores_update.road_delta > 0
+                                ? "success"
+                                : evaluation.overall_scores_update.road_delta < 0
+                                  ? "danger"
+                                  : "neutral"
+                            }
+                          >
+                            {formatDelta(evaluation.overall_scores_update.road_delta)}
+                          </StatusPill>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {discProfile !== "road_only" && (
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/75 px-3 py-2.5">
+                      <span className="block text-[11px] font-semibold text-trail">越野综合分</span>
+                      <div className="mt-0.5 flex items-baseline gap-1.5 font-mono tabular-nums">
+                        <strong className="text-lg font-bold text-ink">
+                          {evaluation.overall_scores_update.trail_ability_score.toFixed(1)}
+                        </strong>
+                        {evaluation.overall_scores_update.trail_delta != null && (
+                          <StatusPill
+                            tone={
+                              evaluation.overall_scores_update.trail_delta > 0
+                                ? "success"
+                                : evaluation.overall_scores_update.trail_delta < 0
+                                  ? "danger"
+                                  : "neutral"
+                            }
+                          >
+                            {formatDelta(evaluation.overall_scores_update.trail_delta)}
+                          </StatusPill>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -701,7 +838,7 @@ export default function ActivityDetail({
                       </div>
                       <ProgressBar
                         value={val}
-                        tone={val >= 85 ? "success" : val >= 70 ? "road" : "warning"}
+                        tone={val >= 85 ? "success" : val >= 70 ? (isTrail ? "trail" : "road") : "warning"}
                         height={6}
                       />
                     </div>
@@ -709,25 +846,135 @@ export default function ActivityDetail({
                 })}
               </div>
 
-              {evaluation.overall_scores_update.road_five_dimensions && (
-                <div className="grid grid-cols-5 gap-1.5 pt-1">
-                  {ROAD_DIM_KEYS.map((key) => (
-                    <div
-                      key={key}
-                      className="rounded-lg border border-slate-100 bg-slate-50 px-1.5 py-1.5 text-center"
-                    >
-                      <span className="block text-[10px] text-ink-subtle truncate">
-                        {key === "consistency"
-                          ? "规律"
-                          : ROAD_DIM_LABELS[key]?.slice(0, 2) ?? key}
+              {(() => {
+                const activeDimMode: "road" | "trail" =
+                  discProfile === "road_only"
+                    ? "road"
+                    : discProfile === "trail_only"
+                      ? "trail"
+                      : dimView !== "auto"
+                        ? dimView
+                        : isTrail
+                          ? "trail"
+                          : "road";
+                const trailDims = normalizeTrailBreakdown(
+                  evaluation.overall_scores_update.trail_breakdown
+                );
+                const roadDims = evaluation.overall_scores_update.road_five_dimensions;
+                const activeDims =
+                  activeDimMode === "trail"
+                    ? (trailDims as Record<string, number> | null)
+                    : (roadDims as Record<string, number> | undefined);
+                const keys = activeDimMode === "trail" ? TRAIL_DIM_KEYS : ROAD_DIM_KEYS;
+                const labels = activeDimMode === "trail" ? TRAIL_DIM_LABELS : ROAD_DIM_LABELS;
+                const shortMap: Record<string, string> = {
+                  endurance: "耐力",
+                  speed: "速度",
+                  aerobic_efficiency: "有氧",
+                  running_economy: "跑姿",
+                  consistency: "规律",
+                  aerobic_base: "底座",
+                  climbing: "爬坡",
+                  trail_gap_efficiency: "起伏",
+                  mountain_endurance: "耐力",
+                  downhill_control: "下坡",
+                };
+                const estimates =
+                  activeDimMode === "trail"
+                    ? evaluation.overall_scores_update.estimated_trail_times
+                      ? ([
+                          ["20K/+1k", evaluation.overall_scores_update.estimated_trail_times["20k"]],
+                          ["30K/+1.5k", evaluation.overall_scores_update.estimated_trail_times["30k"]],
+                          ["50K/+2.5k", evaluation.overall_scores_update.estimated_trail_times["50k"]],
+                          ["100K/+5k", evaluation.overall_scores_update.estimated_trail_times["100k"]],
+                        ] as const)
+                      : null
+                    : evaluation.overall_scores_update.estimated_race_times
+                      ? ([
+                          ["5K", evaluation.overall_scores_update.estimated_race_times["5k"]],
+                          ["10K", evaluation.overall_scores_update.estimated_race_times["10k"]],
+                          ["半马", evaluation.overall_scores_update.estimated_race_times.half_marathon],
+                          ["全马", evaluation.overall_scores_update.estimated_race_times.marathon],
+                        ] as const)
+                      : null;
+                const conf =
+                  activeDimMode === "trail"
+                    ? evaluation.overall_scores_update.trail_confidence
+                    : evaluation.overall_scores_update.road_confidence;
+
+                return activeDims ? (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink-muted">
+                        {activeDimMode === "trail" ? "越野五维快照" : "路跑五维快照"}
                       </span>
-                      <span className="font-mono text-xs font-bold text-ink tabular-nums">
-                        {evaluation.overall_scores_update.road_five_dimensions![key].toFixed(0)}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {conf && (
+                          <span className="text-[10px] text-ink-subtle">
+                            {CONFIDENCE_LABELS[conf] ?? conf}
+                          </span>
+                        )}
+                        {discProfile === "dual" && (
+                          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[10px] font-medium">
+                            <button
+                              type="button"
+                              onClick={() => setDimView("road")}
+                              className={`rounded-md px-1.5 py-0.5 transition ${
+                                activeDimMode === "road"
+                                  ? "bg-white text-road shadow-card font-semibold"
+                                  : "text-ink-muted"
+                              }`}
+                            >
+                              路跑
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDimView("trail")}
+                              className={`rounded-md px-1.5 py-0.5 transition ${
+                                activeDimMode === "trail"
+                                  ? "bg-white text-trail shadow-card font-semibold"
+                                  : "text-ink-muted"
+                              }`}
+                            >
+                              越野
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  ))}
-                </div>
-              )}
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {keys.map((key) => (
+                        <div
+                          key={key}
+                          title={labels[key]}
+                          className="rounded-lg border border-slate-100 bg-slate-50 px-1.5 py-1.5 text-center"
+                        >
+                          <span className="block text-[10px] text-ink-subtle truncate">
+                            {shortMap[key] ?? labels[key] ?? key}
+                          </span>
+                          <span className="font-mono text-xs font-bold text-ink tabular-nums">
+                            {(activeDims[key] ?? 0).toFixed(0)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {estimates && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-1.5 text-center">
+                        {estimates.map(([label, val]) => (
+                          <div key={label} className="rounded-lg bg-slate-50/90 px-2 py-1.5 min-w-0">
+                            <span className="block text-[10px] text-ink-subtle truncate">
+                              {label}
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold text-ink tabular-nums whitespace-nowrap">
+                              {val}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : null;
+              })()}
             </div>
 
             {/* Right Structured Coach Review */}
@@ -801,27 +1048,57 @@ export default function ActivityDetail({
             <div>
               <h2 className="text-sm font-bold text-ink">每公里分段明细（Splits）</h2>
               <p className="text-xs text-ink-subtle">
-                最快 / 最慢仅在完整公里（≥ 980m）中统计，不足一公里的尾段单独标注不污染极值
+                最快 / 最慢仅在完整公里（≥ 980m）中按{splitsPaceMode === "gap" && hasGapCol ? "等强 GAP " : "实测配速"}统计，尾段单独标注不污染极值
               </p>
             </div>
-            <span className="font-mono text-xs text-ink-subtle tabular-nums">
-              共 {splits.length} 段
-            </span>
+            <div className="flex items-center gap-2">
+              {hasGapCol && (
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setSplitsPaceMode("pace")}
+                    className={`rounded-md px-2 py-0.5 transition ${
+                      splitsPaceMode === "pace"
+                        ? "bg-white text-ink shadow-card font-semibold"
+                        : "text-ink-muted"
+                    }`}
+                  >
+                    按配速
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSplitsPaceMode("gap")}
+                    className={`rounded-md px-2 py-0.5 transition ${
+                      splitsPaceMode === "gap"
+                        ? "bg-white text-trail shadow-card font-semibold"
+                        : "text-ink-muted"
+                    }`}
+                  >
+                    按 GAP
+                  </button>
+                </div>
+              )}
+              <span className="font-mono text-xs text-ink-subtle tabular-nums">
+                共 {splits.length} 段
+              </span>
+            </div>
           </div>
 
           {/* Mobile Splits Visual List (< sm) */}
           <div className="sm:hidden divide-y divide-slate-100">
             {splits.map((s) => {
               const isPartial = Boolean(s.is_partial || s.distance_m < 980);
-              const isFastest = !isPartial && fastestPace != null && s.pace_s_km === fastestPace;
-              const isSlowest = !isPartial && slowestPace != null && s.pace_s_km === slowestPace;
+              const cmpPace =
+                splitsPaceMode === "gap" && hasGapCol ? s.avg_gap_s_km ?? s.pace_s_km : s.pace_s_km;
+              const isFastest = !isPartial && fastestPace != null && cmpPace === fastestPace;
+              const isSlowest = !isPartial && slowestPace != null && cmpPace === slowestPace;
               const ratio =
                 fastestPace && slowestPace && slowestPace > fastestPace
                   ? Math.max(
                       22,
                       Math.min(
                         100,
-                        100 - ((s.pace_s_km - fastestPace) / (slowestPace - fastestPace)) * 60
+                        100 - ((cmpPace - fastestPace) / (slowestPace - fastestPace)) * 60
                       )
                     )
                   : 74;
@@ -853,7 +1130,7 @@ export default function ActivityDetail({
                     </div>
                     <div className="flex items-baseline gap-2">
                       <strong className="text-sm font-bold text-ink">
-                        {formatPace(s.pace_s_km)}/km
+                        {formatPace(cmpPace)}/km
                       </strong>
                       {s.avg_hr != null && (
                         <span className="text-xs text-coral font-semibold">
@@ -871,12 +1148,18 @@ export default function ActivityDetail({
                           ? "success"
                           : isSlowest
                             ? "warning"
-                            : "road"
+                            : isTrail
+                              ? "trail"
+                              : "road"
                     }
                     height={6}
                   />
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-subtle">
-                    {s.avg_gap_s_km != null && <span>GAP {formatPace(s.avg_gap_s_km)}</span>}
+                    {splitsPaceMode === "gap" && hasGapCol ? (
+                      <span>实测 {formatPace(s.pace_s_km)}</span>
+                    ) : (
+                      s.avg_gap_s_km != null && <span>GAP {formatPace(s.avg_gap_s_km)}</span>
+                    )}
                     {s.avg_cadence != null && <span>步频 {Math.round(s.avg_cadence)}</span>}
                     {((s.elevation_gain_m ?? 0) > 0 || (s.elevation_loss_m ?? 0) > 0) && (
                       <span>
@@ -897,7 +1180,9 @@ export default function ActivityDetail({
                   <th className="py-2 pr-3">分段</th>
                   <th className="py-2 pr-3">距离</th>
                   <th className="py-2 pr-3">配速</th>
-                  <th className="py-2 pr-3 w-36">配速节奏</th>
+                  <th className="py-2 pr-3 w-36">
+                    {splitsPaceMode === "gap" && hasGapCol ? "GAP 节奏" : "配速节奏"}
+                  </th>
                   {hasGapCol && <th className="py-2 pr-3">GAP</th>}
                   <th className="py-2 pr-3 text-right">均心率</th>
                   {hasCadenceCol && <th className="py-2 pr-3 text-right">均步频</th>}
@@ -908,15 +1193,19 @@ export default function ActivityDetail({
               <tbody className="divide-y divide-slate-100">
                 {splits.map((s) => {
                   const isPartial = Boolean(s.is_partial || s.distance_m < 980);
-                  const isFastest = !isPartial && fastestPace != null && s.pace_s_km === fastestPace;
-                  const isSlowest = !isPartial && slowestPace != null && s.pace_s_km === slowestPace;
+                  const cmpPace =
+                    splitsPaceMode === "gap" && hasGapCol
+                      ? s.avg_gap_s_km ?? s.pace_s_km
+                      : s.pace_s_km;
+                  const isFastest = !isPartial && fastestPace != null && cmpPace === fastestPace;
+                  const isSlowest = !isPartial && slowestPace != null && cmpPace === slowestPace;
                   const ratio =
                     fastestPace && slowestPace && slowestPace > fastestPace
                       ? Math.max(
                           22,
                           Math.min(
                             100,
-                            100 - ((s.pace_s_km - fastestPace) / (slowestPace - fastestPace)) * 60
+                            100 - ((cmpPace - fastestPace) / (slowestPace - fastestPace)) * 60
                           )
                         )
                       : 74;
@@ -956,7 +1245,9 @@ export default function ActivityDetail({
                                 ? "success"
                                 : isSlowest
                                   ? "warning"
-                                  : "road"
+                                  : isTrail
+                                    ? "trail"
+                                    : "road"
                           }
                           height={6}
                         />
@@ -1088,8 +1379,8 @@ export default function ActivityDetail({
                 ["垂直振幅 / 比", `${formatNum(metrics.vertical_oscillation_cm, 1, "cm")} / ${formatNum(metrics.vertical_ratio_pct, 1, "%")}`],
                 ["均功率 / NP", metrics.avg_power_w != null ? `${formatNum(metrics.avg_power_w, 0, "W")} / ${formatNum(metrics.normalized_power_w, 0, "W")}` : "—"],
                 ["强度 IF / 波动 VI", `${formatNum(metrics.intensity_factor, 2)} / ${formatNum(metrics.variability_index, 2)}`],
-                ["爬坡 VAM", formatNum(metrics.climbing_vam_m_per_h, 0, " m/h")],
-                ["爬升密度", formatNum(metrics.climb_density_m_km, 1, " m/km")],
+                ["爬坡 / 下坡 VAM", `${formatNum(metrics.climbing_vam_m_per_h, 0)} / ${formatNum(metrics.descending_vam_m_per_h, 0)} m/h`],
+                ["爬升密度 / 等强", `${formatNum(metrics.climb_density_m_km, 1, " m/km")} / ${formatNum(itraEqKm, 1, "km")}`],
                 ["配速 CV / 负劈比", `${metrics.pace_cv != null ? `${(metrics.pace_cv * 100).toFixed(1)}%` : "—"} / ${formatNum(metrics.split_ratio, 2)}`],
                 ["有氧 / 无氧 TE", metrics.aerobic_training_effect != null ? `${formatNum(metrics.aerobic_training_effect, 1)} / ${formatNum(metrics.anaerobic_training_effect, 1)}` : "—"],
                 ["呼吸率（均/大）", metrics.avg_respiration_rate != null ? `${formatNum(metrics.avg_respiration_rate, 1)} / ${formatNum(metrics.max_respiration_rate, 1)}` : "—"],
@@ -1103,6 +1394,41 @@ export default function ActivityDetail({
                 </div>
               ))}
             </div>
+
+            {metrics.terrain_pace_s_km &&
+              (metrics.terrain_pace_s_km.uphill != null ||
+                metrics.terrain_pace_s_km.flat != null ||
+                metrics.terrain_pace_s_km.downhill != null) && (
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <p className="text-xs font-semibold text-ink-muted">三地形均配速（坡度分段）</p>
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                    <div className="rounded-xl border border-amber-200/70 bg-amber-50/55 px-3 py-2">
+                      <span className="block font-sans text-[10px] font-semibold text-amber-800">
+                        上坡（&gt;+3%）
+                      </span>
+                      <strong className="mt-0.5 block text-xs text-ink">
+                        {formatPace(metrics.terrain_pace_s_km.uphill)}/km
+                      </strong>
+                    </div>
+                    <div className="rounded-xl border border-road-border/60 bg-road-soft/50 px-3 py-2">
+                      <span className="block font-sans text-[10px] font-semibold text-road">
+                        平路（±3%）
+                      </span>
+                      <strong className="mt-0.5 block text-xs text-ink">
+                        {formatPace(metrics.terrain_pace_s_km.flat)}/km
+                      </strong>
+                    </div>
+                    <div className="rounded-xl border border-trail-border/60 bg-trail-soft/50 px-3 py-2">
+                      <span className="block font-sans text-[10px] font-semibold text-trail">
+                        下坡（&lt;-3%）
+                      </span>
+                      <strong className="mt-0.5 block text-xs text-ink">
+                        {formatPace(metrics.terrain_pace_s_km.downhill)}/km
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              )}
 
             {metrics.segments && metrics.segments.length > 0 && (
               <div className="pt-2 border-t border-slate-100">

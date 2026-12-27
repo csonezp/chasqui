@@ -8,6 +8,7 @@ from uuid import uuid4
 from chasqui.config import PublicError, dump, now
 from chasqui.db.repositories import enqueue_card
 from chasqui.garmin.personal_api import check_gate
+from chasqui.server.analytics import resolve_discipline_profile
 
 
 class Listener:
@@ -112,13 +113,23 @@ class Listener:
         else:
             auth_desc = "未授权"
 
+        counts = conn.execute(
+            """SELECT COALESCE(SUM(CASE WHEN run_subtype='trail_run' THEN 1 ELSE 0 END), 0) AS trail_n,
+                      COALESCE(SUM(CASE WHEN run_subtype!='trail_run' THEN 1 ELSE 0 END), 0) AS road_n
+               FROM activities
+               WHERE status NOT IN ('ignored_short','conflict','error')"""
+        ).fetchone()
+        profile = resolve_discipline_profile(counts["road_n"] if counts else 0, counts["trail_n"] if counts else 0)
+
         lines = ["【Chasqui 当前状态】"]
         if snap:
             ov = json.loads(snap["snapshot_json"])
-            lines.append(
-                f"路跑能力：{ov['road_ability_score']:.1f}（{ov['road_delta']:+.1f}）｜"
-                f"越野能力：{ov['trail_ability_score']:.1f}（{ov['trail_delta']:+.1f}，置信度 {ov['trail_confidence']}）"
-            )
+            parts = []
+            if profile != "trail_only":
+                parts.append(f"路跑综合分：{ov['road_ability_score']:.1f}（{ov['road_delta']:+.1f}）")
+            if profile != "road_only":
+                parts.append(f"越野综合分：{ov['trail_ability_score']:.1f}（{ov['trail_delta']:+.1f}）")
+            lines.append("｜".join(parts))
         else:
             lines.append("能力总分：暂未建立（请先同步或导入历史记录）")
         if recent:

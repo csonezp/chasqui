@@ -38,8 +38,10 @@ from chasqui.server.analytics import (
     activity_track,
     cascade_preview,
     dashboard_overview,
+    enrich_snapshot,
     query_activities,
     resolve_conflict,
+    resolve_discipline_profile,
     sync_profile_reference,
 )
 from chasqui.server.auth import COOKIE_NAME, SESSION_TTL_S, AuthManager
@@ -297,13 +299,21 @@ def create_app(directory=None, web_dir=None):
             a.start_time_utc DESC,a.activity_id DESC LIMIT 1""")
         baseline = store.one("""SELECT baseline_json FROM scoring_runs WHERE status='published' AND baseline_json IS NOT NULL
             ORDER BY rowid DESC LIMIT 1""")
+        counts = store.one(
+            """SELECT sum(run_subtype != 'trail_run') AS road_n, sum(run_subtype = 'trail_run') AS trail_n
+               FROM activities WHERE status NOT IN ('ignored_short','conflict','error')"""
+        )
+        road_n, trail_n = int(counts["road_n"] or 0), int(counts["trail_n"] or 0)
         return {
             "health": health(),
             "garmin": auth_status(),
             "feishu_ws": listener.status(),
             "provider": store.settings("ai")["active"],
             "auth_enabled": auth.is_enabled(),
-            "latest": json.loads(latest["snapshot_json"]) if latest else None,
+            "discipline_profile": resolve_discipline_profile(road_n, trail_n),
+            "road_activity_count": road_n,
+            "trail_activity_count": trail_n,
+            "latest": enrich_snapshot(json.loads(latest["snapshot_json"])) if latest else None,
             "baseline": json.loads(baseline["baseline_json"]) if baseline else None,
             "last_sync": store.get("last_sync"),
             "activity_count": store.one("SELECT count(*) n FROM activities")["n"],
@@ -471,13 +481,14 @@ def create_app(directory=None, web_dir=None):
                             "reference_anchor": 52.0,
                         },
                         "prior": None,
+                        "road_count_90d": 1,
                         "trail_count_90d": 0,
                     }
                 ),
                 SingleEvaluationOutput,
                 context=context,
             )
-            guard(result, None, 0)
+            guard(result, None, 0, road_count=1)
         except Exception as exc:
             files.ai_audit(name, "failed", time.monotonic() - start, 1, context=context, detail=type(exc).__name__)
             store.put("probe:" + name, {})
@@ -695,8 +706,18 @@ def create_app(directory=None, web_dir=None):
             (identity,),
         )
         for version in versions:
-            version["evaluation"] = json.loads(version.pop("output_json"))
+            ev = json.loads(version.pop("output_json"))
+            if isinstance(ev, dict) and isinstance(ev.get("overall_scores_update"), dict):
+                ev["overall_scores_update"] = enrich_snapshot(ev["overall_scores_update"])
+            version["evaluation"] = ev
             version["has_own_metrics"] = bool(version["is_current"] or version["scoring_run_id"] in cal_runs)
+        counts = store.one(
+            """SELECT sum(run_subtype != 'trail_run') AS road_n, sum(run_subtype = 'trail_run') AS trail_n
+               FROM activities WHERE status NOT IN ('ignored_short','conflict','error')"""
+        )
+        row["discipline_profile"] = resolve_discipline_profile(
+            int(counts["road_n"] or 0), int(counts["trail_n"] or 0)
+        )
         row["versions"] = versions
         return row
 
@@ -849,6 +870,8 @@ def create_app(directory=None, web_dir=None):
                 {
                     "activity_id": identity,
                     "title": item["title"],
+                    "run_subtype": item["run_subtype"],
+                    "discipline_profile": item.get("discipline_profile", "dual"),
                     "metrics": item["metrics"],
                     "distance_m": item["calibrated_distance_m"],
                     "duration_s": item["moving_duration_s"],

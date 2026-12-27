@@ -238,3 +238,124 @@ def test_feishu_card_v2_pace_format_and_ws_commands(store, tmp_path):
     assert len(tasks) == 1 and tasks[0]["task_type"] == "weekly_report"
     assert "weekly_report" in REPORT_TASKS
     assert "retry_report" in REPORT_TASKS
+
+
+def test_equal_trail_feishu_cards_and_itra_top_runs(store, tmp_path):
+    # 1. Verify ITRA equivalent distance elevates high-climb trail run in key_runs & populates subtype_breakdown elevation
+    ts_road = START - 86400
+    ts_trail = START
+    fit_road = tmp_path / "eq-road.fit"
+    fit_road.write_bytes(make_fit(start=ts_road, distance=12000, duration=3600, hr=148, variant=1))
+    ingest(
+        store,
+        fit_road,
+        {
+            "activityId": 64001,
+            "activityName": "河堤路跑12K",
+            "activityType": {"typeKey": "running"},
+            "startTimeGMT": datetime.fromtimestamp(ts_road, UTC).isoformat(),
+            "distance": 12000,
+            "duration": 3600,
+        },
+        "garmin_personal_api",
+    )
+    fit_trail = tmp_path / "eq-trail.fit"
+    fit_trail.write_bytes(make_fit(start=ts_trail, distance=10000, duration=5400, hr=152, variant=2))
+    trail_id, _ = ingest(
+        store,
+        fit_trail,
+        {
+            "activityId": 64002,
+            "activityName": "西山爬升拉练",
+            "activityType": {"typeKey": "trail_running"},
+            "startTimeGMT": datetime.fromtimestamp(ts_trail, UTC).isoformat(),
+            "distance": 10000,
+            "duration": 5400,
+        },
+        "garmin_personal_api",
+    )
+    # Give the trail run 1200m elevation -> ITRA eq 22.0km > 12.0km road run
+    with store.write() as conn:
+        conn.execute("UPDATE activities SET elevation_gain_m=1200 WHERE activity_id=?", (trail_id,))
+
+    period = resolve_period("weekly", "Asia/Shanghai", datetime.fromtimestamp(ts_trail, UTC).date())
+    stats = aggregate_period(store, period)
+    assert stats["discipline_profile"] == "dual"
+    assert stats["subtype_breakdown"]["trail_run"]["elevation_gain_m"] == 1200.0
+    assert stats["key_runs"][0]["run_subtype"] == "trail_run"
+
+    # 2. Verify Feishu cards honor discipline_profile & surface trail VAM / ITRA eq km
+    base_result = {
+        "run_type_label_zh": "山野拉练",
+        "single_scores": {"ability_score": 71.2, "quality_score": 88.0},
+        "overall_scores_update": {
+            "road_ability_score": 68.5,
+            "road_delta": 0.0,
+            "trail_ability_score": 71.0,
+            "trail_delta": 0.8,
+        },
+        "ai_review": {"headline": "爬坡效率出色", "summary": "下坡控速稳定", "next_workout_suggestion": "安排恢复"},
+    }
+    trail_only_card = make_card(
+        "single_run",
+        {
+            "activity_id": trail_id,
+            "run_subtype": "trail_run",
+            "discipline_profile": "trail_only",
+            "distance_m": 18000,
+            "duration_s": 9600,
+            "metrics": {
+                "avg_pace_s_per_km": 533,
+                "avg_gap_s_per_km": 350,
+                "elevation_gain_m": 1200,
+                "itra_eq_km": 30.0,
+                "climbing_vam_m_per_h": 710,
+            },
+            "result": base_result,
+        },
+    )
+    dumped_to = json.dumps(trail_only_card, ensure_ascii=False)
+    assert trail_only_card["header"]["template"] == "turquoise"
+    assert "越野综合分" in dumped_to
+    assert "路跑综合分" not in dumped_to
+    assert "ITRA等强" in dumped_to
+    assert "爬坡 VAM" in dumped_to
+
+    road_only_card = make_card(
+        "single_run",
+        {
+            "activity_id": "act-r",
+            "run_subtype": "road_run",
+            "discipline_profile": "road_only",
+            "distance_m": 10000,
+            "duration_s": 3000,
+            "metrics": {"avg_pace_s_per_km": 300},
+            "result": {**base_result, "run_type_label_zh": "轻松跑"},
+        },
+    )
+    dumped_ro = json.dumps(road_only_card, ensure_ascii=False)
+    assert "路跑综合分" in dumped_ro
+    assert "越野综合分" not in dumped_ro
+
+    trail_rep_card = make_card(
+        "periodic_report",
+        {
+            "report_id": "rep-trail",
+            "report_type": "weekly",
+            "stats": {
+                "discipline_profile": "trail_only",
+                "run_count": 3,
+                "total_distance_km": 48.0,
+                "total_elevation_gain_m": 2600,
+                "ability_end": {"road_ability_score": 60.0, "trail_ability_score": 71.0},
+                "road_delta": 0.0,
+                "trail_delta": 1.2,
+            },
+            "report": {"headline": "山地耐力稳步爬升", "summary": "爬升量达标"},
+        },
+    )
+    assert trail_rep_card["header"]["template"] == "turquoise"
+    dumped_tr = json.dumps(trail_rep_card, ensure_ascii=False)
+    assert "越野综合分" in dumped_tr
+    assert "路跑综合分" not in dumped_tr
+

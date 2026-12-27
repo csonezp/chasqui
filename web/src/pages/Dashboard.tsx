@@ -2,11 +2,15 @@ import { useState } from "react";
 import {
   type Boot,
   CONFIDENCE_LABELS,
+  type CurrentLoad,
   type DashboardOverview,
+  type DisciplineProfile,
   formatDateTime,
   formatDelta,
   formatDuration,
   formatPace,
+  normalizeTrailBreakdown,
+  type Overall,
   PROVIDER_META,
   type ProviderProbe,
   ROAD_DIM_KEYS,
@@ -69,6 +73,425 @@ function loadTone(status: string): Tone {
   }
 }
 
+const ROAD_SHORT_LABELS: Record<string, string> = {
+  endurance: "耐力",
+  speed: "速度",
+  aerobic_efficiency: "有氧",
+  running_economy: "跑姿",
+  consistency: "规律",
+};
+
+const TRAIL_SHORT_LABELS: Record<string, string> = {
+  aerobic_base: "底座",
+  climbing: "爬坡",
+  trail_gap_efficiency: "起伏",
+  mountain_endurance: "耐力",
+  downhill_control: "下坡",
+};
+
+function deltaTone(val: number): Tone {
+  return val > 0 ? "success" : val < 0 ? "danger" : "neutral";
+}
+
+function RoadAbilityHero({
+  latest,
+  delta30d,
+  runs90d,
+  km90d,
+  totalRoadCount,
+  activityCount,
+  className = "",
+}: {
+  latest: Overall | null;
+  delta30d: number | null;
+  runs90d: number;
+  km90d: number;
+  totalRoadCount: number;
+  activityCount: number;
+  className?: string;
+}) {
+  const conf = latest?.road_confidence ?? (runs90d >= 4 ? "high" : runs90d >= 2 ? "medium" : "low");
+  return (
+    <article
+      className={`surface-card p-4 sm:p-5 flex flex-col justify-between relative overflow-hidden ${className}`}
+    >
+      <div>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-road-soft text-road">
+              <RouteIcon size={18} />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[11px] font-mono uppercase tracking-wider text-road font-semibold">
+                ROAD ABILITY
+              </p>
+              <h2 className="text-sm font-bold text-ink">路跑综合能力分</h2>
+            </div>
+          </div>
+          <div className="text-right ml-auto">
+            <div className="flex flex-wrap items-baseline justify-end gap-x-2 gap-y-1">
+              <span className="text-3xl sm:text-4xl font-bold tracking-tight text-ink tabular-nums">
+                {latest ? latest.road_ability_score.toFixed(1) : "—"}
+              </span>
+              {delta30d != null ? (
+                <StatusPill tone={deltaTone(delta30d)}>30天 {formatDelta(delta30d)}</StatusPill>
+              ) : latest?.road_delta != null ? (
+                <StatusPill tone={deltaTone(latest.road_delta)}>
+                  单次 {formatDelta(latest.road_delta)}
+                </StatusPill>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {latest?.road_five_dimensions ? (
+          <div className="mt-4 grid grid-cols-5 gap-1 sm:gap-1.5">
+            {ROAD_DIM_KEYS.map((key) => {
+              const val = latest.road_five_dimensions![key];
+              return (
+                <div
+                  key={key}
+                  title={ROAD_DIM_LABELS[key]}
+                  className="rounded-xl bg-slate-50 px-1.5 sm:px-2 py-2 border border-slate-100 min-w-0"
+                >
+                  <span className="block text-[10px] text-ink-subtle truncate">
+                    {ROAD_SHORT_LABELS[key] ?? key}
+                  </span>
+                  <span className="mt-0.5 block font-mono text-xs font-bold text-ink tabular-nums">
+                    {val.toFixed(0)}
+                  </span>
+                  <ProgressBar value={val} tone="road" height={4} className="mt-1.5" />
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="mt-4 text-xs text-ink-subtle">
+            当前有 {activityCount} 条跑步记录，完成评分后将激活路跑五维能力与完赛成绩预估。
+          </p>
+        )}
+      </div>
+
+      <div>
+        {latest?.estimated_race_times && (
+          <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            {(
+              [
+                ["5K", latest.estimated_race_times["5k"]],
+                ["10K", latest.estimated_race_times["10k"]],
+                ["半马", latest.estimated_race_times.half_marathon],
+                ["全马", latest.estimated_race_times.marathon],
+              ] as const
+            ).map(([label, val]) => (
+              <div key={label} className="rounded-xl bg-slate-50/90 px-2 py-2 sm:px-1.5 sm:py-1.5 min-w-0">
+                <span className="block text-[10px] text-ink-subtle truncate">{label} 完赛预估</span>
+                <span className="mt-0.5 block font-mono text-[11px] font-bold text-ink tabular-nums whitespace-nowrap">
+                  {val}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <StatusPill tone={conf === "high" ? "road" : "neutral"}>
+            {latest ? CONFIDENCE_LABELS[conf] ?? conf : "待评分建立"}
+          </StatusPill>
+          <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+            {runs90d > 0
+              ? `近90天路跑 ${runs90d} 次 · ${km90d.toFixed(1)} km`
+              : totalRoadCount > 0
+                ? `近90天无路跑（历史 ${totalRoadCount} 次）`
+                : "近90天路跑 0 次"}
+          </span>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function TrailAbilityHero({
+  latest,
+  delta30d,
+  runs90d,
+  climb90d,
+  km90d,
+  totalTrailCount,
+  activityCount,
+  className = "",
+}: {
+  latest: Overall | null;
+  delta30d: number | null;
+  runs90d: number;
+  climb90d: number;
+  km90d: number;
+  totalTrailCount: number;
+  activityCount: number;
+  className?: string;
+}) {
+  const trailDims = normalizeTrailBreakdown(latest?.trail_breakdown);
+  const conf = latest?.trail_confidence ?? (runs90d >= 4 ? "high" : runs90d >= 2 ? "medium" : "low");
+  return (
+    <article
+      className={`surface-card p-4 sm:p-5 flex flex-col justify-between relative overflow-hidden ${className}`}
+    >
+      <div>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-trail-soft text-trail">
+              <MountainIcon size={18} />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[11px] font-mono uppercase tracking-wider text-trail font-semibold">
+                TRAIL ABILITY
+              </p>
+              <h2 className="text-sm font-bold text-ink">越野综合能力分</h2>
+            </div>
+          </div>
+          <div className="text-right ml-auto">
+            <div className="flex flex-wrap items-baseline justify-end gap-x-2 gap-y-1">
+              <span className="text-3xl sm:text-4xl font-bold tracking-tight text-ink tabular-nums">
+                {latest ? latest.trail_ability_score.toFixed(1) : "—"}
+              </span>
+              {delta30d != null ? (
+                <StatusPill tone={deltaTone(delta30d)}>30天 {formatDelta(delta30d)}</StatusPill>
+              ) : latest?.trail_delta != null ? (
+                <StatusPill tone={deltaTone(latest.trail_delta)}>
+                  单次 {formatDelta(latest.trail_delta)}
+                </StatusPill>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {trailDims ? (
+          <div className="mt-4 grid grid-cols-5 gap-1 sm:gap-1.5">
+            {TRAIL_DIM_KEYS.map((key) => {
+              const val = trailDims[key];
+              return (
+                <div
+                  key={key}
+                  title={TRAIL_DIM_LABELS[key]}
+                  className="rounded-xl bg-slate-50 px-1.5 sm:px-2 py-2 border border-slate-100 min-w-0"
+                >
+                  <span className="block text-[10px] text-ink-subtle truncate">
+                    {TRAIL_SHORT_LABELS[key] ?? key}
+                  </span>
+                  <span className="mt-0.5 block font-mono text-xs font-bold text-ink tabular-nums">
+                    {val.toFixed(0)}
+                  </span>
+                  <ProgressBar value={val} tone="trail" height={4} className="mt-1.5" />
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="mt-4 text-xs text-ink-subtle">
+            当前有 {activityCount} 条跑步记录，完成评分后将激活越野五维能力与 ITRA 等强完赛预估。
+          </p>
+        )}
+      </div>
+
+      <div>
+        {latest?.estimated_trail_times && (
+          <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            {(
+              [
+                ["20K/+1000m", latest.estimated_trail_times["20k"]],
+                ["30K/+1500m", latest.estimated_trail_times["30k"]],
+                ["50K/+2500m", latest.estimated_trail_times["50k"]],
+                ["100K/+5000m", latest.estimated_trail_times["100k"]],
+              ] as const
+            ).map(([label, val]) => (
+              <div key={label} className="rounded-xl bg-slate-50/90 px-2 py-2 sm:px-1.5 sm:py-1.5 min-w-0">
+                <span className="block text-[10px] text-ink-subtle truncate">{label}</span>
+                <span className="mt-0.5 block font-mono text-[11px] font-bold text-ink tabular-nums whitespace-nowrap">
+                  {val}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <StatusPill tone={conf === "high" ? "trail" : "neutral"}>
+            {latest ? CONFIDENCE_LABELS[conf] ?? conf : "待评分建立"}
+          </StatusPill>
+          <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+            {runs90d > 0
+              ? `近90天越野 ${runs90d} 次 · ${km90d.toFixed(0)}km · +${Math.round(climb90d)}m`
+              : totalTrailCount > 0
+                ? `近90天无越野（历史 ${totalTrailCount} 次）`
+                : "近90天越野 0 次"}
+          </span>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function TrainingLoadPanel({
+  currentLoad,
+  activityCount,
+  roadCount,
+  trailCount,
+  profile,
+  onNavigateHash,
+  layout,
+  className = "",
+}: {
+  currentLoad: CurrentLoad | null;
+  activityCount: number;
+  roadCount: number;
+  trailCount: number;
+  profile: DisciplineProfile;
+  onNavigateHash: (hash: string) => void;
+  layout: "strip" | "card";
+  className?: string;
+}) {
+  if (layout === "strip") {
+    return (
+      <article
+        className={`surface-card px-4 sm:px-5 py-3.5 bg-gradient-to-r from-white via-white to-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 ${className}`}
+      >
+        <div className="flex items-center justify-between lg:justify-start gap-3 shrink-0">
+          <div>
+            <p className="text-[11px] font-mono uppercase tracking-wider text-coral font-semibold">
+              TRAINING LOAD
+            </p>
+            <h2 className="text-sm font-bold text-ink">体能与疲劳状态</h2>
+          </div>
+          <StatusPill tone={loadTone(currentLoad?.status ?? "neutral")} dot>
+            {currentLoad?.status_label_zh ?? "积累中"}
+          </StatusPill>
+        </div>
+
+        {currentLoad ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-1 max-w-2xl font-mono tabular-nums">
+            <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 px-3 py-2 flex items-baseline justify-between gap-2">
+              <span className="font-sans text-[11px] text-ink-subtle">体能 CTL</span>
+              <strong className="text-base font-bold text-road">{currentLoad.ctl.toFixed(1)}</strong>
+            </div>
+            <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 px-3 py-2 flex items-baseline justify-between gap-2">
+              <span className="font-sans text-[11px] text-ink-subtle">疲劳 ATL</span>
+              <strong className="text-base font-bold text-coral">{currentLoad.atl.toFixed(1)}</strong>
+            </div>
+            <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 px-3 py-2 flex items-baseline justify-between gap-2">
+              <span className="font-sans text-[11px] text-ink-subtle">状态 TSB</span>
+              <strong
+                className={`text-base font-bold ${
+                  currentLoad.tsb >= 0 ? "text-emerald-600" : "text-amber-600"
+                }`}
+              >
+                {currentLoad.tsb >= 0 ? "+" : ""}
+                {currentLoad.tsb.toFixed(1)}
+              </strong>
+            </div>
+            <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 px-3 py-2 flex items-baseline justify-between gap-2">
+              <span className="font-sans text-[11px] text-ink-subtle">ACWR</span>
+              <strong className="text-base font-bold text-ink">
+                {currentLoad.acwr != null ? currentLoad.acwr.toFixed(2) : "—"}
+              </strong>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-ink-subtle flex-1">
+            持续导入记录后自动计算 7 天疲劳（ATL）、42 天体能（CTL）与状态指数（TSB）。
+          </p>
+        )}
+
+        <div className="flex items-center justify-between lg:justify-end gap-3 text-xs shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
+          <span className="text-ink-subtle font-mono tabular-nums">
+            共 {activityCount} 次 · 路跑类 {roadCount} · 越野 {trailCount}
+          </span>
+          <button
+            type="button"
+            onClick={() => onNavigateHash("#/reports")}
+            className="inline-flex items-center gap-1 font-semibold text-coral hover:underline"
+          >
+            <FileTextIcon size={13} />
+            周期复盘
+          </button>
+        </div>
+      </article>
+    );
+  }
+
+  return (
+    <article
+      className={`surface-card p-4 sm:p-5 flex flex-col justify-between bg-gradient-to-b from-white to-slate-50/60 ${className}`}
+    >
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[11px] font-mono uppercase tracking-wider text-coral font-semibold">
+              TRAINING LOAD
+            </p>
+            <h2 className="text-sm font-bold text-ink">体能与疲劳状态</h2>
+          </div>
+          <StatusPill tone={loadTone(currentLoad?.status ?? "neutral")} dot>
+            {currentLoad?.status_label_zh ?? "积累中"}
+          </StatusPill>
+        </div>
+
+        {currentLoad ? (
+          <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2 font-mono tabular-nums">
+            <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
+              <span className="block font-sans text-[10px] text-ink-subtle">长期体能 CTL</span>
+              <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-road">
+                {currentLoad.ctl.toFixed(1)}
+              </strong>
+            </div>
+            <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
+              <span className="block font-sans text-[10px] text-ink-subtle">短期疲劳 ATL</span>
+              <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-coral">
+                {currentLoad.atl.toFixed(1)}
+              </strong>
+            </div>
+            <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
+              <span className="block font-sans text-[10px] text-ink-subtle">竞技状态 TSB</span>
+              <strong
+                className={`mt-0.5 block text-lg sm:text-xl font-bold ${
+                  currentLoad.tsb >= 0 ? "text-emerald-600" : "text-amber-600"
+                }`}
+              >
+                {currentLoad.tsb >= 0 ? "+" : ""}
+                {currentLoad.tsb.toFixed(1)}
+              </strong>
+            </div>
+            <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
+              <span className="block font-sans text-[10px] text-ink-subtle">急慢负荷比 ACWR</span>
+              <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-ink">
+                {currentLoad.acwr != null ? currentLoad.acwr.toFixed(2) : "—"}
+              </strong>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-4 text-xs text-ink-subtle leading-relaxed">
+            持续导入跑步记录后，将自动计算 7 天疲劳（ATL）、42 天体能（CTL）与状态指数（TSB）。
+          </p>
+        )}
+      </div>
+
+      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+        <span className="text-ink-subtle font-mono tabular-nums">
+          {profile === "trail_only"
+            ? `越野归档 ${trailCount} 次`
+            : `有效归档 ${activityCount} 次`}
+        </span>
+        <button
+          type="button"
+          onClick={() => onNavigateHash("#/reports")}
+          className="inline-flex items-center gap-1 font-semibold text-coral hover:underline"
+        >
+          <FileTextIcon size={13} />
+          周期复盘
+        </button>
+      </div>
+    </article>
+  );
+}
+
 export default function Dashboard({
   boot,
   probes,
@@ -85,6 +508,7 @@ export default function Dashboard({
   const [range, setRange] = useState<"3m" | "6m" | "1y" | "all">("6m");
   const [compareRunId, setCompareRunId] = useState("");
   const [showRadar30d, setShowRadar30d] = useState(true);
+  const [radarChoice, setRadarChoice] = useState<"auto" | "road" | "trail">("auto");
   const [volumeGranularity, setVolumeGranularity] = useState<"weekly" | "monthly">("weekly");
 
   const queryPath = compareRunId
@@ -220,285 +644,207 @@ export default function Dashboard({
 
   const latest = data?.latest ?? boot?.latest ?? null;
   const currentLoad = data?.current_load ?? null;
+  const profile: DisciplineProfile =
+    data?.discipline_profile ?? boot?.discipline_profile ?? "dual";
+  const roadCount = data?.road_activity_count ?? boot?.road_activity_count ?? 0;
+  const trailCount = data?.trail_activity_count ?? boot?.trail_activity_count ?? 0;
+  const totalCount = data?.activity_count ?? boot?.activity_count ?? 0;
+
+  const activeRadar: "road" | "trail" =
+    profile === "road_only"
+      ? "road"
+      : profile === "trail_only"
+        ? "trail"
+        : radarChoice !== "auto"
+          ? radarChoice
+          : data?.latest_subtype === "trail_run"
+            ? "trail"
+            : "road";
+
+  const trailDims = normalizeTrailBreakdown(latest?.trail_breakdown);
+  const trailDims30d = normalizeTrailBreakdown(data?.trail_radar_30d_ago);
+  const activeRadarCurrent: Record<string, number> | null =
+    activeRadar === "trail"
+      ? (trailDims as Record<string, number> | null)
+      : ((latest?.road_five_dimensions as Record<string, number> | undefined) ?? null);
+  const activeRadarPrev: Record<string, number> | null =
+    activeRadar === "trail"
+      ? (trailDims30d as Record<string, number> | null)
+      : ((data?.radar_30d_ago as Record<string, number> | null) ?? null);
+
   const volumeBuckets =
     volumeGranularity === "weekly" ? data?.weekly_volume ?? [] : data?.monthly_volume ?? [];
   const totalRangeKm = volumeBuckets.reduce((s, b) => s + b.distance_km, 0);
+  const totalRangeRoadKm = volumeBuckets.reduce((s, b) => s + (b.road_distance_km ?? 0), 0);
+  const totalRangeTrailKm = volumeBuckets.reduce((s, b) => s + (b.trail_distance_km ?? 0), 0);
   const totalRangeClimb = volumeBuckets.reduce((s, b) => s + b.elevation_gain_m, 0);
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* Row 1: Editorial Hero Band — Road Ability + Trail Ability + Training Load */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4">
-        {/* Road Ability Hero */}
-        <article className="surface-card lg:col-span-5 p-4 sm:p-5 flex flex-col justify-between relative overflow-hidden">
-          <div>
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-road-soft text-road">
-                  <RouteIcon size={18} />
-                </span>
-                <div>
-                  <p className="text-[11px] font-mono uppercase tracking-wider text-road font-semibold">
-                    ROAD ABILITY
-                  </p>
-                  <h2 className="text-sm font-bold text-ink">路跑综合能力分</h2>
-                </div>
-              </div>
-              <div className="text-right">
-                <div className="flex items-baseline justify-end gap-2">
-                  <span className="text-4xl font-bold tracking-tight text-ink tabular-nums">
-                    {latest ? latest.road_ability_score.toFixed(1) : "—"}
-                  </span>
-                  {data?.road_30d_delta != null ? (
-                    <StatusPill
-                      tone={
-                        data.road_30d_delta > 0
-                          ? "success"
-                          : data.road_30d_delta < 0
-                            ? "danger"
-                            : "neutral"
-                      }
-                    >
-                      30天 {formatDelta(data.road_30d_delta)}
-                    </StatusPill>
-                  ) : latest?.road_delta != null ? (
-                    <StatusPill
-                      tone={
-                        latest.road_delta > 0
-                          ? "success"
-                          : latest.road_delta < 0
-                            ? "danger"
-                            : "neutral"
-                      }
-                    >
-                      单次 {formatDelta(latest.road_delta)}
-                    </StatusPill>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-
-            {latest?.road_five_dimensions ? (
-              <div className="mt-4 grid grid-cols-5 gap-1 sm:gap-1.5">
-                {ROAD_DIM_KEYS.map((key) => {
-                  const val = latest.road_five_dimensions![key];
-                  const shortName =
-                    key === "consistency"
-                      ? "规律"
-                      : ROAD_DIM_LABELS[key]?.slice(0, 2) ?? key;
-                  return (
-                    <div key={key} className="rounded-xl bg-slate-50 px-1.5 sm:px-2 py-2 border border-slate-100 min-w-0">
-                      <span className="block text-[10px] text-ink-subtle truncate">
-                        {shortName}
-                      </span>
-                      <span className="mt-0.5 block font-mono text-xs font-bold text-ink tabular-nums">
-                        {val.toFixed(0)}
-                      </span>
-                      <ProgressBar value={val} tone="road" height={4} className="mt-1.5" />
-                    </div>
-                  );
-                })}
-              </div>
+      {/* Row 1: Adaptive Hero Band — Equal 50/50 Dual, Road-Only, or Trail-Only */}
+      {profile === "dual" ? (
+        <div className="space-y-3.5 sm:space-y-4">
+          <section className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4">
+            <RoadAbilityHero
+              latest={latest}
+              delta30d={data?.road_30d_delta ?? null}
+              runs90d={data?.road_90d_runs ?? 0}
+              km90d={data?.road_90d_km ?? 0}
+              totalRoadCount={roadCount}
+              activityCount={totalCount}
+            />
+            <TrailAbilityHero
+              latest={latest}
+              delta30d={data?.trail_30d_delta ?? null}
+              runs90d={data?.trail_90d_runs ?? 0}
+              climb90d={data?.trail_90d_climb_m ?? 0}
+              km90d={data?.trail_90d_km ?? 0}
+              totalTrailCount={trailCount}
+              activityCount={totalCount}
+            />
+          </section>
+          <TrainingLoadPanel
+            currentLoad={currentLoad}
+            activityCount={totalCount}
+            roadCount={roadCount}
+            trailCount={trailCount}
+            profile={profile}
+            onNavigateHash={onNavigateHash}
+            layout="strip"
+          />
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4">
+            {profile === "trail_only" ? (
+              <TrailAbilityHero
+                latest={latest}
+                delta30d={data?.trail_30d_delta ?? null}
+                runs90d={data?.trail_90d_runs ?? 0}
+                climb90d={data?.trail_90d_climb_m ?? 0}
+                km90d={data?.trail_90d_km ?? 0}
+                totalTrailCount={trailCount}
+                activityCount={totalCount}
+                className="lg:col-span-8"
+              />
             ) : (
-              <p className="mt-4 text-xs text-ink-subtle">
-                当前有 {data?.activity_count ?? 0} 条跑步记录，完成 AI 或本地算法评分后将激活五维能力雷达与成绩预估。
-              </p>
+              <RoadAbilityHero
+                latest={latest}
+                delta30d={data?.road_30d_delta ?? null}
+                runs90d={data?.road_90d_runs ?? 0}
+                km90d={data?.road_90d_km ?? 0}
+                totalRoadCount={roadCount}
+                activityCount={totalCount}
+                className="lg:col-span-8"
+              />
             )}
-          </div>
+            <TrainingLoadPanel
+              currentLoad={currentLoad}
+              activityCount={totalCount}
+              roadCount={roadCount}
+              trailCount={trailCount}
+              profile={profile}
+              onNavigateHash={onNavigateHash}
+              layout="card"
+              className="lg:col-span-4"
+            />
+          </section>
 
-          {latest?.estimated_race_times && (
-            <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-              {(
-                [
-                  ["5K", latest.estimated_race_times["5k"]],
-                  ["10K", latest.estimated_race_times["10k"]],
-                  ["半马", latest.estimated_race_times.half_marathon],
-                  ["全马", latest.estimated_race_times.marathon],
-                ] as const
-              ).map(([label, val]) => (
-                <div key={label} className="rounded-xl bg-slate-50/90 px-2.5 py-2 sm:px-2 sm:py-1.5">
-                  <span className="block text-[10px] text-ink-subtle">{label} 完赛预估</span>
-                  <span className="mt-0.5 block font-mono text-xs font-bold text-ink tabular-nums whitespace-nowrap">
-                    {val}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </article>
-
-        {/* Trail Ability Hero */}
-        <article className="surface-card lg:col-span-4 p-4 sm:p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-trail-soft text-trail">
-                  <MountainIcon size={18} />
-                </span>
-                <div>
-                  <p className="text-[11px] font-mono uppercase tracking-wider text-trail font-semibold">
-                    TRAIL ABILITY
-                  </p>
-                  <h2 className="text-sm font-bold text-ink">越野跑能力值</h2>
-                </div>
-              </div>
-              <div className="text-right">
-                <div className="flex items-baseline justify-end gap-2">
-                  <span className="text-4xl font-bold tracking-tight text-ink tabular-nums">
-                    {latest ? latest.trail_ability_score.toFixed(1) : "—"}
-                  </span>
-                  {data?.trail_30d_delta != null && (
-                    <StatusPill
-                      tone={
-                        data.trail_30d_delta > 0
-                          ? "success"
-                          : data.trail_30d_delta < 0
-                            ? "danger"
-                            : "neutral"
-                      }
-                    >
-                      30天 {formatDelta(data.trail_30d_delta)}
-                    </StatusPill>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {latest?.trail_breakdown ? (
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                {TRAIL_DIM_KEYS.map((key) => {
-                  const val = latest.trail_breakdown![key];
-                  return (
-                    <div key={key} className="rounded-xl bg-slate-50 px-2.5 py-2 border border-slate-100">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-ink-subtle">{TRAIL_DIM_LABELS[key] ?? key}</span>
-                        <span className="font-mono font-bold text-ink tabular-nums">
-                          {val.toFixed(1)}
-                        </span>
-                      </div>
-                      <ProgressBar value={val} tone="trail" height={4} className="mt-1.5" />
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="mt-4 text-xs text-ink-subtle">
-                以路跑能力分为底座，结合近 90 天爬坡 VAM 与起伏巡航效率动态校准。
-              </p>
-            )}
-          </div>
-
-          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <StatusPill tone={latest?.trail_confidence === "high" ? "trail" : "neutral"}>
-              {latest
-                ? CONFIDENCE_LABELS[latest.trail_confidence] ?? latest.trail_confidence
-                : "待越野校准"}
-            </StatusPill>
-            <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-              近90天越野 {data?.trail_90d_runs ?? 0} 次 · +{Math.round(data?.trail_90d_climb_m ?? 0)} m
-            </span>
-          </div>
-        </article>
-
-        {/* Training Load & Readiness Hero */}
-        <article className="surface-card lg:col-span-3 p-4 sm:p-5 flex flex-col justify-between bg-gradient-to-b from-white to-slate-50/60">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <p className="text-[11px] font-mono uppercase tracking-wider text-coral font-semibold">
-                  TRAINING LOAD
-                </p>
-                <h2 className="text-sm font-bold text-ink">体能与疲劳状态</h2>
-              </div>
-              <StatusPill tone={loadTone(currentLoad?.status ?? "neutral")} dot>
-                {currentLoad?.status_label_zh ?? "积累中"}
-              </StatusPill>
-            </div>
-
-            {currentLoad ? (
-              <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2 font-mono tabular-nums">
-                <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
-                  <span className="block font-sans text-[10px] text-ink-subtle">长期体能 CTL</span>
-                  <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-road">
-                    {currentLoad.ctl.toFixed(1)}
-                  </strong>
-                </div>
-                <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
-                  <span className="block font-sans text-[10px] text-ink-subtle">短期疲劳 ATL</span>
-                  <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-coral">
-                    {currentLoad.atl.toFixed(1)}
-                  </strong>
-                </div>
-                <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
-                  <span className="block font-sans text-[10px] text-ink-subtle">竞技状态 TSB</span>
-                  <strong
-                    className={`mt-0.5 block text-lg sm:text-xl font-bold ${
-                      currentLoad.tsb >= 0 ? "text-emerald-600" : "text-amber-600"
-                    }`}
-                  >
-                    {currentLoad.tsb >= 0 ? "+" : ""}
-                    {currentLoad.tsb.toFixed(1)}
-                  </strong>
-                </div>
-                <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
-                  <span className="block font-sans text-[10px] text-ink-subtle">急慢负荷比 ACWR</span>
-                  <strong className="mt-0.5 block text-lg sm:text-xl font-bold text-ink">
-                    {currentLoad.acwr != null ? currentLoad.acwr.toFixed(2) : "—"}
-                  </strong>
-                </div>
-              </div>
-            ) : (
-              <p className="mt-4 text-xs text-ink-subtle leading-relaxed">
-                持续导入跑步记录后，将自动计算 7 天疲劳（ATL）、42 天体能（CTL）与状态指数（TSB）。
-              </p>
-            )}
-          </div>
-
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="text-ink-subtle font-mono tabular-nums">
-              有效归档 {data?.activity_count ?? 0} 次
+          <div className="rounded-xl border border-dashed border-slate-200/90 bg-white/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+            <span className="inline-flex items-start gap-2 min-w-0">
+              {profile === "road_only" ? (
+                <>
+                  <MountainIcon size={14} className="text-trail shrink-0 mt-0.5" />
+                  <span>尚未归档越野跑记录 · 导入首条越野记录后自动解锁越野五维能力与 20K–100K 完赛参考</span>
+                </>
+              ) : (
+                <>
+                  <RouteIcon size={14} className="text-road shrink-0 mt-0.5" />
+                  <span>尚未归档路跑记录 · 导入首条路跑记录后自动解锁路跑五维能力与 5K–全马完赛参考</span>
+                </>
+              )}
             </span>
             <button
               type="button"
-              onClick={() => onNavigateHash("#/reports")}
-              className="inline-flex items-center gap-1 font-semibold text-coral hover:underline"
+              onClick={() => onNavigateHash("#/sync")}
+              className="font-semibold text-coral hover:underline shrink-0"
             >
-              <FileTextIcon size={13} />
-              周期复盘
+              前往同步中心
             </button>
           </div>
-        </article>
-      </section>
+        </div>
+      )}
 
       {/* Row 2: Five-Dimension Radar + Evolution Curve */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
-        <article className="surface-card lg:col-span-5 p-4 sm:p-5 flex flex-col justify-between">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <article className="surface-card lg:col-span-5 p-4 sm:p-5 flex flex-col justify-between overflow-hidden min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
             <div>
-              <h3 className="text-sm font-bold text-ink">五维能力雷达图</h3>
-              <p className="text-xs text-ink-subtle">耐力 · 速度 · 有氧效率 · 跑姿 · 规律</p>
+              <h3 className="text-sm font-bold text-ink">
+                {profile === "road_only"
+                  ? "路跑五维能力雷达图"
+                  : profile === "trail_only"
+                    ? "越野五维能力雷达图"
+                    : "五维能力雷达图"}
+              </h3>
+              <p className="text-xs text-ink-subtle">
+                {activeRadar === "trail"
+                  ? "有氧底座 · 爬坡 · 起伏巡航 · 山地耐力 · 下坡控速"
+                  : "耐力 · 速度 · 有氧效率 · 跑姿 · 规律"}
+              </p>
             </div>
-            {data?.radar_30d_ago ? (
-              <button
-                type="button"
-                onClick={() => setShowRadar30d((v) => !v)}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                  showRadar30d
-                    ? "border-road-border bg-road-soft text-road"
-                    : "border-slate-200 bg-white text-ink-muted hover:text-ink"
-                }`}
-              >
-                {showRadar30d ? "隐藏 30 天前" : "对比 30 天前"}
-              </button>
-            ) : (
-              <StatusPill tone="neutral">历史不足 30 天 · 暂无对比</StatusPill>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {profile === "dual" && (
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setRadarChoice("road")}
+                    className={`rounded-md px-2 py-1 transition ${
+                      activeRadar === "road"
+                        ? "bg-white text-road shadow-card font-semibold"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    路跑五维
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRadarChoice("trail")}
+                    className={`rounded-md px-2 py-1 transition ${
+                      activeRadar === "trail"
+                        ? "bg-white text-trail shadow-card font-semibold"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    越野五维
+                  </button>
+                </div>
+              )}
+              {activeRadarPrev ? (
+                <button
+                  type="button"
+                  onClick={() => setShowRadar30d((v) => !v)}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                    showRadar30d
+                      ? activeRadar === "trail"
+                        ? "border-trail-border bg-trail-soft text-trail"
+                        : "border-road-border bg-road-soft text-road"
+                      : "border-slate-200 bg-white text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {showRadar30d ? "隐藏 30 天前" : "对比 30 天前"}
+                </button>
+              ) : (
+                <StatusPill tone="neutral">不足 30 天</StatusPill>
+              )}
+            </div>
           </div>
 
-          {latest?.road_five_dimensions ? (
+          {activeRadarCurrent ? (
             <AbilityRadarChart
-              current={latest.road_five_dimensions}
-              previous={data?.radar_30d_ago}
+              variant={activeRadar}
+              current={activeRadarCurrent}
+              previous={activeRadarPrev}
               showPrevious={showRadar30d}
               previousDate={data?.radar_30d_date}
             />
@@ -511,10 +857,16 @@ export default function Dashboard({
           )}
         </article>
 
-        <article className="surface-card lg:col-span-7 p-4 sm:p-5 flex flex-col justify-between">
+        <article className="surface-card lg:col-span-7 p-4 sm:p-5 flex flex-col justify-between overflow-hidden min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
-              <h3 className="text-sm font-bold text-ink">路跑 / 越野能力演进曲线</h3>
+              <h3 className="text-sm font-bold text-ink">
+                {profile === "road_only"
+                  ? "路跑能力演进曲线"
+                  : profile === "trail_only"
+                    ? "越野能力演进曲线"
+                    : "路跑 / 越野能力演进曲线"}
+              </h3>
               <p className="text-xs text-ink-subtle">
                 仅绘制已发布评分版本 · 点击任意节点进入单次秒级详情
               </p>
@@ -560,6 +912,7 @@ export default function Dashboard({
             <AbilityEvolutionChart
               evolution={data.evolution}
               compareEvolution={data.compare_evolution}
+              disciplineProfile={profile}
               onSelectActivity={(id) => onNavigateHash(`#/activities/${id}`)}
             />
           ) : (
@@ -585,7 +938,7 @@ export default function Dashboard({
 
       {/* Row 3: Volume & Climb + Training Load Curve */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
-        <article className="surface-card lg:col-span-6 p-4 sm:p-5">
+        <article className="surface-card lg:col-span-6 p-4 sm:p-5 overflow-hidden min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm font-bold text-ink">
@@ -593,6 +946,9 @@ export default function Dashboard({
               </h3>
               <p className="text-xs text-ink-subtle font-mono tabular-nums">
                 区间累计 {totalRangeKm.toFixed(1)} km
+                {profile === "dual" && (totalRangeRoadKm > 0 || totalRangeTrailKm > 0)
+                  ? `（路跑 ${totalRangeRoadKm.toFixed(0)} · 越野 ${totalRangeTrailKm.toFixed(0)}）`
+                  : ""}
                 {totalRangeClimb > 0 ? ` · 爬升 +${Math.round(totalRangeClimb)} m` : ""}
               </p>
             </div>
@@ -621,10 +977,10 @@ export default function Dashboard({
               </button>
             </div>
           </div>
-          <VolumeClimbChart buckets={volumeBuckets} />
+          <VolumeClimbChart buckets={volumeBuckets} disciplineProfile={profile} />
         </article>
 
-        <article className="surface-card lg:col-span-6 p-4 sm:p-5">
+        <article className="surface-card lg:col-span-6 p-4 sm:p-5 overflow-hidden min-w-0">
           <div className="flex items-center justify-between gap-2 mb-2">
             <div>
               <h3 className="text-sm font-bold text-ink">训练负荷走势（CTL / ATL / TSB）</h3>
@@ -685,11 +1041,19 @@ export default function Dashboard({
                   className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 space-y-1.5"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold text-ink">{g.name || "未命名赛事"}</p>
-                      <p className="font-mono text-[11px] text-ink-subtle tabular-nums">
-                        {g.date} · {g.type === "trail" ? "越野" : "路跑"} · {g.distance_km} km
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-sm font-bold text-ink">{g.name || "未命名赛事"}</p>
+                        <StatusPill tone={g.type === "trail" ? "trail" : "road"}>
+                          {g.type === "trail" ? "越野" : "路跑"}
+                        </StatusPill>
+                      </div>
+                      <p className="mt-0.5 font-mono text-[11px] text-ink-subtle tabular-nums">
+                        {g.date} · {g.distance_km} km
                         {g.elevation_m > 0 ? ` · +${g.elevation_m} m` : ""}
+                        {g.type === "trail" && g.elevation_m > 0
+                          ? `（≈ ${(g.distance_km + g.elevation_m / 100).toFixed(0)} km-eq）`
+                          : ""}
                       </p>
                     </div>
                     {g.days_to_race != null && (
@@ -782,7 +1146,7 @@ export default function Dashboard({
                   <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                     {item.single_ability_score != null ? (
                       <div className="flex items-center gap-1.5 font-mono tabular-nums">
-                        <StatusPill tone="road">
+                        <StatusPill tone={item.run_subtype === "trail_run" ? "trail" : "road"}>
                           能力 {item.single_ability_score.toFixed(1)}
                         </StatusPill>
                         <StatusPill tone="success">

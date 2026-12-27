@@ -7,6 +7,8 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from chasqui.ai.local_algo import estimate_trail_times
+from chasqui.ai.schemas import normalize_trail_breakdown
 from chasqui.config import PublicError, atomic_write, dump
 from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate
 from chasqui.fit.parser import read_fit
@@ -36,6 +38,49 @@ def _load_status(tsb, acwr):
     if tsb >= -20:
         return "fatigued", "疲劳累积 · 注意恢复"
     return "overreaching", "深度疲劳 · 建议减量"
+
+
+def resolve_discipline_profile(road_count: int, trail_count: int) -> str:
+    if road_count > 0 and trail_count > 0:
+        return "dual"
+    if trail_count > 0 and road_count == 0:
+        return "trail_only"
+    return "road_only"
+
+
+def _confidence_from_90d(count: int) -> str:
+    return "high" if count >= 6 else "medium" if count >= 2 else "low"
+
+
+def enrich_snapshot(
+    snap: dict | None,
+    *,
+    road_90d_runs: int | None = None,
+    trail_90d_runs: int | None = None,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+) -> dict | None:
+    """Normalize legacy 4-dim snapshots to symmetric 5D + trail estimates without mutating DB."""
+    if not isinstance(snap, dict):
+        return snap
+    out = dict(snap)
+    tb = normalize_trail_breakdown(out.get("trail_breakdown"))
+    if tb is not None:
+        out["trail_breakdown"] = tb
+    if not out.get("road_confidence") and road_90d_runs is not None:
+        out["road_confidence"] = _confidence_from_90d(road_90d_runs)
+    if not out.get("trail_confidence") and trail_90d_runs is not None:
+        out["trail_confidence"] = _confidence_from_90d(trail_90d_runs)
+    tt = out.get("estimated_trail_times")
+    if not isinstance(tt, dict) or not tt.get("20k") or tt.get("20k") == "—":
+        trail_sc = float(out.get("trail_ability_score") or 50.0)
+        out["estimated_trail_times"] = estimate_trail_times(
+            trail_sc,
+            tb,
+            weekly_climb=weekly_climb,
+            longest_itra_eq_km=longest_itra_eq_km,
+        )
+    return out
 
 
 def _iso_week_start(day):
@@ -69,10 +114,15 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
     latest_row = snaps[-1] if snaps else None
     latest = json.loads(latest_row["snapshot_json"]) if latest_row else None
 
-    # 30-day delta & 30-days-ago radar comparison (only when >= 30d history or >= 2 snapshots)
+    road_activity_count = sum(r["run_subtype"] != "trail_run" for r in rows)
+    trail_activity_count = sum(r["run_subtype"] == "trail_run" for r in rows)
+    discipline_profile = resolve_discipline_profile(road_activity_count, trail_activity_count)
+
+    # 30-day delta & 30-days-ago dual radar comparison (only when >= 30d history)
     road_30d_delta = None
     trail_30d_delta = None
     radar_30d_ago = None
+    trail_radar_30d_ago = None
     radar_30d_date = None
     if latest and latest_row:
         ref_day = date.fromisoformat(latest_row["start_time_local"][:10])
@@ -84,13 +134,41 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
             road_30d_delta = round(latest["road_ability_score"] - anchor_snap["road_ability_score"], 1)
             trail_30d_delta = round(latest["trail_ability_score"] - anchor_snap["trail_ability_score"], 1)
             radar_30d_ago = anchor_snap.get("road_five_dimensions")
+            trail_radar_30d_ago = normalize_trail_breakdown(anchor_snap.get("trail_breakdown"))
             radar_30d_date = anchor_row["start_time_local"][:10]
 
-    # 90-day trail summary
+    # Symmetric 90-day Road & Trail summary + 6-week trail readiness for legacy snapshot fallback
     cutoff_90d = (today - timedelta(days=89)).isoformat()
+    road_90d = [r for r in rows if r["run_subtype"] != "trail_run" and r["start_time_local"][:10] >= cutoff_90d]
     trail_90d = [r for r in rows if r["run_subtype"] == "trail_run" and r["start_time_local"][:10] >= cutoff_90d]
-    trail_90d_climb_m = round(sum((r["elevation_gain_m"] or 0.0) for r in trail_90d), 1)
+    road_90d_runs = len(road_90d)
+    road_90d_km = round(sum((r["calibrated_distance_m"] or 0.0) for r in road_90d) / 1000.0, 1)
     trail_90d_runs = len(trail_90d)
+    trail_90d_km = round(sum((r["calibrated_distance_m"] or 0.0) for r in trail_90d) / 1000.0, 1)
+    trail_90d_climb_m = round(sum((r["elevation_gain_m"] or 0.0) for r in trail_90d), 1)
+
+    cutoff_6w = (today - timedelta(days=41)).isoformat()
+    rows_6w = [r for r in rows if r["start_time_local"][:10] >= cutoff_6w]
+    weekly_climb_6w = round(sum((r["elevation_gain_m"] or 0.0) for r in rows_6w) / 6.0, 1) if rows_6w else None
+    longest_itra_6w = (
+        round(
+            max(
+                (r["calibrated_distance_m"] or 0.0) / 1000.0 + (r["elevation_gain_m"] or 0.0) / 100.0
+                for r in rows_6w
+            ),
+            1,
+        )
+        if rows_6w
+        else None
+    )
+    if latest:
+        latest = enrich_snapshot(
+            latest,
+            road_90d_runs=road_90d_runs,
+            trail_90d_runs=trail_90d_runs,
+            weekly_climb=weekly_climb_6w,
+            longest_itra_eq_km=longest_itra_6w,
+        )
 
     # Evolution series (published current snapshots only — never half-finished replay curves)
     evolution = []
@@ -154,9 +232,21 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
             }
         )
 
-    # Weekly (16 weeks) & Monthly (12 months) volume + climb aggregation
-    week_buckets = defaultdict(lambda: {"distance_km": 0.0, "elevation_gain_m": 0.0, "run_count": 0, "duration_h": 0.0})
-    month_buckets = defaultdict(lambda: {"distance_km": 0.0, "elevation_gain_m": 0.0, "run_count": 0, "duration_h": 0.0})
+    # Weekly (16 weeks) & Monthly (12 months) volume + climb aggregation (with road/trail breakdown)
+    def _empty_bucket():
+        return {
+            "distance_km": 0.0,
+            "road_distance_km": 0.0,
+            "trail_distance_km": 0.0,
+            "elevation_gain_m": 0.0,
+            "run_count": 0,
+            "road_run_count": 0,
+            "trail_run_count": 0,
+            "duration_h": 0.0,
+        }
+
+    week_buckets = defaultdict(_empty_bucket)
+    month_buckets = defaultdict(_empty_bucket)
     for r in rows:
         d = date.fromisoformat(r["start_time_local"][:10])
         ws = _iso_week_start(d).isoformat()
@@ -164,8 +254,15 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
         km = (r["calibrated_distance_m"] or 0.0) / 1000.0
         elev = r["elevation_gain_m"] or 0.0
         hrs = (r["moving_duration_s"] or 0.0) / 3600.0
+        is_trail = r["run_subtype"] == "trail_run"
         for bucket in (week_buckets[ws], month_buckets[mk]):
             bucket["distance_km"] += km
+            if is_trail:
+                bucket["trail_distance_km"] += km
+                bucket["trail_run_count"] += 1
+            else:
+                bucket["road_distance_km"] += km
+                bucket["road_run_count"] += 1
             bucket["elevation_gain_m"] += elev
             bucket["run_count"] += 1
             bucket["duration_h"] += hrs
@@ -182,8 +279,12 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
                 "start": key,
                 "label": ws.strftime("%m/%d"),
                 "distance_km": round(b["distance_km"], 1) if b else 0.0,
+                "road_distance_km": round(b["road_distance_km"], 1) if b else 0.0,
+                "trail_distance_km": round(b["trail_distance_km"], 1) if b else 0.0,
                 "elevation_gain_m": round(b["elevation_gain_m"], 0) if b else 0.0,
                 "run_count": b["run_count"] if b else 0,
+                "road_run_count": b["road_run_count"] if b else 0,
+                "trail_run_count": b["trail_run_count"] if b else 0,
                 "duration_h": round(b["duration_h"], 1) if b else 0.0,
             }
         )
@@ -204,8 +305,12 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
             {
                 "label": mk,
                 "distance_km": round(b["distance_km"], 1) if b else 0.0,
+                "road_distance_km": round(b["road_distance_km"], 1) if b else 0.0,
+                "trail_distance_km": round(b["trail_distance_km"], 1) if b else 0.0,
                 "elevation_gain_m": round(b["elevation_gain_m"], 0) if b else 0.0,
                 "run_count": b["run_count"] if b else 0,
+                "road_run_count": b["road_run_count"] if b else 0,
+                "trail_run_count": b["trail_run_count"] if b else 0,
                 "duration_h": round(b["duration_h"], 1) if b else 0.0,
             }
         )
@@ -294,14 +399,22 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
 
     return {
         "range": range_key,
+        "discipline_profile": discipline_profile,
         "activity_count": len(rows),
+        "road_activity_count": road_activity_count,
+        "trail_activity_count": trail_activity_count,
+        "latest_subtype": latest_row["run_subtype"] if latest_row else None,
         "latest": latest,
         "road_30d_delta": road_30d_delta,
         "trail_30d_delta": trail_30d_delta,
         "radar_30d_ago": radar_30d_ago,
+        "trail_radar_30d_ago": trail_radar_30d_ago,
         "radar_30d_date": radar_30d_date,
-        "trail_90d_climb_m": trail_90d_climb_m,
+        "road_90d_runs": road_90d_runs,
+        "road_90d_km": road_90d_km,
         "trail_90d_runs": trail_90d_runs,
+        "trail_90d_km": trail_90d_km,
+        "trail_90d_climb_m": trail_90d_climb_m,
         "evolution": evolution,
         "compare_evolution": compare_evolution,
         "published_runs": published_runs,

@@ -461,14 +461,113 @@ export default function Reports({
 
                     <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
                       <span className="font-sans text-[10px] text-ink-subtle">能力变化</span>
-                      <strong className="mt-0.5 block text-base text-ink">
-                        路跑 {stats.road_delta != null ? formatDelta(stats.road_delta) : "—"}
-                      </strong>
-                      <span className="text-[11px] text-ink-subtle">
-                        越野 {stats.trail_delta != null ? formatDelta(stats.trail_delta) : "—"}
-                      </span>
+                      {stats.discipline_profile === "road_only" ? (
+                        <strong className="mt-0.5 block text-base text-road">
+                          路跑 {stats.road_delta != null ? formatDelta(stats.road_delta) : "—"}
+                        </strong>
+                      ) : stats.discipline_profile === "trail_only" ? (
+                        <strong className="mt-0.5 block text-base text-trail">
+                          越野 {stats.trail_delta != null ? formatDelta(stats.trail_delta) : "—"}
+                        </strong>
+                      ) : (
+                        <div className="mt-1 space-y-0.5 text-xs font-bold">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-sans text-road">路跑</span>
+                            <span className="text-ink">
+                              {stats.road_delta != null ? formatDelta(stats.road_delta) : "—"}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-sans text-trail">越野</span>
+                            <span className="text-ink">
+                              {stats.trail_delta != null ? formatDelta(stats.trail_delta) : "—"}
+                            </span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
+
+                  {/* Period Subtype Composition Strip */}
+                  {(() => {
+                    const entries = Object.entries(stats.subtype_breakdown || {}).filter(
+                      ([, v]) => v.count > 0
+                    );
+                    if (entries.length === 0) return null;
+                    const totalDist = entries.reduce((sum, [, v]) => sum + v.distance_km, 0);
+                    const totalRuns = entries.reduce((sum, [, v]) => sum + v.count, 0);
+                    const SUBTYPE_COLORS: Record<string, { fill: string; dot: string }> = {
+                      road_run: { fill: "#2563EB", dot: "bg-road" },
+                      trail_run: { fill: "#0D9488", dot: "bg-trail" },
+                      track_run: { fill: "#6366F1", dot: "bg-indigo-500" },
+                      treadmill_run: { fill: "#94A3B8", dot: "bg-slate-400" },
+                      other_run: { fill: "#64748B", dot: "bg-slate-500" },
+                    };
+                    let cursor = 0;
+                    const bars = entries.map(([key, val]) => {
+                      const pct =
+                        totalDist > 0
+                          ? (val.distance_km / totalDist) * 100
+                          : totalRuns > 0
+                            ? (val.count / totalRuns) * 100
+                            : 0;
+                      const x = cursor;
+                      cursor += pct;
+                      return {
+                        key,
+                        val,
+                        x,
+                        pct,
+                        color: SUBTYPE_COLORS[key] ?? { fill: "#64748B", dot: "bg-slate-500" },
+                      };
+                    });
+                    return (
+                      <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-ink">本周期运动类型构成</span>
+                          <span className="font-mono text-xs text-ink-muted tabular-nums">
+                            {entries.length} 类 · {stats.total_distance_km.toFixed(1)} km
+                          </span>
+                        </div>
+                        <div className="w-full overflow-hidden rounded-full bg-slate-200/80">
+                          <svg
+                            viewBox="0 0 100 10"
+                            preserveAspectRatio="none"
+                            className="block w-full"
+                            height={10}
+                            aria-hidden="true"
+                          >
+                            {bars.map((b) => (
+                              <rect
+                                key={b.key}
+                                x={b.x}
+                                y={0}
+                                width={b.pct}
+                                height={10}
+                                fill={b.color.fill}
+                              />
+                            ))}
+                          </svg>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-muted font-mono tabular-nums">
+                          {bars.map((b) => (
+                            <span key={b.key} className="inline-flex items-center gap-1.5">
+                              <span className={`h-2 w-2 rounded-full ${b.color.dot}`} />
+                              <span className="font-sans font-semibold text-ink">
+                                {SUBTYPE_LABELS[b.key] ?? b.key}
+                              </span>
+                              <span>
+                                {b.val.count}次 · {b.val.distance_km.toFixed(1)}km
+                                {b.val.elevation_gain_m && b.val.elevation_gain_m > 0
+                                  ? ` · +${Math.round(b.val.elevation_gain_m)}m`
+                                  : ""}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Seiler 80/20 Intensity Distribution with Explicit HR Coverage Ratio */}
                   <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-2.5">

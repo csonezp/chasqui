@@ -168,6 +168,13 @@ def _build_precomputed_facts(item, metrics, prior_same_type):
         "avg_pace_fmt": _fmt_pace_str(avg_pace),
         "avg_gap_fmt": _fmt_pace_str(avg_gap),
         "elevation_gain_m": round(item["elevation_gain_m"] or 0.0, 1),
+        "itra_eq_km": round(dist_km + (item["elevation_gain_m"] or 0.0) / 100.0, 1),
+        "climbing_vam_m_per_h": round(metrics["climbing_vam_m_per_h"], 0)
+        if metrics.get("climbing_vam_m_per_h")
+        else None,
+        "descending_vam_m_per_h": round(metrics["descending_vam_m_per_h"], 0)
+        if metrics.get("descending_vam_m_per_h")
+        else None,
         "hr_zones_pct": hr_zones_pct,
         "missing_sensor_fields": sorted((metrics.get("missing_fields") or {}).keys()),
         "vs_recent_5_same_type": vs_recent,
@@ -185,7 +192,16 @@ def _baseline_brief(base_out: dict, preset: str, locked: bool) -> dict:
     }
 
 
-def guard(output, previous, trail_count, algo_baseline=None, collaboration_mode="pure_ai", road_weights=None):
+def guard(
+    output,
+    previous,
+    trail_count,
+    algo_baseline=None,
+    collaboration_mode="pure_ai",
+    road_weights=None,
+    trail_weights=None,
+    road_count=None,
+):
     result = output.model_dump(by_alias=True) if hasattr(output, "model_dump") else output
     overall, scores = result["overall_scores_update"], result["single_scores"]
     for key in ("road_ability_score", "trail_ability_score", "road_delta", "trail_delta"):
@@ -207,14 +223,22 @@ def guard(output, previous, trail_count, algo_baseline=None, collaboration_mode=
     weighted_road = sum(rw[k] * dims[k] for k in rw)
     if abs(weighted_road - overall["road_ability_score"]) > 2.5:
         raise ValueError("路跑五维加权分与 road_ability_score 偏差过大")
+    t_dims = overall["trail_breakdown"]
+    tw = trail_weights or PRESETS["balanced_v1"]["trail_weights"]
+    if all(k in t_dims for k in tw):
+        weighted_trail = sum(tw[k] * t_dims[k] for k in tw)
+        if abs(weighted_trail - overall["trail_ability_score"]) > 2.5:
+            raise ValueError("越野五维加权分与 trail_ability_score 偏差过大")
     if (
         result["run_type_inferred"] in {"recovery", "recovery_run", "easy", "easy_run"}
         and scores["quality_score"] >= 75
-        and overall["road_delta"] < 0
+        and (overall["road_delta"] < 0 or overall["trail_delta"] < 0)
     ):
-        raise ValueError("优质恢复跑不得因慢配速降低路跑总分")
+        raise ValueError("优质恢复跑不得因慢配速降低长期能力总分")
     if trail_count < 2:
         overall["trail_confidence"] = "low"
+    if road_count is not None and road_count < 2:
+        overall["road_confidence"] = "low"
     if algo_baseline and collaboration_mode == "algo_anchored":
         base_s = algo_baseline["single_scores"]
         base_o = algo_baseline["overall_scores_update"]
@@ -497,6 +521,9 @@ class Engine:
                 since = (day - timedelta(days=89)).isoformat()
                 window_90d = [entry for entry in history[: pos + 1] if entry["start_time_local"][:10] >= since]
                 count = sum(entry["run_subtype"] == "trail_run" for entry in window_90d)
+                road_count_90d = sum(entry["run_subtype"] != "trail_run" for entry in window_90d)
+                road_runs_prior = sum(entry["run_subtype"] != "trail_run" for entry in prior)
+                trail_runs_prior = sum(entry["run_subtype"] == "trail_run" for entry in prior)
                 mmp_90d_vals = [
                     float(entry["best_mmp_vdot"])
                     for entry in window_90d
@@ -531,6 +558,8 @@ class Engine:
                 recent_history_summary = {
                     "runs_6w": len(window_6w),
                     "prior_run_count": len(prior),
+                    "road_runs_prior": road_runs_prior,
+                    "trail_runs_prior": trail_runs_prior,
                     "days_since_last_run": days_since_last,
                     "weekly_km_6w": round(
                         sum(entry["calibrated_distance_m"] for entry in window_6w) / 6000.0, 1
@@ -540,6 +569,17 @@ class Engine:
                     ),
                     "weekly_climb_6w": round(
                         sum((entry.get("elevation_gain_m") or 0) for entry in window_6w) / 6.0, 1
+                    ),
+                    "longest_itra_eq_km_6w": round(
+                        max(
+                            (
+                                (entry["calibrated_distance_m"] or 0.0) / 1000.0
+                                + (entry.get("elevation_gain_m") or 0.0) / 100.0
+                                for entry in window_6w
+                            ),
+                            default=0.0,
+                        ),
+                        1,
                     ),
                     "active_weeks_ratio_6w": round(min(1.0, len(active_weeks) / 6.0), 2),
                     "rolling_90d_best_mmp_vdot": round(max(mmp_90d_vals), 2) if mmp_90d_vals else None,
@@ -586,6 +626,7 @@ class Engine:
                     "precomputed_facts": _build_precomputed_facts(item, metrics, prior_same_type),
                     "metrics": {**_metrics_with_paces(metrics), **loads[identity]},
                     "prior": scores_for_prompt(previous),
+                    "road_count_90d": road_count_90d,
                     "trail_count_90d": count,
                     "recent_history_summary": recent_history_summary,
                     "last_coach_suggestion": self.pre_run_suggestion(prior[-1], item["start_time_utc"])
@@ -642,11 +683,14 @@ class Engine:
                 if config["provider"] == "local_algo"
                 else local_preset
             )
-            active_road_weights = (PRESETS.get(active_preset) or PRESETS["balanced_v1"])["road_weights"]
-            guard_weights = (
-                active_road_weights
-                if (config["provider"] == "local_algo" or collab_mode in {"algo_anchored", "algo_score_ai_review"})
-                else PRESETS["balanced_v1"]["road_weights"]
+            preset_obj = PRESETS.get(active_preset) or PRESETS["balanced_v1"]
+            use_active_weights = config["provider"] == "local_algo" or collab_mode in {
+                "algo_anchored",
+                "algo_score_ai_review",
+            }
+            guard_weights = preset_obj["road_weights"] if use_active_weights else PRESETS["balanced_v1"]["road_weights"]
+            guard_trail_weights = (
+                preset_obj["trail_weights"] if use_active_weights else PRESETS["balanced_v1"]["trail_weights"]
             )
 
             def validate(
@@ -657,6 +701,7 @@ class Engine:
                 collab_mode=collab_mode,
                 review_only=review_only,
                 guard_weights=guard_weights,
+                guard_trail_weights=guard_trail_weights,
             ):
                 if review_only:
                     if batch_size == 1:
@@ -682,6 +727,8 @@ class Engine:
                                 algo_baseline=algo_baselines[index],
                                 collaboration_mode="algo_score_ai_review",
                                 road_weights=guard_weights,
+                                trail_weights=guard_trail_weights,
+                                road_count=inputs[index]["road_count_90d"],
                             )
                         )
                     return guarded
@@ -707,6 +754,8 @@ class Engine:
                             algo_baseline=algo_baselines[index],
                             collaboration_mode=collab_mode,
                             road_weights=guard_weights,
+                            trail_weights=guard_trail_weights,
+                            road_count=inputs[index]["road_count_90d"],
                         )
                     )
                 return guarded
@@ -770,11 +819,15 @@ class Engine:
         baseline = None
         if selected and mode in {"full_sync", "zip"}:
             last = staged[selected[-1]]["overall_scores_update"]
+            has_road = any(entry["run_subtype"] != "trail_run" for entry in history)
+            has_trail = any(entry["run_subtype"] == "trail_run" for entry in history)
+            disc_profile = "dual" if (has_road and has_trail) else ("trail_only" if has_trail else "road_only")
             baseline = self.ask(
                 config,
                 {
                     "task": "历史初始化基线报告",
                     "count": len(selected),
+                    "discipline_profile": disc_profile,
                     "latest": scores_for_prompt(last),
                     "from": history[positions[selected[0]]]["start_time_local"],
                     "to": history[positions[selected[-1]]]["start_time_local"],
@@ -830,6 +883,12 @@ class Engine:
             )
             if selected:
                 latest = staged[selected[-1]]["overall_scores_update"]
+                counts_row = conn.execute(
+                    """SELECT sum(run_subtype != 'trail_run') AS road_n, sum(run_subtype = 'trail_run') AS trail_n
+                    FROM activities WHERE status NOT IN ('ignored_short','conflict','error')"""
+                ).fetchone()
+                rn, tn = int(counts_row["road_n"] or 0), int(counts_row["trail_n"] or 0)
+                disc_profile = "dual" if (rn > 0 and tn > 0) else ("trail_only" if tn > 0 else "road_only")
                 if mode in {"zip", "full_sync", "full_replay", "range_replay"}:
                     kind = "backfill_summary" if mode in {"zip", "full_sync"} else "recalc_summary"
                     enqueue_card(
@@ -840,6 +899,7 @@ class Engine:
                         {
                             "title": "历史基线" if baseline else "重新评分完成",
                             "count": len(selected),
+                            "discipline_profile": disc_profile,
                             "overall": latest,
                             "baseline": baseline,
                             "previous": previous,
@@ -866,6 +926,8 @@ class Engine:
                             {
                                 "activity_id": identity,
                                 "title": row["title"],
+                                "run_subtype": row["run_subtype"],
+                                "discipline_profile": disc_profile,
                                 "result": staged[identity],
                                 "distance_m": row["calibrated_distance_m"],
                                 "duration_s": row["moving_duration_s"],

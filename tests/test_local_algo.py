@@ -483,3 +483,158 @@ def test_v2_cooldown_walk_trail_isolation_structured_threshold_and_option_a_dura
     assert fm_low > fm_high
 
 
+def test_pure_trail_cold_start_progression_and_downhill_control():
+    import pytest
+
+    # 1. Pure-trail athlete cold start (0 road runs): strong climbing VAM + good downhill control
+    # Must NOT collapse from hiking raw effective_vdot=18; must produce 5D trail_breakdown & ITRA 20K-100K estimates
+    pure_trail_pkt = {
+        "subtype": "trail_run",
+        "distance_m": 22000.0,
+        "duration_s": 12600.0,
+        "metrics": {
+            "avg_pace_s_per_km": 572.0,
+            "avg_gap_s_per_km": 355.0,
+            "avg_hr": 152.0,
+            "max_hr": 176.0,
+            "hr_reserve_pct": 74.0,
+            "elevation_gain_m": 1320.0,
+            "elevation_loss_m": 1300.0,
+            "climbing_vam_m_per_h": 690.0,
+            "descending_vam_m_per_h": 1320.0,
+            "climb_density_m_km": 60.0,
+            "descent_density_m_km": 59.1,
+            "itra_eq_km": 35.2,
+            "aerobic_decoupling_pct": 2.6,
+            "late_fade_pct": 2.0,
+            "effective_vdot": 19.2,
+            "terrain_pace_s_km": {"uphill": 740.0, "flat": 350.0, "downhill": 325.0},
+        },
+        "prior": None,
+        "trail_count_90d": 1,
+        "road_count_90d": 0,
+        "recent_history_summary": {
+            "runs_6w": 1,
+            "prior_run_count": 0,
+            "road_runs_prior": 0,
+            "trail_runs_prior": 0,
+            "weekly_km_6w": 22.0,
+            "weekly_climb_m_6w": 1320.0,
+            "longest_itra_eq_km_6w": 35.2,
+            "active_weeks_ratio_6w": 0.5,
+        },
+    }
+    ev1 = score_local(dump({"data": pure_trail_pkt}), {"model": "balanced_v1"}, SingleEvaluationOutput)
+    chk1 = guard(
+        ev1,
+        None,
+        1,
+        road_count=0,
+        road_weights=PRESETS["balanced_v1"]["road_weights"],
+        trail_weights=PRESETS["balanced_v1"]["trail_weights"],
+    )
+    ov1 = chk1["overall_scores_update"]
+    tb1 = ov1["trail_breakdown"]
+    assert set(tb1.keys()) == {
+        "aerobic_base",
+        "climbing",
+        "trail_gap_efficiency",
+        "mountain_endurance",
+        "downhill_control",
+    }
+    assert tb1["aerobic_base"] >= 58.0
+    assert tb1["downhill_control"] >= 60.0
+    assert ov1["trail_ability_score"] >= 58.0
+    assert ov1["road_confidence"] == "low"
+    assert ov1["trail_confidence"] == "low"
+    assert set(ov1["estimated_trail_times"].keys()) == {"20k", "30k", "50k", "100k"}
+    assert all("-" in v for v in ov1["estimated_trail_times"].values())
+
+    # 2. Pure-trail VK (uphill only, <80m descent): downhill_control must NOT be penalized for missing descent
+    vk_pkt = {
+        "subtype": "trail_run",
+        "distance_m": 6000.0,
+        "duration_s": 3300.0,
+        "metrics": {
+            "avg_pace_s_per_km": 550.0,
+            "avg_gap_s_per_km": 320.0,
+            "avg_hr": 162.0,
+            "hr_reserve_pct": 80.0,
+            "elevation_gain_m": 920.0,
+            "elevation_loss_m": 15.0,
+            "climbing_vam_m_per_h": 880.0,
+            "descending_vam_m_per_h": None,
+            "climb_density_m_km": 153.0,
+            "itra_eq_km": 15.2,
+            "aerobic_decoupling_pct": 1.8,
+        },
+        "prior": ov1,
+        "trail_count_90d": 2,
+        "road_count_90d": 0,
+        "recent_history_summary": {
+            "runs_6w": 2,
+            "prior_run_count": 1,
+            "road_runs_prior": 0,
+            "trail_runs_prior": 1,
+            "weekly_km_6w": 28.0,
+            "weekly_climb_m_6w": 2240.0,
+            "longest_itra_eq_km_6w": 35.2,
+            "active_weeks_ratio_6w": 0.67,
+        },
+    }
+    ev2 = score_local(dump({"data": vk_pkt}), {"model": "balanced_v1"}, SingleEvaluationOutput)
+    chk2 = guard(
+        ev2,
+        ov1,
+        2,
+        road_count=0,
+        road_weights=PRESETS["balanced_v1"]["road_weights"],
+        trail_weights=PRESETS["balanced_v1"]["trail_weights"],
+    )
+    ov2 = chk2["overall_scores_update"]
+    assert ov2["trail_confidence"] == "medium"
+    assert abs(ov2["trail_breakdown"]["downhill_control"] - tb1["downhill_control"]) <= 2.0
+
+    # 3. Legacy 4-dim road_base input transparently normalizes into 5D trail_breakdown
+    legacy_raw = ev1.model_dump(by_alias=True)
+    legacy_raw["overall_scores_update"]["trail_breakdown"] = {
+        "road_base": 65.0,
+        "climbing": 61.0,
+        "trail_gap_efficiency": 62.0,
+        "mountain_endurance": 59.0,
+    }
+    legacy_raw["overall_scores_update"].pop("estimated_trail_times", None)
+    legacy_raw["overall_scores_update"].pop("road_confidence", None)
+    parsed_legacy = SingleEvaluationOutput.model_validate(legacy_raw)
+    assert parsed_legacy.overall_scores_update.trail_breakdown.aerobic_base == 65.0
+    assert parsed_legacy.overall_scores_update.trail_breakdown.downhill_control > 0
+    assert parsed_legacy.overall_scores_update.estimated_trail_times.trail_50k
+
+    # 4. Symmetric guardrails reject trail 5D weighted mismatch and recovery drop on trail
+    bad_trail = ev2.model_copy(deep=True)
+    bad_trail.overall_scores_update.trail_ability_score = min(
+        100.0, ov2["trail_ability_score"] + 0.0
+    )
+    bad_trail.overall_scores_update.trail_breakdown.aerobic_base = 20.0
+    bad_trail.overall_scores_update.trail_breakdown.climbing = 20.0
+    with pytest.raises(ValueError, match="越野五维加权"):
+        guard(
+            bad_trail,
+            ov1,
+            2,
+            road_count=0,
+            trail_weights=PRESETS["balanced_v1"]["trail_weights"],
+        )
+
+    bad_rec = ev2.model_copy(deep=True)
+    bad_rec.run_type_inferred = "recovery_run"
+    bad_rec.single_scores.quality_score = 86.0
+    bad_rec.overall_scores_update.trail_delta = -0.8
+    bad_rec.overall_scores_update.trail_ability_score = round(ov1["trail_ability_score"] - 0.8, 1)
+    for k in ("aerobic_base", "climbing", "trail_gap_efficiency", "mountain_endurance", "downhill_control"):
+        setattr(bad_rec.overall_scores_update.trail_breakdown, k, bad_rec.overall_scores_update.trail_ability_score)
+    with pytest.raises(ValueError, match="优质恢复跑不得因慢配速降低长期能力总分"):
+        guard(bad_rec, ov1, 2, road_count=0)
+
+
+

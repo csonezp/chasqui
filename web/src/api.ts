@@ -129,6 +129,8 @@ export interface AuthSession {
   authenticated: boolean;
 }
 
+export type DisciplineProfile = "dual" | "road_only" | "trail_only";
+
 export interface RoadFiveDimensions {
   endurance: number;
   speed: number;
@@ -144,22 +146,53 @@ export interface EstimatedRaceTimes {
   marathon: string;
 }
 
+export interface EstimatedTrailTimes {
+  "20k": string;
+  "30k": string;
+  "50k": string;
+  "100k": string;
+}
+
 export interface TrailBreakdown {
-  road_base: number;
+  aerobic_base: number;
   climbing: number;
   trail_gap_efficiency: number;
   mountain_endurance: number;
+  downhill_control: number;
+  road_base?: number;
+}
+
+export function normalizeTrailBreakdown(
+  tb?: Partial<TrailBreakdown> | null
+): TrailBreakdown | null {
+  if (!tb) return null;
+  const aerobic = Number(tb.aerobic_base ?? tb.road_base ?? 0);
+  const climbing = Number(tb.climbing ?? aerobic);
+  const gap = Number(tb.trail_gap_efficiency ?? aerobic);
+  const mountain = Number(tb.mountain_endurance ?? aerobic);
+  const downhill = Number(
+    tb.downhill_control ?? Math.round((gap * 0.65 + climbing * 0.35) * 10) / 10
+  );
+  return {
+    aerobic_base: aerobic,
+    climbing,
+    trail_gap_efficiency: gap,
+    mountain_endurance: mountain,
+    downhill_control: downhill,
+  };
 }
 
 export interface Overall {
   road_ability_score: number;
   road_delta?: number;
+  road_confidence?: "high" | "medium" | "low" | string;
   road_five_dimensions?: RoadFiveDimensions;
   estimated_race_times?: EstimatedRaceTimes;
   trail_ability_score: number;
   trail_delta?: number;
   trail_confidence: "high" | "medium" | "low" | string;
   trail_breakdown?: TrailBreakdown;
+  estimated_trail_times?: EstimatedTrailTimes;
   update_reasoning?: string;
 }
 
@@ -190,6 +223,9 @@ export interface Boot {
   feishu_ws: string;
   last_sync: string | null;
   activity_count: number;
+  discipline_profile?: DisciplineProfile;
+  road_activity_count?: number;
+  trail_activity_count?: number;
   latest: Overall | null;
   baseline: BaselineReport | null;
 }
@@ -225,8 +261,12 @@ export interface VolumeBucket {
   start?: string;
   label: string;
   distance_km: number;
+  road_distance_km?: number;
+  trail_distance_km?: number;
   elevation_gain_m: number;
   run_count: number;
+  road_run_count?: number;
+  trail_run_count?: number;
   duration_h: number;
 }
 
@@ -253,13 +293,21 @@ export interface DashboardGoal extends Goal {
 export interface DashboardOverview {
   range: "3m" | "6m" | "1y" | "all";
   activity_count: number;
+  discipline_profile?: DisciplineProfile;
+  road_activity_count?: number;
+  trail_activity_count?: number;
+  latest_subtype?: string | null;
   latest: Overall | null;
   road_30d_delta: number | null;
   trail_30d_delta: number | null;
   radar_30d_ago: RoadFiveDimensions | null;
+  trail_radar_30d_ago?: TrailBreakdown | null;
   radar_30d_date: string | null;
+  road_90d_runs?: number;
+  road_90d_km?: number;
   trail_90d_climb_m: number;
   trail_90d_runs: number;
+  trail_90d_km?: number;
   evolution: EvolutionPoint[];
   compare_evolution: CompareEvolutionPoint[];
   published_runs: PublishedRunSummary[];
@@ -370,7 +418,11 @@ export interface PeriodicReportStats {
   volume_change_pct: number | null;
   total_duration_s: number;
   total_elevation_gain_m: number;
-  subtype_breakdown: Record<string, { count: number; distance_km: number }>;
+  discipline_profile?: DisciplineProfile;
+  subtype_breakdown: Record<
+    string,
+    { count: number; distance_km: number; elevation_gain_m?: number; duration_s?: number }
+  >;
   hr_zones_s: number[] | null;
   hr_zones_pct: number[] | null;
   hr_coverage_ratio: number;
@@ -494,22 +546,22 @@ export const LOCAL_ALGO_PRESETS = [
   {
     value: "balanced_v1",
     label: "综合标准模型（默认）",
-    desc: "遵循 PRD 标准权重（耐力25 / 速度25 / 有氧25 / 跑姿10 / 规律15），均衡适配路跑与越野",
+    desc: "路跑与越野双五维平等建模（路跑 25/25/25/10/15，越野 35/20/15/20/10），均衡适配双栖与专项跑者",
   },
   {
     value: "endurance_focus",
     label: "马拉松耐力导向",
-    desc: "提高耐力与长距离抗解耦权重，适合半马/全马周期化备赛追踪",
+    desc: "提高耐力、山地长距离耐力与抗解耦权重，适合半马/全马及长距离耐力备赛",
   },
   {
     value: "speed_focus",
     label: "速度与阈值导向",
-    desc: "强化阈值配速、功率强度系数 IF 与跑姿经济性权重，适合 5K/10K 提速期",
+    desc: "强化阈值配速、起伏巡航效率与功率强度系数权重，适合 5K/10K 提速及快速短越野",
   },
   {
     value: "trail_focus",
     label: "越野与爬升导向",
-    desc: "提高爬坡 VAM 与山野爬升专项占比，适合越野跑训练周期",
+    desc: "提高爬坡 VAM、山地耐力与下坡控速专项占比，适合百公里/山地越野训练周期",
   },
 ] as const;
 
@@ -723,7 +775,10 @@ export interface ActivityMetrics {
   elevation_gain_m: number | null;
   elevation_loss_m: number | null;
   climbing_vam_m_per_h: number | null;
+  descending_vam_m_per_h?: number | null;
   climb_density_m_km: number | null;
+  descent_density_m_km?: number | null;
+  itra_eq_km?: number | null;
   late_fade_pct: number | null;
   estimated_vdot: number | null;
   submax_vdot?: number | null;
@@ -808,6 +863,7 @@ export interface ScoringVersion {
 
 export interface ActivityDetail extends ActivitySummary {
   series_precision?: string;
+  discipline_profile?: DisciplineProfile;
   calibration_log: CalibrationStep[];
   metrics: ActivityMetrics;
   versions: ScoringVersion[];
@@ -925,7 +981,7 @@ export const PROVIDER_META: Record<
   local_algo: {
     label: "本地专业算法引擎",
     badge: "离线算法",
-    desc: "零成本本地运动生理模型：Daniels VDOT / Swain HRR / Minetti GAP / Friel 解耦 / Coggan 功率",
+    desc: "零成本本地运动生理模型：Daniels VDOT / Strava GAP / 爬坡与下坡 VAM / 正则化漂移 / Coggan 功率，路跑与越野双五维平等建模",
   },
 };
 
@@ -939,7 +995,7 @@ export const WS_STATUS_LABELS: Record<string, string> = {
 export const CONFIDENCE_LABELS: Record<string, string> = {
   high: "高置信度",
   medium: "中置信度",
-  low: "低置信度 · 待更多越野校准",
+  low: "样本较少 · 参考底座估算",
 };
 
 export const QUALITY_BREAKDOWN_KEYS = [
@@ -975,17 +1031,19 @@ export const ROAD_DIM_LABELS: Record<string, string> = {
 };
 
 export const TRAIL_DIM_KEYS = [
-  "road_base",
+  "aerobic_base",
   "climbing",
   "trail_gap_efficiency",
   "mountain_endurance",
+  "downhill_control",
 ] as const;
 
 export const TRAIL_DIM_LABELS: Record<string, string> = {
-  road_base: "路跑底座",
+  aerobic_base: "有氧底座",
   climbing: "爬坡能力",
   trail_gap_efficiency: "起伏巡航",
-  mountain_endurance: "山野耐力",
+  mountain_endurance: "山地耐力",
+  downhill_control: "下坡控速",
 };
 
 export const SUBTYPE_HINT_LABELS: Record<string, string> = {
@@ -1034,7 +1092,10 @@ export const METRIC_FIELD_LABELS: Record<string, string> = {
   elevation_gain_m: "累计爬升",
   elevation_loss_m: "累计下降",
   climbing_vam_m_per_h: "爬坡 VAM",
+  descending_vam_m_per_h: "下坡 VAM",
   climb_density_m_km: "爬升密度",
+  descent_density_m_km: "下降密度",
+  itra_eq_km: "ITRA 等强距离",
   late_fade_pct: "后半程衰减",
   estimated_vdot: "估算跑力 VDOT",
   submax_vdot: "亚极量修正 VDOT",

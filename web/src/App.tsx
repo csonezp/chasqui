@@ -378,7 +378,7 @@ export default function App() {
       {/* Desktop Footer (Hidden on mobile so Bottom Tab Bar feels native) */}
       <footer className="hidden md:block border-t border-slate-200/70 bg-white/60 mt-8">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-subtle">
-          <span>Chasqui（查斯基）· 单进程本地跑步分析与 AI 私教工作台</span>
+          <span>Chasqui（查斯基）· 单进程本地路跑与越野分析工作台</span>
           <span className="font-mono">
             v{boot.data?.health?.version ?? "0.2.0"} · 数据仅存本机 data/ 目录
           </span>

@@ -91,7 +91,7 @@ def aggregate_period(store, period: dict) -> dict:
     total_dur = 0.0
     total_elev = 0.0
     scored_count = 0
-    subtype_map = defaultdict(lambda: {"count": 0, "distance_km": 0.0})
+    subtype_map = defaultdict(lambda: {"count": 0, "distance_km": 0.0, "elevation_gain_m": 0.0, "duration_s": 0.0})
     zone_totals = [0.0] * 5
     valid_hr_s = 0.0
     ef_vals = []
@@ -106,8 +106,11 @@ def aggregate_period(store, period: dict) -> dict:
         total_m += r["calibrated_distance_m"] or 0.0
         total_dur += dur
         total_elev += elev
-        subtype_map[r["run_subtype"]]["count"] += 1
-        subtype_map[r["run_subtype"]]["distance_km"] = round(subtype_map[r["run_subtype"]]["distance_km"] + km, 1)
+        sb = subtype_map[r["run_subtype"]]
+        sb["count"] += 1
+        sb["distance_km"] = round(sb["distance_km"] + km, 1)
+        sb["elevation_gain_m"] = round(sb["elevation_gain_m"] + elev, 0)
+        sb["duration_s"] = round(sb["duration_s"] + dur, 1)
 
         metrics = json.loads(r["metrics_json"])
         zones = metrics.get("hr_zones_s")
@@ -195,15 +198,30 @@ def aggregate_period(store, period: dict) -> dict:
             continue
     upcoming_goals.sort(key=lambda item: item["days_to_race"])
 
-    # Pick up to 4 most representative workouts (highest distance or quality)
+    # Determine overall athlete discipline profile for period report specialization
+    counts_row = store.one(
+        """SELECT sum(run_subtype != 'trail_run') AS road_n, sum(run_subtype = 'trail_run') AS trail_n
+           FROM activities WHERE status NOT IN ('ignored_short', 'conflict', 'error')"""
+    )
+    all_road_n = int((counts_row["road_n"] if counts_row else 0) or 0)
+    all_trail_n = int((counts_row["trail_n"] if counts_row else 0) or 0)
+    discipline_profile = (
+        "dual" if (all_road_n > 0 and all_trail_n > 0) else ("trail_only" if all_trail_n > 0 else "road_only")
+    )
+
+    # Pick up to 4 most representative workouts using ITRA equivalent distance (fair to mountain trails!)
     top_runs = sorted(
         key_runs,
-        key=lambda item: ((item["quality_score"] or 0) * 0.4 + item["distance_km"] * 2.5),
+        key=lambda item: (
+            (item["quality_score"] or 0) * 0.4
+            + (item["distance_km"] + (item["elevation_gain_m"] or 0) / 100.0) * 2.2
+        ),
         reverse=True,
     )[:4]
 
     return {
         **period,
+        "discipline_profile": discipline_profile,
         "activity_ids": [row["activity_id"] for row in rows],
         "run_count": len(rows),
         "scored_count": scored_count,

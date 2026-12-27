@@ -88,14 +88,17 @@ def evaluation(prior=None):
         "trail_ability_score": 54.0,
         "road_delta": 0.0,
         "trail_delta": 0.0,
+        "road_confidence": "low",
         "road_five_dimensions": dict.fromkeys(
             ["endurance", "speed", "aerobic_efficiency", "running_economy", "consistency"], 60
         ),
         "estimated_race_times": dict.fromkeys(["5k", "10k", "half_marathon", "marathon"], "估算区间"),
         "trail_confidence": "low",
         "trail_breakdown": dict.fromkeys(
-            ["road_base", "climbing", "trail_gap_efficiency", "mountain_endurance"], 54
+            ["aerobic_base", "climbing", "trail_gap_efficiency", "mountain_endurance", "downhill_control"],
+            54,
         ),
+        "estimated_trail_times": dict.fromkeys(["20k", "30k", "50k", "100k"], "估算区间"),
         "update_reasoning": "固定样例",
     }
     if prior is not None:
@@ -105,6 +108,10 @@ def evaluation(prior=None):
         overall["road_five_dimensions"] = dict.fromkeys(
             ["endurance", "speed", "aerobic_efficiency", "running_economy", "consistency"],
             overall["road_ability_score"],
+        )
+        overall["trail_breakdown"] = dict.fromkeys(
+            ["aerobic_base", "climbing", "trail_gap_efficiency", "mountain_endurance", "downhill_control"],
+            overall["trail_ability_score"],
         )
     return {
         "schema_version": "1.0",

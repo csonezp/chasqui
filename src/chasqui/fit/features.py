@@ -492,7 +492,10 @@ def features(
 
     uphill = [pt for pt in points if (pt.get("grade") or 0) >= 0.04 and pt["dt"] > 0]
     climbing_time = sum(pt["dt"] for pt in uphill)
+    downhill = [pt for pt in points if (pt.get("grade") or 0) <= -0.04 and pt["dt"] > 0]
+    descending_time = sum(pt["dt"] for pt in downhill)
     ascent = sum(pt.get("rise", 0) for pt in points)
+    descent = sum(pt.get("fall", 0) for pt in points)
     alt_ok = any(pt.get("alt") is not None for pt in points)
     gap = weighted(points, "gap")
     avg_speed = distance / duration if distance and duration else weighted(points, "speed")
@@ -578,10 +581,8 @@ def features(
     # Unified training_load prioritizes imputed-HR Banister TRIMP > rTSS > Edwards
     training_load = banister_trimp if banister_trimp is not None else (rtss if rtss is not None else edwards_load)
 
-    # Single-run MMP curves (for 90-day Critical Speed / Speed dimension) & structured workout blocks
-    mmp_speed, mmp_power, best_mmp_vdot = (
-        _mean_max_curves(points) if subtype != "trail_run" else ({}, {}, None)
-    )
+    # Single-run MMP curves (extracted for all running subtypes; road 90d speed floor filters trail separately)
+    mmp_speed, mmp_power, best_mmp_vdot = _mean_max_curves(points)
     workout_blocks = _summarize_workout_blocks(lap_details)
 
     result = {
@@ -607,11 +608,18 @@ def features(
         "vertical_oscillation_cm": vertical_mm / 10 if vertical_mm is not None else None,
         "vertical_ratio_pct": weighted(points, "vertical_ratio"),
         "elevation_gain_m": ascent if alt_ok else None,
-        "elevation_loss_m": sum(pt.get("fall", 0) for pt in points) if alt_ok else None,
+        "elevation_loss_m": descent if alt_ok else None,
         "climbing_vam_m_per_h": 3600 * sum(pt["rise"] for pt in uphill) / climbing_time
         if climbing_time
         else None,
+        "descending_vam_m_per_h": 3600 * sum(pt["fall"] for pt in downhill) / descending_time
+        if descending_time
+        else None,
         "climb_density_m_km": 1000 * ascent / distance if alt_ok and distance else None,
+        "descent_density_m_km": 1000 * descent / distance if alt_ok and distance else None,
+        "itra_eq_km": round((distance / 1000.0) + ((ascent if alt_ok else 0.0) / 100.0), 1)
+        if distance
+        else None,
         "late_fade_pct": 100 * (first_speed - last_speed) / first_speed
         if first_speed and last_speed is not None
         else None,

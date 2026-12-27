@@ -248,12 +248,20 @@ export default function Activities({
                 key={key}
                 type="button"
                 onClick={() => patchFilters({ subtype: key })}
-                className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition active:scale-95 ${
+                className={`inline-flex items-center gap-1.5 shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition active:scale-95 ${
                   filters.subtype === key
                     ? "bg-ink text-white font-semibold"
                     : "bg-white border border-slate-200 text-ink-muted"
                 }`}
               >
+                {(key === "road_run" || key === "trail_run") && (
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      key === "trail_run" ? "bg-trail" : "bg-road"
+                    }`}
+                  />
+                )}
                 {label}
               </button>
             ))}
@@ -311,12 +319,20 @@ export default function Activities({
                 key={key}
                 type="button"
                 onClick={() => patchFilters({ subtype: key })}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                   filters.subtype === key
                     ? "bg-ink text-white"
                     : "bg-white border border-slate-200 text-ink-muted hover:text-ink"
                 }`}
               >
+                {(key === "road_run" || key === "trail_run") && (
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      key === "trail_run" ? "bg-trail" : "bg-road"
+                    }`}
+                  />
+                )}
                 {label}
               </button>
             ))}
@@ -588,7 +604,11 @@ export default function Activities({
                         <span className="block font-sans text-[10px] text-ink-subtle">能力 / 执行</span>
                         {row.single_ability_score != null || row.single_quality_score != null ? (
                           <div className="mt-0.5 flex flex-col items-end gap-0.5">
-                            <span className="text-xs font-bold text-road">
+                            <span
+                              className={`text-xs font-bold ${
+                                row.run_subtype === "trail_run" ? "text-trail" : "text-road"
+                              }`}
+                            >
                               {row.single_ability_score?.toFixed(1) ?? "—"}
                               <span className="text-slate-300 mx-0.5">/</span>
                               <span className="text-emerald-700">
@@ -720,7 +740,7 @@ export default function Activities({
                       <td className="py-3.5 px-3 whitespace-nowrap">
                         {row.single_ability_score != null || row.single_quality_score != null ? (
                           <div className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                            <StatusPill tone="road">
+                            <StatusPill tone={row.run_subtype === "trail_run" ? "trail" : "road"}>
                               能力 {row.single_ability_score?.toFixed(1) ?? "—"}
                             </StatusPill>
                             <StatusPill

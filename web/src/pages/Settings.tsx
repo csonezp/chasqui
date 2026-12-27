@@ -644,7 +644,7 @@ function SettingsForm({
                             <input
                               className="field-input"
                               value={goal.name}
-                              placeholder="如 2026 上海半马"
+                              placeholder="如 2026 崇礼 50K / 上海半马"
                               onChange={(e) => updateGoal(idx, "name", e.target.value)}
                             />
                           </label>
@@ -694,7 +694,7 @@ function SettingsForm({
                             <input
                               className="field-input font-mono"
                               value={goal.target}
-                              placeholder="如 1:35:00"
+                              placeholder="如 1:35:00 或 6:30:00"
                               onChange={(e) => updateGoal(idx, "target", e.target.value)}
                             />
                           </label>
@@ -925,7 +925,7 @@ function SettingsForm({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-ink-muted leading-relaxed">
                       <p>• <strong className="text-ink">Daniels &amp; Gilbert (1979/2014)</strong>：VO₂ 动力学、VDOT 与逆向 5K/10K/半马/全马完赛区间预测</p>
                       <p>• <strong className="text-ink">Swain (1997, ACSM) / Firstbeat</strong>：亚极量 %HRR ≈ %VO₂R 修正有效跑力</p>
-                      <p>• <strong className="text-ink">Minetti (2002)</strong>：坡度能量代谢等强配速（GAP）与越野 VAM 爬坡标定</p>
+                      <p>• <strong className="text-ink">Strava GAP (2017) &amp; ITRA 等强距离</strong>：坡度等强配速（GAP）、爬坡/下坡 VAM 与 20K–100K 越野完赛参考</p>
                       <p>• <strong className="text-ink">Friel &amp; Coggan</strong>：效率因子 EF、有氧解耦 Pw:Hr、跑步功率 NP / IF / VI / rTSS</p>
                       <p>• <strong className="text-ink">Banister (1991) &amp; Gabbett (2016)</strong>：指数 TRIMP、ATL/CTL/TSB 与 ACWR 疲劳风险</p>
                       <p>• <strong className="text-ink">Seiler (2010) &amp; Moore (2016)</strong>：80/20 强度意图识别与步频/触地/垂直步幅比经济性</p>

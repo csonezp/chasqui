@@ -1,10 +1,11 @@
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from chasqui.config import Model
 
 Score = Annotated[float, Field(ge=0, le=100)]
+ConfidenceLevel = Literal["high", "medium", "low"]
 
 
 def scores_for_prompt(snapshot):
@@ -12,6 +13,26 @@ def scores_for_prompt(snapshot):
     if snapshot is None:
         return None
     return {key: value for key, value in snapshot.items() if key != "update_reasoning"}
+
+
+def normalize_trail_breakdown(raw):
+    """Normalize legacy 4-dim (`road_base`) or new 5-dim (`aerobic_base` + `downhill_control`) trail breakdown."""
+    if not isinstance(raw, dict):
+        return None
+    d = dict(raw)
+    if "aerobic_base" not in d and "road_base" in d:
+        d["aerobic_base"] = d.pop("road_base")
+    elif "road_base" in d:
+        d.pop("road_base")
+    if "downhill_control" not in d:
+        peers = [
+            float(d[k])
+            for k in ("climbing", "trail_gap_efficiency", "mountain_endurance")
+            if isinstance(d.get(k), (int, float))
+        ]
+        fallback = sum(peers) / len(peers) if peers else float(d.get("aerobic_base", 50.0))
+        d["downhill_control"] = round(fallback, 1)
+    return d
 
 
 class Quality(Model):
@@ -38,10 +59,18 @@ class Dimensions(Model):
 
 
 class Trail(Model):
-    road_base: Score
+    aerobic_base: Score
     climbing: Score
     trail_gap_efficiency: Score
     mountain_endurance: Score
+    downhill_control: Score
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compat_legacy_keys(cls, data):
+        if isinstance(data, dict):
+            return normalize_trail_breakdown(data)
+        return data
 
 
 class Estimates(Model):
@@ -51,16 +80,41 @@ class Estimates(Model):
     marathon: str
 
 
+class TrailEstimates(Model):
+    trail_20k: str = Field(alias="20k")
+    trail_30k: str = Field(alias="30k")
+    trail_50k: str = Field(alias="50k")
+    trail_100k: str = Field(alias="100k")
+
+
 class Overall(Model):
     road_ability_score: Score
     road_delta: float
+    road_confidence: ConfidenceLevel
     road_five_dimensions: Dimensions
     estimated_race_times: Estimates
     trail_ability_score: Score
     trail_delta: float
-    trail_confidence: Literal["high", "medium", "low"]
+    trail_confidence: ConfidenceLevel
     trail_breakdown: Trail
+    estimated_trail_times: TrailEstimates
     update_reasoning: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compat_legacy_overall(cls, data):
+        if isinstance(data, dict):
+            d = dict(data)
+            d.setdefault("road_confidence", "medium")
+            if "estimated_trail_times" not in d:
+                d["estimated_trail_times"] = {
+                    "20k": "—",
+                    "30k": "—",
+                    "50k": "—",
+                    "100k": "—",
+                }
+            return d
+        return data
 
 
 class Review(Model):
