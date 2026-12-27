@@ -14,6 +14,7 @@ import {
   formatDuration,
   formatNum,
   formatPace,
+  ITRA_SOURCE_LABELS,
   METRIC_FIELD_LABELS,
   normalizeTrailBreakdown,
   QUALITY_BREAKDOWN_KEYS,
@@ -706,6 +707,30 @@ export default function ActivityDetail({
                       </div>
                     </div>
 
+                    {isTrail && ev.single_scores.itra_score && (
+                      <div className="rounded-xl bg-trail-soft/60 border border-trail-border/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                        <span className="font-sans font-semibold text-trail">本场 ITRA 实测</span>
+                        <div className="flex items-center gap-1.5">
+                          <strong className="text-ink">
+                            {ev.single_scores.itra_score.realized_score}
+                          </strong>
+                          {label === "版本 A" && other.evaluation.single_scores.itra_score && (
+                            <span className="text-[11px] text-ink-subtle">
+                              (
+                              {ev.single_scores.itra_score.realized_score -
+                                other.evaluation.single_scores.itra_score.realized_score >=
+                              0
+                                ? "+"
+                                : ""}
+                              {ev.single_scores.itra_score.realized_score -
+                                other.evaluation.single_scores.itra_score.realized_score}
+                              )
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="rounded-xl bg-white border border-slate-200/80 p-3 space-y-1.5">
                       <p className="text-xs font-bold text-ink">{ev.ai_review.headline}</p>
                       <p className="text-xs leading-relaxed text-ink-soft">
@@ -764,6 +789,38 @@ export default function ActivityDetail({
                   </p>
                 </div>
               </div>
+
+              {isTrail && evaluation.single_scores.itra_score && (
+                <div className="rounded-xl border border-trail-border/70 bg-trail-soft/55 px-3.5 py-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span className="text-[11px] font-semibold text-trail">本场 ITRA 实测</span>
+                      <strong className="font-mono text-xl font-bold text-ink tabular-nums">
+                        {evaluation.single_scores.itra_score.realized_score}
+                      </strong>
+                      {evaluation.single_scores.itra_score.potential_score != null && (
+                        <span
+                          className="rounded-md bg-white/80 border border-trail-border/60 px-1.5 py-0.5 text-[11px] font-mono text-ink-muted tabular-nums"
+                          title="基于本场中低心率强度余量推算的同等全力完赛等效表现分"
+                        >
+                          同等全力推算 ~{evaluation.single_scores.itra_score.potential_score}
+                        </span>
+                      )}
+                    </div>
+                    <StatusPill tone="trail">
+                      {evaluation.single_scores.itra_score.category} 组 ·{" "}
+                      {evaluation.single_scores.itra_score.itra_points} 积分 ·{" "}
+                      {evaluation.single_scores.itra_score.km_effort.toFixed(1)} km-eq
+                    </StatusPill>
+                  </div>
+                  <p className="text-[10px] text-ink-muted">
+                    预估参考（非官方认证）· 计分口径：
+                    {evaluation.single_scores.itra_score.duration_basis === "moving"
+                      ? "移动耗时（已自动排除 >15% 停表休息或无总时长记录）"
+                      : "总经过时间（贴合正式越野赛规则）"}
+                  </p>
+                </div>
+              )}
 
               {/* Symmetric Long-Term Ability Score Impact */}
               <div className="space-y-1.5">
@@ -970,6 +1027,24 @@ export default function ActivityDetail({
                             </span>
                           </div>
                         ))}
+                      </div>
+                    )}
+                    {activeDimMode === "trail" && evaluation.overall_scores_update.itra_index && (
+                      <div
+                        className="rounded-lg border border-trail-border/60 bg-trail-soft/50 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                        title={
+                          ITRA_SOURCE_LABELS[evaluation.overall_scores_update.itra_index.source] ??
+                          evaluation.overall_scores_update.itra_index.source
+                        }
+                      >
+                        <span className="font-semibold text-trail">综合 ITRA 预估</span>
+                        <span className="font-mono font-bold text-ink tabular-nums">
+                          {evaluation.overall_scores_update.itra_index.score}{" "}
+                          <span className="font-normal text-ink-muted">
+                            ({evaluation.overall_scores_update.itra_index.range_low}–
+                            {evaluation.overall_scores_update.itra_index.range_high})
+                          </span>
+                        </span>
                       </div>
                     )}
                   </div>

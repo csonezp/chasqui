@@ -240,6 +240,21 @@ def guard(
         overall["trail_confidence"] = "low"
     if road_count is not None and road_count < 2:
         overall["road_confidence"] = "low"
+    # Validate ITRA Performance Index bounds & anchor strictly to deterministic physiology in anchored/review modes
+    itra_s = scores.get("itra_score")
+    if isinstance(itra_s, dict) and not (0 <= int(itra_s["realized_score"]) <= 1000):
+        raise ValueError("单场 ITRA 表现分超出 0-1000 合法范围")
+    itra_o = overall.get("itra_index")
+    if isinstance(itra_o, dict) and not (
+        0 <= int(itra_o["range_low"]) <= int(itra_o["score"]) <= int(itra_o["range_high"]) <= 1000
+    ):
+        raise ValueError("综合 ITRA 表现分区间不合法")
+    if algo_baseline and collaboration_mode in {"algo_anchored", "algo_score_ai_review"}:
+        base_s = algo_baseline["single_scores"]
+        base_o = algo_baseline["overall_scores_update"]
+        # Always inject deterministic ITRA PI objects so LLMs never hallucinate or drift ITRA indices
+        scores["itra_score"] = base_s.get("itra_score")
+        overall["itra_index"] = base_o.get("itra_index")
     if algo_baseline and collaboration_mode == "algo_anchored":
         base_s = algo_baseline["single_scores"]
         base_o = algo_baseline["overall_scores_update"]
@@ -272,6 +287,7 @@ class Engine:
             json_extract(m.metrics_json,'$.training_load') training_load,
             json_extract(m.metrics_json,'$.avg_pace_s_per_km') avg_pace_s_per_km,
             json_extract(m.metrics_json,'$.avg_hr') avg_hr,
+            json_extract(m.metrics_json,'$.hr_reserve_pct') hr_reserve_pct,
             json_extract(m.metrics_json,'$.efficiency_factor') efficiency_factor,
             json_extract(m.metrics_json,'$.aerobic_decoupling_pct') aerobic_decoupling_pct,
             json_extract(m.metrics_json,'$.best_mmp_vdot') best_mmp_vdot,
@@ -293,7 +309,7 @@ class Engine:
             "prompt": ai["prompt"],
             "recalibrate": params.get("recalibrate_fit", False),
             "prompt_hash": digest(
-                [BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model, DEFAULT_PHYSIOLOGY_VARIANT]
+                [BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model, DEFAULT_PHYSIOLOGY_VARIANT, "itra_v1"]
             ),
             "version": CALIBRATION_VERSION,
             "window_size": params.get("window_size", 5),
@@ -313,6 +329,7 @@ class Engine:
                     "title",
                     "calibrated_distance_m",
                     "moving_duration_s",
+                    "elapsed_duration_s",
                     "elevation_gain_m",
                     "calibration_version",
                     "raw_fit_path",
@@ -320,6 +337,7 @@ class Engine:
                     "training_load",
                     "avg_pace_s_per_km",
                     "avg_hr",
+                    "hr_reserve_pct",
                     "efficiency_factor",
                     "aerobic_decoupling_pct",
                     "best_mmp_vdot",
@@ -513,6 +531,7 @@ class Engine:
                 metrics = self.metrics(run_id, item, config)
                 if config["recalibrate"]:
                     item["training_load"] = metrics["training_load"]
+                    item["hr_reserve_pct"] = metrics.get("hr_reserve_pct")
                     item["best_mmp_vdot"] = metrics.get("best_mmp_vdot")
                     item["mmp_gap_speed_m_s"] = metrics.get("mmp_gap_speed_m_s")
                     loads = load_history(history)
@@ -621,6 +640,33 @@ class Engine:
                     else None,
                 }
 
+                since_36m = (day - timedelta(days=1095)).isoformat()
+                trail_history_36m = []
+                for entry in history[: pos + 1]:
+                    if entry["run_subtype"] != "trail_run":
+                        continue
+                    ed_iso = entry["start_time_local"][:10]
+                    if ed_iso < since_36m:
+                        continue
+                    dist_m_e = float(entry["calibrated_distance_m"] or 0.0)
+                    elev_m_e = float(entry.get("elevation_gain_m") or 0.0)
+                    if dist_m_e < 5000.0 or (dist_m_e / 1000.0 + elev_m_e / 100.0) < 15.0:
+                        continue
+                    prev_e = entry.get("previous_output") or {}
+                    trail_history_36m.append(
+                        {
+                            "date": ed_iso,
+                            "distance_m": dist_m_e,
+                            "elevation_gain_m": elev_m_e,
+                            "moving_duration_s": float(entry["moving_duration_s"] or 0.0),
+                            "elapsed_duration_s": entry.get("elapsed_duration_s"),
+                            "hr_reserve_pct": entry.get("hr_reserve_pct"),
+                            "run_type": prev_e.get("run_type_inferred"),
+                            "is_race": prev_e.get("run_type_inferred") == "trail_race",
+                        }
+                    )
+                recent_history_summary["trail_history_36m"] = trail_history_36m
+
                 def excerpt(entry):
                     prev_out = entry["previous_output"]
                     dist_m = entry["calibrated_distance_m"] or 0.0
@@ -655,6 +701,7 @@ class Engine:
                     "subtype": item["run_subtype"],
                     "distance_m": item["calibrated_distance_m"],
                     "duration_s": item["moving_duration_s"],
+                    "elapsed_duration_s": item.get("elapsed_duration_s"),
                     "precomputed_facts": _build_precomputed_facts(item, metrics, prior_same_type),
                     "metrics": {**_metrics_with_paces(metrics), **loads[identity]},
                     "prior": scores_for_prompt(previous),

@@ -761,6 +761,150 @@ def test_engine_injects_90d_rolling_mmp_and_critical_speed(store, tmp_path):
     assert last_summary["d_prime_m_90d"] is not None and 50.0 <= last_summary["d_prime_m_90d"] <= 350.0
 
 
+def test_itra_performance_index_single_overall_guardrails_and_card():
+    import json
+
+    import pytest
+
+    from chasqui.ai.physiology import (
+        itra_category_and_points,
+        itra_km_effort,
+        predict_overall_itra_index,
+        predict_single_itra_score,
+    )
+    from chasqui.feishu.cards import make_card
+
+    # 1. Official ITRA km-effort & category points
+    assert itra_km_effort(20.0, 1000.0) == 30.0
+    assert itra_category_and_points(24.9) == ("XXS", 0)
+    assert itra_category_and_points(30.0) == ("XS", 1)
+    assert itra_category_and_points(52.0) == ("S", 2)
+    assert itra_category_and_points(75.0) == ("M", 3)
+    assert itra_category_and_points(150.0) == ("L", 4)
+    assert itra_category_and_points(180.0) == ("XL", 5)
+    assert itra_category_and_points(270.0) == ("XXL", 6)
+
+    # 2. Single-run duration basis (<=15% pause -> elapsed; >15% non-race -> moving; race -> elapsed)
+    assert predict_single_itra_score(4000, 400, 1800) is None  # < 5 km excluded
+    assert predict_single_itra_score(6000, 100, 2000) is None  # < 8 km-eq excluded
+
+    s_cont = predict_single_itra_score(20000, 1000, 9000, elapsed_duration_s=9900, is_race=False, hrr_pct=65.0)
+    assert s_cont is not None
+    assert s_cont["duration_basis"] == "elapsed"  # 9% pause <= 15%
+    assert s_cont["category"] == "XS" and s_cont["itra_points"] == 1
+    assert s_cont["potential_score"] is not None and s_cont["potential_score"] > s_cont["realized_score"] + 20
+
+    s_paused = predict_single_itra_score(20000, 1000, 9000, elapsed_duration_s=13000, is_race=False, hrr_pct=65.0)
+    assert s_paused is not None and s_paused["duration_basis"] == "moving"  # 30.8% pause > 15%
+    assert s_paused["realized_score"] > s_cont["realized_score"]
+
+    s_race = predict_single_itra_score(50000, 2500, 21000, elapsed_duration_s=26000, is_race=True, hrr_pct=84.0)
+    assert s_race is not None and s_race["duration_basis"] == "elapsed"
+    assert s_race["potential_score"] is None
+    assert s_race["category"] == "M" and s_race["itra_points"] == 3
+
+    # 3. Overall ITRA PI fusion: model_only -> hybrid -> race_anchored + 36m cutoff
+    mids = {"20k": 8200.0, "30k": 13000.0, "50k": 23500.0, "100k": 55000.0}
+    m_only = predict_overall_itra_index(mids, trail_history_36m=[], as_of_date="2026-12-01")
+    assert m_only["source"] == "model_only" and m_only["history_best5_score"] is None
+    assert m_only["range_high"] - m_only["range_low"] == 90
+
+    hist_6 = [
+        {"date": "2022-01-01", "distance_m": 50000, "elevation_gain_m": 2500, "moving_duration_s": 17000, "is_race": True},  # >36m ignored!
+        {"date": "2026-10-01", "distance_m": 50000, "elevation_gain_m": 2500, "moving_duration_s": 21500, "is_race": True},
+        {"date": "2026-08-01", "distance_m": 30000, "elevation_gain_m": 1500, "moving_duration_s": 11800, "is_race": True},
+        {"date": "2026-05-01", "distance_m": 20000, "elevation_gain_m": 1000, "moving_duration_s": 7600, "is_race": True},
+        {"date": "2026-02-01", "distance_m": 50000, "elevation_gain_m": 2500, "moving_duration_s": 21800, "is_race": True},
+        {"date": "2025-11-01", "distance_m": 30000, "elevation_gain_m": 1500, "moving_duration_s": 12000, "is_race": True},
+    ]
+    hyb = predict_overall_itra_index(mids, trail_history_36m=hist_6[:3], as_of_date="2026-12-01")
+    assert hyb["source"] == "hybrid" and hyb["sample_count_36m"] == 2
+    anchored = predict_overall_itra_index(mids, trail_history_36m=hist_6, as_of_date="2026-12-01")
+    assert anchored["source"] == "race_anchored" and anchored["sample_count_36m"] == 5
+    assert anchored["history_best5_score"] is not None and anchored["score"] >= anchored["model_score"]
+
+    # 4. Guardrail anchoring in algo_anchored mode + Feishu card rendering + legacy compat
+    trail_pkt = {
+        "subtype": "trail_run",
+        "start_time_local": "2026-12-01T08:00:00",
+        "distance_m": 20000.0,
+        "duration_s": 10800.0,
+        "elapsed_duration_s": 11200.0,
+        "metrics": {
+            "avg_pace_s_per_km": 540.0,
+            "avg_gap_s_per_km": 350.0,
+            "avg_hr": 144.0,
+            "hr_reserve_pct": 66.0,
+            "elevation_gain_m": 1000.0,
+            "elevation_loss_m": 1000.0,
+            "climbing_vam_m_per_h": 620.0,
+            "aerobic_decoupling_pct": 2.5,
+        },
+        "prior": None,
+        "trail_count_90d": 1,
+        "road_count_90d": 0,
+    }
+    base_ev = score_local(dump({"data": trail_pkt}), {"model": "balanced_v1"}, SingleEvaluationOutput)
+    base_dict = base_ev.model_dump(by_alias=True)
+    assert base_dict["single_scores"]["itra_score"] is not None
+    assert base_dict["overall_scores_update"]["itra_index"] is not None
+
+    # Tampered LLM ITRA score must be overridden back to deterministic baseline in algo_anchored mode
+    tampered = json.loads(dump(base_dict))
+    tampered["single_scores"]["itra_score"]["realized_score"] = 999
+    tampered["overall_scores_update"]["itra_index"]["score"] = 999
+    tampered["overall_scores_update"]["itra_index"]["range_high"] = 1000
+    checked = guard(
+        SingleEvaluationOutput.model_validate(tampered),
+        None,
+        1,
+        algo_baseline=base_dict,
+        collaboration_mode="algo_anchored",
+        road_count=0,
+    )
+    assert checked["single_scores"]["itra_score"]["realized_score"] == base_dict["single_scores"]["itra_score"]["realized_score"]
+    assert checked["overall_scores_update"]["itra_index"]["score"] == base_dict["overall_scores_update"]["itra_index"]["score"]
+
+    # Invalid range bounds in pure_ai mode must raise ValueError
+    bad_range = json.loads(dump(base_dict))
+    bad_range["overall_scores_update"]["itra_index"]["range_low"] = 900
+    bad_range["overall_scores_update"]["itra_index"]["score"] = 500
+    with pytest.raises(ValueError, match="ITRA"):
+        guard(SingleEvaluationOutput.model_validate(bad_range), None, 1, collaboration_mode="pure_ai", road_count=0)
+
+    # Legacy JSON without ITRA fields validates cleanly
+    legacy = json.loads(dump(base_dict))
+    legacy["single_scores"].pop("itra_score", None)
+    legacy["overall_scores_update"].pop("itra_index", None)
+    parsed_legacy = SingleEvaluationOutput.model_validate(legacy)
+    assert parsed_legacy.single_scores.itra_score is None
+    assert parsed_legacy.overall_scores_update.itra_index is None
+
+    # Feishu card includes single & overall ITRA scores for trail runs
+    card = make_card(
+        "single_run",
+        {
+            "activity_id": "t1",
+            "title": "香山越野拉练",
+            "run_subtype": "trail_run",
+            "discipline_profile": "trail_only",
+            "result": checked,
+            "distance_m": 20000.0,
+            "duration_s": 10800.0,
+            "metrics": {"elevation_gain_m": 1000.0, "avg_pace_s_per_km": 540.0},
+        },
+    )
+    card_txt = json.dumps(card, ensure_ascii=False)
+    assert "本场 ITRA" in card_txt and "综合 ITRA 预估" in card_txt
+
+    # Road activity must NOT emit single-run itra_score
+    road_pkt = {**trail_pkt, "subtype": "road_run", "metrics": {"avg_pace_s_per_km": 300.0, "elevation_gain_m": 20.0}}
+    road_ev = score_local(dump({"data": road_pkt}), {"model": "balanced_v1"}, SingleEvaluationOutput)
+    assert road_ev.single_scores.itra_score is None
+    assert road_ev.overall_scores_update.itra_index is not None
+
+
+
 
 
 

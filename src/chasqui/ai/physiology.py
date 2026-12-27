@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from datetime import date
 
 from chasqui.fit.features import (
     estimate_vdot,
@@ -589,4 +590,296 @@ def predict_trail_hybrid_v24_plus(
     return {
         k: 0.55 * p_trap[k] + 0.45 * p_emig[k]
         for k in ("20k", "30k", "50k", "100k")
+    }
+
+
+# ---------------------------------------------------------------------------
+# ITRA Performance Index (PI, 0-1000) & Race Category Points (0-6)
+# Calibrated strictly on Dev Split (UTMB 2025 + CMU TRAP Results1)
+# ---------------------------------------------------------------------------
+
+# Log-linear ultra pace knots (s / effective-km) above marathon distance (42.195 km, VDOT=85.0 anchor)
+ITRA_ULTRA_KNOTS: tuple[tuple[float, float], ...] = (
+    (75.0, 192.0),
+    (115.0, 208.0),
+    (175.0, 238.0),
+    (240.0, 255.0),
+    (270.0, 263.0),
+)
+ITRA_EXCESS_STEEP_THRESHOLD = 35.0  # m/km climb density
+ITRA_EXCESS_STEEP_SLOPE = 0.0022
+ITRA_EXCESS_STEEP_CAP = 0.16
+ITRA_RANK_WEIGHTS: tuple[float, ...] = (5.0, 4.0, 3.0, 2.0, 1.0)
+
+
+def itra_km_effort(distance_km: float, elev_gain_m: float = 0.0) -> float:
+    """Official ITRA race km-effort = distance(km) + elevation_gain(m) / 100."""
+    return max(0.0, float(distance_km)) + max(0.0, float(elev_gain_m)) / 100.0
+
+
+def itra_category_and_points(km_effort: float) -> tuple[str, int]:
+    """Official ITRA distance category (XXS-XXL) and points (0-6)."""
+    e = max(0.0, float(km_effort))
+    if e < 25.0:
+        return "XXS", 0
+    if e < 45.0:
+        return "XS", 1
+    if e < 75.0:
+        return "S", 2
+    if e < 115.0:
+        return "M", 3
+    if e < 155.0:
+        return "L", 4
+    if e < 210.0:
+        return "XL", 5
+    return "XXL", 6
+
+
+def itra_tier_label_zh(score: float) -> str:
+    """Map 0-1000 ITRA Performance Index to concise Chinese skill tier."""
+    s = float(score)
+    if s >= 900:
+        return "世界级精英"
+    if s >= 800:
+        return "精英级"
+    if s >= 700:
+        return "地区前列"
+    if s >= 600:
+        return "进阶高手"
+    if s >= 500:
+        return "扎实中坚"
+    if s >= 400:
+        return "大众完赛"
+    return "越野入门"
+
+
+def itra_effective_effort(distance_km: float, elev_gain_m: float = 0.0) -> float:
+    """Physiological effort distance compensating for steep mountain technicality above 35 m/km."""
+    d_km = max(0.0, float(distance_km))
+    gain_m = max(0.0, float(elev_gain_m))
+    eq = d_km + gain_m / 100.0
+    if d_km <= 0.0:
+        return eq
+    dens = gain_m / d_km
+    extra = clamp((dens - ITRA_EXCESS_STEEP_THRESHOLD) * ITRA_EXCESS_STEEP_SLOPE, 0.0, ITRA_EXCESS_STEEP_CAP)
+    return eq * (1.0 + extra)
+
+
+def itra_reference_time_seconds(distance_km: float, elev_gain_m: float = 0.0) -> float:
+    """Theoretical 1000-point benchmark finish time T_1000(d, D+) in seconds.
+
+    Anchored exactly to World Athletics flat-equivalent VDOT=85.0 up to marathon (42.195 km-eq)
+    and smoothly joined to a log-linear ultra endurance tail through UTMB (270+ km-eq).
+    """
+    e = max(5.0, itra_effective_effort(distance_km, elev_gain_m))
+    if e <= 42.195:
+        return solve_daniels_race_seconds(85.0, e * 1000.0)
+    p_fm = solve_daniels_race_seconds(85.0, 42195.0) / 42.195
+    pts: tuple[tuple[float, float], ...] = ((42.195, p_fm), *ITRA_ULTRA_KNOTS)
+    if e >= pts[-1][0]:
+        (e0, p0), (e1, p1) = pts[-2], pts[-1]
+        slope = clamp(math.log(p1 / p0) / math.log(e1 / e0), 0.05, 0.30)
+        return e * p1 * ((e / e1) ** slope)
+    for (e0, p0), (e1, p1) in itertools.pairwise(pts):
+        if e <= e1:
+            t = math.log(e / e0) / math.log(e1 / e0)
+            return e * math.exp(math.log(p0) + t * (math.log(p1) - math.log(p0)))
+    return e * pts[-1][1]
+
+
+def itra_score_from_time(distance_km: float, elev_gain_m: float, duration_s: float) -> int:
+    """Compute estimated 0-1000 ITRA Performance Index from finish time (alpha = 1.0)."""
+    dur = max(1.0, float(duration_s))
+    ref_s = itra_reference_time_seconds(distance_km, elev_gain_m)
+    return round(clamp(1000.0 * (ref_s / dur), 50.0, 1000.0))
+
+
+def select_itra_duration_basis(
+    moving_duration_s: float,
+    elapsed_duration_s: float | None = None,
+    *,
+    is_race: bool = False,
+) -> tuple[float, str]:
+    """Select race-faithful elapsed duration unless non-race training paused > 15%."""
+    moving = max(0.0, float(moving_duration_s or 0.0))
+    elapsed = float(elapsed_duration_s) if elapsed_duration_s and elapsed_duration_s > 0 else None
+    if elapsed is None or elapsed < moving:
+        return moving, "moving"
+    if is_race:
+        return elapsed, "elapsed"
+    pause_ratio = (elapsed - moving) / elapsed
+    if pause_ratio <= 0.15:
+        return elapsed, "elapsed"
+    return moving, "moving"
+
+
+def predict_single_itra_score(
+    distance_m: float,
+    elev_gain_m: float,
+    moving_duration_s: float,
+    *,
+    elapsed_duration_s: float | None = None,
+    is_race: bool = False,
+    hrr_pct: float | None = None,
+) -> dict | None:
+    """Estimate single-run ITRA PI (realized + optional HRR-adjusted potential for easy runs)."""
+    dist_km = max(0.0, float(distance_m or 0.0)) / 1000.0
+    elev_m = max(0.0, float(elev_gain_m or 0.0))
+    km_eff = itra_km_effort(dist_km, elev_m)
+    if dist_km < 5.0 or km_eff < 8.0 or moving_duration_s <= 0:
+        return None
+    eff_dur, basis = select_itra_duration_basis(
+        moving_duration_s,
+        elapsed_duration_s,
+        is_race=is_race,
+    )
+    if eff_dur <= 0:
+        return None
+    realized = itra_score_from_time(dist_km, elev_m, eff_dur)
+    category, points = itra_category_and_points(km_eff)
+
+    potential: int | None = None
+    if not is_race and hrr_pct is not None and 45.0 <= float(hrr_pct) < 82.0:
+        # Target sustainable %HRR drops logarithmically with event duration (1h~91%, 3h~85%, 8h~80%)
+        target_hrr = clamp(91.0 - 5.2 * math.log(max(1.0, eff_dur / 3600.0)), 74.0, 93.0)
+        effort_ratio = clamp(float(hrr_pct) / target_hrr, 0.72, 1.0)
+        scale = clamp((1.0 / effort_ratio) ** 0.85, 1.0, 1.32)
+        cand = round(clamp(realized * scale, 50.0, 1000.0))
+        if cand >= realized + 15:
+            potential = cand
+
+    return {
+        "realized_score": realized,
+        "potential_score": potential,
+        "km_effort": round(km_eff, 1),
+        "category": category,
+        "itra_points": points,
+        "duration_basis": basis,
+    }
+
+
+def _itra_recency_weight(days_ago: int) -> float:
+    if days_ago <= 365:
+        return 1.00
+    if days_ago <= 730:
+        return 0.85
+    return 0.70
+
+
+def predict_overall_itra_index(
+    trail_mid_seconds: dict[str, float],
+    *,
+    trail_history_36m: list[dict] | None = None,
+    as_of_date: str | None = None,
+    longest_itra_eq_km_6w: float | None = None,
+) -> dict:
+    """Compute overall estimated ITRA PI by fusing v2.4+ model curves with 36m best-5 history."""
+    bracket_specs = (
+        ("20k", 20.0, 1000.0),
+        ("30k", 30.0, 1500.0),
+        ("50k", 50.0, 2500.0),
+        ("100k", 100.0, 5000.0),
+    )
+    category_scores = {
+        key: itra_score_from_time(d_km, gain_m, float(trail_mid_seconds[key]))
+        for key, d_km, gain_m in bracket_specs
+        if trail_mid_seconds.get(key)
+    }
+
+    eq_ref = float(longest_itra_eq_km_6w or 0.0)
+    if eq_ref >= 100.0:
+        weights = {"20k": 0.15, "30k": 0.25, "50k": 0.35, "100k": 0.25}
+    elif eq_ref >= 55.0:
+        weights = {"20k": 0.25, "30k": 0.30, "50k": 0.35, "100k": 0.10}
+    elif eq_ref >= 32.0:
+        weights = {"20k": 0.35, "30k": 0.35, "50k": 0.25, "100k": 0.05}
+    else:
+        weights = {"20k": 0.45, "30k": 0.30, "50k": 0.20, "100k": 0.05}
+
+    w_sum = sum(weights[k] for k in category_scores) or 1.0
+    model_score = round(clamp(sum(category_scores[k] * weights[k] for k in category_scores) / w_sum, 50.0, 1000.0))
+
+    ref_day: date | None = None
+    if as_of_date:
+        try:
+            ref_day = date.fromisoformat(as_of_date[:10])
+        except ValueError:
+            ref_day = None
+
+    scored_hist: list[tuple[float, int, float]] = []  # (weighted_rank_key, raw_score, recency_w)
+    qual_count = 0
+    for rec in trail_history_36m or []:
+        dist_m = float(rec.get("distance_m") or 0.0)
+        elev_m = float(rec.get("elevation_gain_m") or 0.0)
+        mov_s = float(rec.get("moving_duration_s") or rec.get("duration_s") or 0.0)
+        elap_s = rec.get("elapsed_duration_s")
+        dist_km = dist_m / 1000.0
+        km_eff = itra_km_effort(dist_km, elev_m)
+        if dist_km < 5.0 or km_eff < 15.0 or mov_s <= 0:
+            continue
+        days_ago = 0
+        rec_date = rec.get("date")
+        if ref_day and rec_date:
+            try:
+                days_ago = (ref_day - date.fromisoformat(str(rec_date)[:10])).days
+            except ValueError:
+                days_ago = 0
+            if days_ago > 1095 or days_ago < 0:
+                continue
+        is_race = bool(rec.get("is_race")) or rec.get("run_type") == "trail_race"
+        is_long = rec.get("run_type") == "long_trail"
+        hrr = rec.get("hr_reserve_pct")
+        eff_dur, _ = select_itra_duration_basis(mov_s, elap_s, is_race=is_race)
+        if eff_dur <= 0:
+            continue
+        sc = itra_score_from_time(dist_km, elev_m, eff_dur)
+        rec_w = _itra_recency_weight(days_ago)
+        scored_hist.append((sc * rec_w, sc, rec_w))
+        if km_eff >= 18.0 and (
+            is_race
+            or is_long
+            or (hrr is not None and float(hrr) >= 74.0)
+            or (hrr is None and eff_dur >= 5400.0)
+        ):
+            qual_count += 1
+
+    history_best5: int | None = None
+    if scored_hist:
+        scored_hist.sort(key=lambda t: t[0], reverse=True)
+        top5 = scored_hist[:5]
+        num = sum(sc * rec_w * ITRA_RANK_WEIGHTS[i] for i, (_, sc, rec_w) in enumerate(top5))
+        den = sum(rec_w * ITRA_RANK_WEIGHTS[i] for i, (_, _, rec_w) in enumerate(top5))
+        if den > 0:
+            history_best5 = round(clamp(num / den, 50.0, 1000.0))
+
+    if history_best5 is None or qual_count == 0:
+        final_score = model_score
+        half_w = 45
+        source = "model_only"
+    elif qual_count < 5:
+        w_hist = min(0.70, 0.20 + 0.12 * qual_count)
+        blended = w_hist * history_best5 + (1.0 - w_hist) * model_score
+        if history_best5 > model_score:
+            blended = max(blended, 0.85 * history_best5 + 0.15 * model_score)
+        final_score = round(clamp(blended, 50.0, 1000.0))
+        half_w = round(42 - 3 * qual_count)
+        source = "hybrid"
+    else:
+        blended = 0.70 * history_best5 + 0.30 * model_score
+        if history_best5 > model_score:
+            blended = max(blended, 0.85 * history_best5 + 0.15 * model_score)
+        final_score = round(clamp(blended, 50.0, 1000.0))
+        half_w = 25
+        source = "race_anchored"
+
+    return {
+        "score": final_score,
+        "range_low": int(max(50, final_score - half_w)),
+        "range_high": int(min(1000, final_score + half_w)),
+        "tier_label_zh": itra_tier_label_zh(final_score),
+        "model_score": model_score,
+        "history_best5_score": history_best5,
+        "sample_count_36m": len(scored_hist),
+        "source": source,
+        "category_scores": category_scores,
     }

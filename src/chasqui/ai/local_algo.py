@@ -17,12 +17,14 @@ import json
 from chasqui.ai.physiology import (
     ability_to_vdot,
     fit_critical_speed,
+    predict_overall_itra_index,
     predict_road_chasqui_v2,
     predict_road_emig_peltonen,
     predict_road_ensemble,
     predict_road_hybrid_v24_plus,
     predict_road_runalyze_shape,
     predict_road_vickers_smyth,
+    predict_single_itra_score,
     predict_trail_chasqui_v2,
     predict_trail_emig_itra,
     predict_trail_ensemble,
@@ -220,6 +222,39 @@ def _fmt_trail_clock(total_seconds, step_min=5):
     return f"{hours}h{rem:02d}m"
 
 
+def _predict_trail_mid_seconds(
+    trail_score,
+    trail_breakdown=None,
+    weekly_climb=None,
+    longest_itra_eq_km=None,
+    variant=DEFAULT_PHYSIOLOGY_VARIANT,
+):
+    tb = normalize_trail_breakdown(trail_breakdown) or {}
+    aero = float(tb.get("aerobic_base", trail_score))
+    climb = float(tb.get("climbing", trail_score))
+    gap_eff = float(tb.get("trail_gap_efficiency", trail_score))
+    mtn_endur = float(tb.get("mountain_endurance", trail_score))
+    downhill = float(tb.get("downhill_control", trail_score))
+
+    engine_score = _clamp(
+        0.42 * aero + 0.23 * climb + 0.20 * gap_eff + 0.15 * downhill,
+        15.0,
+        98.0,
+    )
+    trail_vdot = _clamp(_ability_to_vdot(engine_score), 20.0, 82.0)
+    tech_skill = (0.55 * climb + 0.45 * downhill) / 100.0
+    tech_factor = _clamp(1.24 - 0.14 * tech_skill, 1.10, 1.24)
+
+    spec_cfg = PHYSIOLOGY_VARIANTS.get(variant) or PHYSIOLOGY_VARIANTS[DEFAULT_PHYSIOLOGY_VARIANT]
+    return spec_cfg["trail"](
+        trail_vdot,
+        tech_factor,
+        weekly_climb=weekly_climb,
+        longest_itra_eq_km=longest_itra_eq_km,
+        mtn_endur=mtn_endur,
+    )
+
+
 def estimate_trail_times(
     trail_score,
     trail_breakdown=None,
@@ -238,31 +273,12 @@ def estimate_trail_times(
     - 50K (+2500m) = 75 km-eq
     - 100K (+5000m) = 150 km-eq
     """
-    tb = normalize_trail_breakdown(trail_breakdown) or {}
-    aero = float(tb.get("aerobic_base", trail_score))
-    climb = float(tb.get("climbing", trail_score))
-    gap_eff = float(tb.get("trail_gap_efficiency", trail_score))
-    mtn_endur = float(tb.get("mountain_endurance", trail_score))
-    downhill = float(tb.get("downhill_control", trail_score))
-
-    engine_score = _clamp(
-        0.42 * aero + 0.23 * climb + 0.20 * gap_eff + 0.15 * downhill,
-        15.0,
-        98.0,
-    )
-    trail_vdot = _clamp(_ability_to_vdot(engine_score), 20.0, 82.0)
-
-    # Technical terrain & vertical efficiency modifier (better climbing & downhill trims technical penalty)
-    tech_skill = (0.55 * climb + 0.45 * downhill) / 100.0
-    tech_factor = _clamp(1.24 - 0.14 * tech_skill, 1.10, 1.24)
-
-    spec_cfg = PHYSIOLOGY_VARIANTS.get(variant) or PHYSIOLOGY_VARIANTS[DEFAULT_PHYSIOLOGY_VARIANT]
-    mids = spec_cfg["trail"](
-        trail_vdot,
-        tech_factor,
+    mids = _predict_trail_mid_seconds(
+        trail_score,
+        trail_breakdown,
         weekly_climb=weekly_climb,
         longest_itra_eq_km=longest_itra_eq_km,
-        mtn_endur=mtn_endur,
+        variant=variant,
     )
     # Empirically calibrated mountain course variance intervals (TRAP 32k ITRA finishes)
     bands = [("20k", 0.085, 5), ("30k", 0.095, 5), ("50k", 0.110, 5), ("100k", 0.130, 10)]
@@ -873,6 +889,8 @@ def _build_coach_review(
     trail_delta,
     history_summary,
     profile,
+    itra_score=None,
+    itra_index=None,
 ):
     dist_km = distance_m / 1000.0
     avg_pace = _fmt_pace(metrics.get("avg_pace_s_per_km") or (duration_s * 1000 / distance_m if distance_m else None))
@@ -928,6 +946,17 @@ def _build_coach_review(
         f"单次能力表现 {single_ability:.1f} 分，执行质量 {quality_score:.1f} 分；"
         f"路跑综合分更新为 {road_score:.1f}（{road_delta:+.1f}），越野综合分更新为 {trail_score:.1f}（{trail_delta:+.1f}）。"
     )
+    if itra_score is not None:
+        pot_part = f"（同等全力推算约 {itra_score['potential_score']}）" if itra_score.get("potential_score") else ""
+        idx_part = (
+            f"，综合 ITRA 预估 {itra_index['score']}（{itra_index['tier_label_zh']}）"
+            if itra_index is not None
+            else ""
+        )
+        summary_parts.append(
+            f"本场预估 ITRA 实测 {itra_score['realized_score']} 分{pot_part}"
+            f"（{itra_score['category']} 组 · {itra_score['itra_points']} 积分 · {itra_score['km_effort']:.1f} km-eq）{idx_part}。"
+        )
 
     highlights = []
     issues = []
@@ -1501,12 +1530,38 @@ def _evaluate_activity(packet, prior_override, preset_name, physiology_variant=D
         variant=physiology_variant,
         cs_vdot=cs_vdot,
     )
-    trail_times = estimate_trail_times(
+    trail_mids = _predict_trail_mid_seconds(
         trail_score,
         trail_breakdown,
         weekly_climb=weekly_climb,
         longest_itra_eq_km=longest_itra_eq_km,
         variant=physiology_variant,
+    )
+    bands = [("20k", 0.085, 5), ("30k", 0.095, 5), ("50k", 0.110, 5), ("100k", 0.130, 10)]
+    trail_times = {
+        key: f"{_fmt_trail_clock(trail_mids[key] * (1.0 - half_band), step_m)} - {_fmt_trail_clock(trail_mids[key] * (1.0 + half_band), step_m)}"
+        for key, half_band, step_m in bands
+    }
+    hrr_val = metrics.get("hr_reserve_pct")
+    if hrr_val is None and metrics.get("avg_hr") is not None:
+        hrr_val = 100.0 * (float(metrics["avg_hr"]) - rest_hr) / max(30.0, float(max_hr - rest_hr))
+    itra_score = (
+        predict_single_itra_score(
+            distance_m,
+            float(metrics.get("elevation_gain_m") or 0.0),
+            duration_s,
+            elapsed_duration_s=packet.get("elapsed_duration_s"),
+            is_race=(run_type == "trail_race"),
+            hrr_pct=float(hrr_val) if hrr_val is not None else None,
+        )
+        if subtype == "trail_run"
+        else None
+    )
+    itra_index = predict_overall_itra_index(
+        trail_mids,
+        trail_history_36m=history_summary.get("trail_history_36m"),
+        as_of_date=str(packet.get("start_time_local") or "")[:10] or None,
+        longest_itra_eq_km_6w=longest_itra_eq_km,
     )
     ai_review = _build_coach_review(
         run_type,
@@ -1524,6 +1579,8 @@ def _evaluate_activity(packet, prior_override, preset_name, physiology_variant=D
         trail_delta,
         history_summary,
         profile,
+        itra_score=itra_score,
+        itra_index=itra_index,
     )
 
     return SingleEvaluationOutput.model_validate(
@@ -1536,6 +1593,7 @@ def _evaluate_activity(packet, prior_override, preset_name, physiology_variant=D
                 "ability_score_road_equiv": road_equiv,
                 "quality_score": quality_score,
                 "quality_breakdown": quality_breakdown,
+                "itra_score": itra_score,
             },
             "overall_scores_update": {
                 "road_ability_score": road_score,
@@ -1548,6 +1606,7 @@ def _evaluate_activity(packet, prior_override, preset_name, physiology_variant=D
                 "trail_confidence": trail_confidence,
                 "trail_breakdown": trail_breakdown,
                 "estimated_trail_times": trail_times,
+                "itra_index": itra_index,
                 "update_reasoning": reasoning,
             },
             "ai_review": ai_review,

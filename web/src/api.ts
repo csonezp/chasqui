@@ -182,6 +182,33 @@ export function normalizeTrailBreakdown(
   };
 }
 
+export interface SingleItraScore {
+  realized_score: number;
+  potential_score?: number | null;
+  km_effort: number;
+  category: "XXS" | "XS" | "S" | "M" | "L" | "XL" | "XXL" | string;
+  itra_points: number;
+  duration_basis: "elapsed" | "moving" | string;
+}
+
+export interface OverallItraIndex {
+  score: number;
+  range_low: number;
+  range_high: number;
+  tier_label_zh: string;
+  model_score: number;
+  history_best5_score?: number | null;
+  sample_count_36m: number;
+  source: "model_only" | "hybrid" | "race_anchored" | string;
+  category_scores: Record<string, number>;
+}
+
+export const ITRA_SOURCE_LABELS: Record<string, string> = {
+  model_only: "模型推算（待比赛实测锚定）",
+  hybrid: "模型与近36月历史融合",
+  race_anchored: "近36月最佳5场实测锚定",
+};
+
 export interface Overall {
   road_ability_score: number;
   road_delta?: number;
@@ -193,6 +220,7 @@ export interface Overall {
   trail_confidence: "high" | "medium" | "low" | string;
   trail_breakdown?: TrailBreakdown;
   estimated_trail_times?: EstimatedTrailTimes;
+  itra_index?: OverallItraIndex | null;
   update_reasoning?: string;
 }
 
@@ -720,6 +748,7 @@ export interface ActivitySummary {
   status: string;
   single_ability_score: number | null;
   single_quality_score: number | null;
+  itra_realized_score?: number | null;
   headline?: string | null;
   run_type_label_zh?: string | null;
 }
@@ -846,6 +875,7 @@ export interface EvaluationPayload {
     ability_score_road_equiv?: number;
     quality_score: number;
     quality_breakdown: Record<string, number>;
+    itra_score?: SingleItraScore | null;
   };
   overall_scores_update: Overall;
 }

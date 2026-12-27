@@ -196,11 +196,28 @@ $$\min_{a, b, c} \sum_i \big(H_i - a - b E_i - c t_i\big)^2 + \lambda (b - b_0)^
 
 > 完整留出验证指标、按周跑量/成绩段分层表现与复现命令请查阅 [ALGORITHM_BENCHMARK_REPORT.md](ALGORITHM_BENCHMARK_REPORT.md)。
 
+### 5.x 越野跑 ITRA 表现分预测（`0–1000`，单场 + 综合）
+
+- **概念区分**：官方 **ITRA 积分（0–6 分，`XXS..XXL`）** 仅衡量赛道规模，严格采用 `km_effort = d_km + D+_m / 100`；**ITRA 表现分（PI，`0–1000`）** 衡量跑者竞技水平，Chasqui 定位为「预估等效 ITRA 表现分」。
+- **基准耗时曲线 $T_{1000}(d, D^+)$（Layer 1：[physiology.py](../src/chasqui/ai/physiology.py)）**：
+  - 对陡峭山地（爬升密度 $> 35\text{ m/km}$）施加生理技术补偿 `+0.22% / (m/km)`（上限 `+16%`），消除陡坡比赛相对于平缓赛道的系统性低估（未补偿前陡坡低估约 47 分）；
+  - $\le 42.195\text{ km-eq}$ 严格锚定 Daniels-Gilbert `VDOT = 85.0` 世界纪录曲线（10K≈26:19、半马≈57:51、全马≈2:01:18）；
+  - $> 42.195\text{ km-eq}$ 对数线性衔接超马节点（经 Dev 集 `D2` 标定）：`75 → 192`、`115 → 208`、`175 → 238`、`240 → 255`、`270 → 263` s/eff-km；
+  - 单场实测分：$\text{PI}_{\text{realized}} = \text{clamp}(\text{round}(1000 \cdot T_{1000} / T_{\text{run}}), 50, 1000)$（$\alpha = 1.00$）。
+- **单场边界规则（`predict_single_itra_score`）**：
+  - 门槛：仅对 `trail_run` 且 `distance_m >= 5000`、`km_effort >= 8.0` 产出；
+  - 耗时口径：正式越野赛（`trail_race`）或非比赛停表占比 `≤ 15%` 用 `elapsed_duration_s`；非比赛停表 `> 15%` 或无总耗时时自动切用 `moving_duration_s`（对应手表 `total_timer_time`，排除手动暂停及自动暂停）并标注 `duration_basis`；
+  - 双数字显示：非比赛且 `45% ≤ HRR < 82%` 时，额外给出按可持续心率余量折算的 `potential_score`（同等全力推算分），高强度/比赛只显实测分。
+- **综合表现分自适应融合（`predict_overall_itra_index`）**：
+  - 将 `v2.4+` 的 `20K/30K/50K/100K` 中位完赛时间代入同一套 `itra_score_from_time()` 得到 `category_scores` 与 `model_score`（与完赛时间预测 100% 数学自洽）；
+  - 从 `engine.py` 注入的近 36 个月（1,095 天）历史越野 `trail_history_36m` 中选最佳 5 场，叠加时间衰减（`1.00 / 0.85 / 0.70`）与名次权重（`[5,4,3,2,1]`）得到 `history_best5_score`；
+  - 按有效高强度样本数平滑融合：`0` 场 → `model_only`（`±45`），`1–4` 场 → `hybrid`（`±30–39`），`≥5` 场 → `race_anchored`（`70%` 历史 + `30%` 当前模型，含上行保护，`±25`）。
+
 ---
 
 ## 6. AI 协同与护栏约束（`engine.py`）
 
-- **`algo_anchored`（默认）**：先由 `local_algo` 产出完整生理基线注入 Prompt，允许大模型结合伤病备注、天气、课表语境微调，但 `guard()` 强制限制：单次能力偏离 ≤ ±8.0、质量分偏离 ≤ ±12.0、冷启动总分偏离 ≤ ±8.0、增量变动偏离 ≤ ±2.0。
+- **`algo_anchored`（默认）**：先由 `local_algo` 产出完整生理基线注入 Prompt，允许大模型结合伤病备注、天气、课表语境微调，但 `guard()` 强制限制：单次能力偏离 ≤ ±8.0、质量分偏离 ≤ ±12.0、冷启动总分偏离 ≤ ±8.0、增量变动偏离 ≤ ±2.0；**ITRA 单场与综合表现分由本地生理引擎强锚定直接注入**，避免大模型自由编造数值。
 - **`algo_score_ai_review`**：数值分数与完赛预测 100% 锁定 `local_algo`，大模型仅输出 `ai_review`。
 - **`pure_ai`**：大模型自主评分，仍受变动限幅、**路跑五维与越野五维双向加权自洽**（按生效预设权重校验，误差均 ≤ 2.5）、**路跑与越野对称恢复跑保护**（优质低强度恢复跑不扣减路跑/越野总分）以及对称置信度规则约束。
 

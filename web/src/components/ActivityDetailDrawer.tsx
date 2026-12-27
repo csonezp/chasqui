@@ -325,6 +325,27 @@ export default function ActivityDetailDrawer({
                     </div>
                   </div>
 
+                  {isTrail && evaluation.single_scores.itra_score && (
+                    <div className="rounded-xl border border-trail-border/60 bg-trail-soft/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <span className="font-semibold text-trail">本场 ITRA 实测</span>
+                        <strong className="font-mono text-base font-bold text-ink tabular-nums">
+                          {evaluation.single_scores.itra_score.realized_score}
+                        </strong>
+                        {evaluation.single_scores.itra_score.potential_score != null && (
+                          <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                            同等全力 ~{evaluation.single_scores.itra_score.potential_score}
+                          </span>
+                        )}
+                      </div>
+                      <StatusPill tone="trail">
+                        {evaluation.single_scores.itra_score.category} 组 ·{" "}
+                        {evaluation.single_scores.itra_score.itra_points} 积分 ·{" "}
+                        {evaluation.single_scores.itra_score.km_effort.toFixed(1)} km-eq
+                      </StatusPill>
+                    </div>
+                  )}
+
                   {/* Quality 5-item breakdown */}
                   <div className="space-y-2 pt-1">
                     <p className="text-xs font-semibold text-ink-muted">执行质量五项拆解</p>

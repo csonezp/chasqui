@@ -687,6 +687,7 @@ def query_activities(
                    a.calibrated_distance_m, a.moving_duration_s, a.elevation_gain_m,
                    a.data_quality_grade, a.conflict_flag, a.status,
                    e.single_ability_score, e.single_quality_score,
+                   json_extract(e.output_json,'$.single_scores.itra_score.realized_score') AS itra_realized_score,
                    json_extract(e.output_json,'$.ai_review.headline') AS headline,
                    json_extract(e.output_json,'$.run_type_label_zh') AS run_type_label_zh
             FROM activities a

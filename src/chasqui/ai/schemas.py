@@ -43,11 +43,33 @@ class Quality(Model):
     training_fit: Score
 
 
+class SingleItraScore(Model):
+    realized_score: int = Field(ge=0, le=1000)
+    potential_score: int | None = Field(default=None, ge=0, le=1000)
+    km_effort: float = Field(ge=0)
+    category: Literal["XXS", "XS", "S", "M", "L", "XL", "XXL"]
+    itra_points: int = Field(ge=0, le=6)
+    duration_basis: Literal["elapsed", "moving"]
+
+
+class OverallItraIndex(Model):
+    score: int = Field(ge=0, le=1000)
+    range_low: int = Field(ge=0, le=1000)
+    range_high: int = Field(ge=0, le=1000)
+    tier_label_zh: str
+    model_score: int = Field(ge=0, le=1000)
+    history_best5_score: int | None = Field(default=None, ge=0, le=1000)
+    sample_count_36m: int = Field(default=0, ge=0)
+    source: Literal["model_only", "hybrid", "race_anchored"]
+    category_scores: dict[str, int]
+
+
 class SingleScores(Model):
     ability_score: Score
     ability_score_road_equiv: Score
     quality_score: Score
     quality_breakdown: Quality
+    itra_score: SingleItraScore | None = None
 
 
 class Dimensions(Model):
@@ -98,6 +120,7 @@ class Overall(Model):
     trail_confidence: ConfidenceLevel
     trail_breakdown: Trail
     estimated_trail_times: TrailEstimates
+    itra_index: OverallItraIndex | None = None
     update_reasoning: str
 
     @model_validator(mode="before")

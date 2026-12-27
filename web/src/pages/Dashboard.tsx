@@ -9,6 +9,7 @@ import {
   formatDelta,
   formatDuration,
   formatPace,
+  ITRA_SOURCE_LABELS,
   normalizeTrailBreakdown,
   type Overall,
   PROVIDER_META,
@@ -310,6 +311,33 @@ function TrailAbilityHero({
                 </span>
               </div>
             ))}
+          </div>
+        )}
+
+        {latest?.itra_index && (
+          <div
+            className="mt-2.5 rounded-xl border border-trail-border/60 bg-trail-soft/55 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+            title={`${ITRA_SOURCE_LABELS[latest.itra_index.source] ?? latest.itra_index.source} · 模型 ${latest.itra_index.model_score}${latest.itra_index.history_best5_score != null ? ` · 近36月最佳5场 ${latest.itra_index.history_best5_score}` : ""}`}
+          >
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+              <span className="text-[11px] font-semibold text-trail">ITRA 表现分预估</span>
+              <strong className="font-mono text-base font-bold text-ink tabular-nums">
+                {latest.itra_index.score}
+              </strong>
+              <span className="font-mono text-[10px] text-ink-muted tabular-nums">
+                ({latest.itra_index.range_low}–{latest.itra_index.range_high})
+              </span>
+              <StatusPill tone="trail">{latest.itra_index.tier_label_zh}</StatusPill>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-ink-muted tabular-nums">
+              {(["20k", "50k", "100k"] as const)
+                .filter((k) => latest.itra_index?.category_scores?.[k] != null)
+                .map((k) => (
+                  <span key={k}>
+                    {k.toUpperCase()} {latest.itra_index!.category_scores[k]}
+                  </span>
+                ))}
+            </div>
           </div>
         )}
 

@@ -58,6 +58,19 @@ def make_card(kind, data, dashboard=""):
 
         road_line = f"**路跑综合分**：`{overall['road_ability_score']:.1f}` ({overall['road_delta']:+.1f})"
         trail_line = f"**越野综合分**：`{overall['trail_ability_score']:.1f}` ({overall['trail_delta']:+.1f})"
+        itra_single = scores.get("itra_score")
+        itra_overall = overall.get("itra_index")
+        left_lines = [
+            f"**单次能力分**：`{scores['ability_score']:.1f}`",
+            f"**执行质量分**：`{scores['quality_score']:.1f}`",
+        ]
+        if is_trail and isinstance(itra_single, dict) and itra_single.get("realized_score") is not None:
+            pot_txt = (
+                f"（潜力 ~{itra_single['potential_score']}）"
+                if itra_single.get("potential_score")
+                else ""
+            )
+            left_lines.append(f"**本场 ITRA**：`{itra_single['realized_score']}`{pot_txt}")
         if discipline_profile == "road_only" and not is_trail:
             right_kpi = road_line
         elif discipline_profile == "trail_only" and is_trail:
@@ -66,6 +79,8 @@ def make_card(kind, data, dashboard=""):
             right_kpi = f"{trail_line}\n{road_line}"
         else:
             right_kpi = f"{road_line}\n{trail_line}"
+        if is_trail and isinstance(itra_overall, dict) and itra_overall.get("score") is not None:
+            right_kpi += f"\n**综合 ITRA 预估**：`{itra_overall['score']}`"
 
         elements.append(
             {
@@ -79,10 +94,7 @@ def make_card(kind, data, dashboard=""):
                         "elements": [
                             {
                                 "tag": "markdown",
-                                "content": (
-                                    f"**单次能力分**：`{scores['ability_score']:.1f}`\n"
-                                    f"**执行质量分**：`{scores['quality_score']:.1f}`"
-                                ),
+                                "content": "\n".join(left_lines),
                             }
                         ],
                     },
