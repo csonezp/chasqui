@@ -1,0 +1,671 @@
+{
+  "catalog_counts": {
+    "source_rows": 1379,
+    "outside_domain_or_missing": 274,
+    "reserved_or_special": 110,
+    "training_courses": 995
+  },
+  "parameters": {
+    "catalog": [
+      8.308392437064487,
+      1.2270834181433792,
+      1.464397371025945
+    ],
+    "refit": [
+      8.31846874688514,
+      1.2270834181433792,
+      1.464397371025945
+    ],
+    "simple_seconds_per_effort_km": 219.4584990125082
+  },
+  "summary": {
+    "fit": {
+      "legacy": {
+        "finishes": 24,
+        "events": 7,
+        "mae": 80.42,
+        "race_macro_mae": 58.25,
+        "bias": 80.42,
+        "max_abs_error": 129
+      },
+      "simple": {
+        "finishes": 24,
+        "events": 7,
+        "mae": 52.96,
+        "race_macro_mae": 53.13,
+        "bias": 41.12,
+        "max_abs_error": 121
+      },
+      "catalog": {
+        "finishes": 24,
+        "events": 7,
+        "mae": 15.75,
+        "race_macro_mae": 25.28,
+        "bias": -1.33,
+        "max_abs_error": 79
+      },
+      "refit": {
+        "finishes": 24,
+        "events": 7,
+        "mae": 15.42,
+        "race_macro_mae": 23.1,
+        "bias": 7,
+        "max_abs_error": 71
+      },
+      "cutoff_anchor": {
+        "finishes": 1,
+        "events": 1,
+        "mae": 162,
+        "race_macro_mae": 162,
+        "bias": 162,
+        "max_abs_error": 162
+      }
+    },
+    "runner_log": {
+      "legacy": {
+        "finishes": 4,
+        "events": 4,
+        "mae": 28.25,
+        "race_macro_mae": 28.25,
+        "bias": 26.75,
+        "max_abs_error": 49
+      },
+      "simple": {
+        "finishes": 4,
+        "events": 4,
+        "mae": 119.75,
+        "race_macro_mae": 119.75,
+        "bias": 119.75,
+        "max_abs_error": 179
+      },
+      "catalog": {
+        "finishes": 4,
+        "events": 4,
+        "mae": 20.5,
+        "race_macro_mae": 20.5,
+        "bias": -20.5,
+        "max_abs_error": 38
+      },
+      "refit": {
+        "finishes": 4,
+        "events": 4,
+        "mae": 19.25,
+        "race_macro_mae": 19.25,
+        "bias": -17.25,
+        "max_abs_error": 36
+      }
+    },
+    "all_external_finishes": {
+      "legacy": {
+        "finishes": 14,
+        "events": 13,
+        "mae": 37.36,
+        "race_macro_mae": 39.96,
+        "bias": 21.21,
+        "max_abs_error": 96
+      },
+      "simple": {
+        "finishes": 14,
+        "events": 13,
+        "mae": 88.43,
+        "race_macro_mae": 85.92,
+        "bias": 69.71,
+        "max_abs_error": 179
+      },
+      "catalog": {
+        "finishes": 14,
+        "events": 13,
+        "mae": 39.86,
+        "race_macro_mae": 38.88,
+        "bias": -33.29,
+        "max_abs_error": 185
+      },
+      "refit": {
+        "finishes": 14,
+        "events": 13,
+        "mae": 37.07,
+        "race_macro_mae": 36.31,
+        "bias": -27.93,
+        "max_abs_error": 177
+      },
+      "cutoff_anchor": {
+        "finishes": 4,
+        "events": 4,
+        "mae": 80.75,
+        "race_macro_mae": 80.75,
+        "bias": -65.75,
+        "max_abs_error": 210
+      }
+    },
+    "elite_holdout": {
+      "legacy": {
+        "finishes": 7,
+        "events": 7,
+        "mae": 54,
+        "race_macro_mae": 54,
+        "bias": 31.71,
+        "max_abs_error": 96
+      },
+      "simple": {
+        "finishes": 7,
+        "events": 7,
+        "mae": 68.14,
+        "race_macro_mae": 68.14,
+        "bias": 60.43,
+        "max_abs_error": 142
+      },
+      "catalog": {
+        "finishes": 7,
+        "events": 7,
+        "mae": 40,
+        "race_macro_mae": 40,
+        "bias": -26.86,
+        "max_abs_error": 185
+      },
+      "refit": {
+        "finishes": 7,
+        "events": 7,
+        "mae": 37.57,
+        "race_macro_mae": 37.57,
+        "bias": -20.43,
+        "max_abs_error": 177
+      },
+      "cutoff_anchor": {
+        "finishes": 3,
+        "events": 3,
+        "mae": 88,
+        "race_macro_mae": 88,
+        "bias": -68,
+        "max_abs_error": 210
+      }
+    },
+    "additional_race_reports": {
+      "legacy": {
+        "finishes": 3,
+        "events": 3,
+        "mae": 10.67,
+        "race_macro_mae": 10.67,
+        "bias": -10.67,
+        "max_abs_error": 24
+      },
+      "simple": {
+        "finishes": 3,
+        "events": 3,
+        "mae": 94,
+        "race_macro_mae": 94,
+        "bias": 24.67,
+        "max_abs_error": 178
+      },
+      "catalog": {
+        "finishes": 3,
+        "events": 3,
+        "mae": 65.33,
+        "race_macro_mae": 65.33,
+        "bias": -65.33,
+        "max_abs_error": 76
+      },
+      "refit": {
+        "finishes": 3,
+        "events": 3,
+        "mae": 59.67,
+        "race_macro_mae": 59.67,
+        "bias": -59.67,
+        "max_abs_error": 68
+      },
+      "cutoff_anchor": {
+        "finishes": 1,
+        "events": 1,
+        "mae": 59,
+        "race_macro_mae": 59,
+        "bias": -59,
+        "max_abs_error": 59
+      }
+    }
+  },
+  "per_event": {
+    "Innsbruck 2023 short": [
+      {
+        "observed": 935,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 1000,
+          "catalog": 923,
+          "refit": 933
+        },
+        "time": "4:21:18"
+      },
+      {
+        "observed": 932,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 1000,
+          "catalog": 921,
+          "refit": 930
+        },
+        "time": "4:22:04"
+      },
+      {
+        "observed": 920,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 1000,
+          "catalog": 908,
+          "refit": 917
+        },
+        "time": "4:25:41"
+      },
+      {
+        "observed": 915,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 1000,
+          "catalog": 904,
+          "refit": 913
+        },
+        "time": "4:26:57"
+      },
+      {
+        "observed": 833,
+        "predictions": {
+          "legacy": 912,
+          "simple": 953,
+          "catalog": 823,
+          "refit": 831
+        },
+        "time": "4:53:12"
+      },
+      {
+        "observed": 827,
+        "predictions": {
+          "legacy": 906,
+          "simple": 947,
+          "catalog": 817,
+          "refit": 825
+        },
+        "time": "4:55:13"
+      },
+      {
+        "observed": 789,
+        "predictions": {
+          "legacy": 864,
+          "simple": 903,
+          "catalog": 780,
+          "refit": 787
+        },
+        "time": "5:09:29"
+      },
+      {
+        "observed": 775,
+        "predictions": {
+          "legacy": 857,
+          "simple": 896,
+          "catalog": 773,
+          "refit": 781
+        },
+        "time": "5:11:55"
+      },
+      {
+        "observed": 772,
+        "predictions": {
+          "legacy": 848,
+          "simple": 887,
+          "catalog": 765,
+          "refit": 773
+        },
+        "time": "5:15:11"
+      },
+      {
+        "observed": 772,
+        "predictions": {
+          "legacy": 844,
+          "simple": 883,
+          "catalog": 762,
+          "refit": 770
+        },
+        "time": "5:16:34"
+      }
+    ],
+    "Innsbruck 2023 long": [
+      {
+        "observed": 937,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 937,
+          "catalog": 953,
+          "refit": 963
+        },
+        "time": "09:52:59"
+      },
+      {
+        "observed": 925,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 925,
+          "catalog": 941,
+          "refit": 950
+        },
+        "time": "10:00:46"
+      },
+      {
+        "observed": 923,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 923,
+          "catalog": 938,
+          "refit": 948
+        },
+        "time": "10:02:10"
+      },
+      {
+        "observed": 904,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 904,
+          "catalog": 919,
+          "refit": 928
+        },
+        "time": "10:14:49"
+      },
+      {
+        "observed": 814,
+        "predictions": {
+          "legacy": 943,
+          "simple": 814,
+          "catalog": 828,
+          "refit": 836
+        },
+        "time": "11:22:31"
+      },
+      {
+        "observed": 806,
+        "predictions": {
+          "legacy": 933,
+          "simple": 806,
+          "catalog": 820,
+          "refit": 828
+        },
+        "time": "11:29:14"
+      },
+      {
+        "observed": 800,
+        "predictions": {
+          "legacy": 926,
+          "simple": 800,
+          "catalog": 814,
+          "refit": 822
+        },
+        "time": "11:34:22"
+      },
+      {
+        "observed": 788,
+        "predictions": {
+          "legacy": 913,
+          "simple": 788,
+          "catalog": 802,
+          "refit": 810
+        },
+        "time": "11:44:50"
+      },
+      {
+        "observed": 787,
+        "predictions": {
+          "legacy": 911,
+          "simple": 787,
+          "catalog": 800,
+          "refit": 809
+        },
+        "time": "11:45:58"
+      }
+    ],
+    "Canfranc 2025 short": [
+      {
+        "observed": 877,
+        "predictions": {
+          "legacy": 973,
+          "simple": 975,
+          "catalog": 868,
+          "refit": 877
+        },
+        "time": "05:04:20"
+      }
+    ],
+    "Canfranc 2025 long": [
+      {
+        "observed": 970,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 967,
+          "catalog": 947,
+          "refit": 957
+        },
+        "time": "08:35:11"
+      }
+    ],
+    "Chianti Castles 2025": [
+      {
+        "observed": 968,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 1000,
+          "catalog": 1000,
+          "refit": 1000
+        },
+        "time": "09:59:48"
+      }
+    ],
+    "UTMB 2025": [
+      {
+        "observed": 966,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 862,
+          "catalog": 976,
+          "refit": 986
+        },
+        "time": "19:18:58"
+      }
+    ],
+    "Javelina 100 miles 2025": [
+      {
+        "observed": 836,
+        "predictions": {
+          "legacy": 871,
+          "simple": 801,
+          "catalog": 757,
+          "refit": 765,
+          "cutoff_anchor": 998
+        },
+        "time": "13:31:43"
+      }
+    ],
+    "Kunyu Wenshui 2025": [
+      {
+        "observed": 335,
+        "predictions": {
+          "legacy": 374,
+          "simple": 479,
+          "catalog": 335,
+          "refit": 339
+        },
+        "time": "4:56:02"
+      }
+    ],
+    "Yantai Starlight 2025": [
+      {
+        "observed": 374,
+        "predictions": {
+          "legacy": 423,
+          "simple": 553,
+          "catalog": 359,
+          "refit": 363
+        },
+        "time": "3:09:59"
+      }
+    ],
+    "Weihai 35 day 2026": [
+      {
+        "observed": 298,
+        "predictions": {
+          "legacy": 295,
+          "simple": 362,
+          "catalog": 269,
+          "refit": 272
+        },
+        "time": "8:11:04"
+      }
+    ],
+    "Qingdao Mountaintop 15 2026": [
+      {
+        "observed": 314,
+        "predictions": {
+          "legacy": 336,
+          "simple": 406,
+          "catalog": 276,
+          "refit": 278
+        },
+        "time": "3:53:27"
+      }
+    ],
+    "Jinshanling elite 2026": [
+      {
+        "observed": 971,
+        "predictions": {
+          "legacy": 893,
+          "simple": 1000,
+          "catalog": 786,
+          "refit": 794,
+          "cutoff_anchor": 761
+        },
+        "time": "02:12:30"
+      }
+    ],
+    "Tsaigu 50 2026": [
+      {
+        "observed": 891,
+        "predictions": {
+          "legacy": 936,
+          "simple": 1000,
+          "catalog": 859,
+          "refit": 868,
+          "cutoff_anchor": 867
+        },
+        "time": "04:25:45"
+      }
+    ],
+    "Tsaigu 105 2026": [
+      {
+        "observed": 970,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 943,
+          "catalog": 957,
+          "refit": 967,
+          "cutoff_anchor": 1000
+        },
+        "time": "10:53:34"
+      }
+    ],
+    "Neirivue Moleson 2026": [
+      {
+        "observed": 987,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 1000,
+          "catalog": 1000,
+          "refit": 1000
+        },
+        "time": "00:55:32"
+      }
+    ],
+    "Marato dels Dements 2026": [
+      {
+        "observed": 970,
+        "predictions": {
+          "legacy": 1000,
+          "simple": 1000,
+          "catalog": 1000,
+          "refit": 1000
+        },
+        "time": "04:20:33"
+      }
+    ],
+    "Marathon du Mont Blanc 2026": [
+      {
+        "observed": 873,
+        "predictions": {
+          "legacy": 959,
+          "simple": 1000,
+          "catalog": 869,
+          "refit": 878
+        },
+        "time": "03:55:07"
+      }
+    ],
+    "Zegama Aizkorri 2026": [
+      {
+        "observed": 858,
+        "predictions": {
+          "legacy": 954,
+          "simple": 1000,
+          "catalog": 861,
+          "refit": 870
+        },
+        "time": "04:08:10"
+      }
+    ],
+    "Mogan 100 2026": [
+      {
+        "observed": 445,
+        "predictions": {
+          "legacy": 421,
+          "simple": 395,
+          "catalog": 383,
+          "refit": 387,
+          "cutoff_anchor": 386
+        },
+        "time": "21:45:00"
+      }
+    ],
+    "Huangshan Huizhou 100 2026": [
+      {
+        "observed": 550,
+        "predictions": {
+          "legacy": 546,
+          "simple": 496,
+          "catalog": 492,
+          "refit": 497
+        },
+        "time": "19:10:00"
+      }
+    ],
+    "Weihai 35 day 2026 winner": [
+      {
+        "observed": 822,
+        "predictions": {
+          "legacy": 818,
+          "simple": 1000,
+          "catalog": 746,
+          "refit": 754
+        },
+        "time": "2:57:00"
+      }
+    ]
+  },
+  "within_edition_peers": {
+    "Innsbruck 2023 short": {
+      "n": 10,
+      "mae": 1.2,
+      "max_abs_error": 8
+    },
+    "Innsbruck 2023 long": {
+      "n": 9,
+      "mae": 0,
+      "max_abs_error": 0
+    },
+    "Weihai 35 day 2026": {
+      "n": 2,
+      "mae": 3.5,
+      "max_abs_error": 5
+    }
+  }
+}

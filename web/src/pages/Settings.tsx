@@ -897,6 +897,22 @@ function SettingsForm({
                     </div>
                   </div>
 
+                  {ai.itra_score_model !== undefined && (
+                    <label className="block">
+                      <span className="field-label">单场 ITRA 估算</span>
+                      <select
+                        className="field-input text-xs"
+                        value={ai.itra_score_model ?? "legacy"}
+                        onChange={(e) =>
+                          setAI({ ...ai, itra_score_model: e.target.value === "course_refit_v1" ? "course_refit_v1" : "legacy" })
+                        }
+                      >
+                        <option value="legacy">原有公式</option>
+                        <option value="course_refit_v1">公开赛道拟合（试用）</option>
+                      </select>
+                    </label>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {LOCAL_ALGO_PRESETS.map((preset) => {
                       const active = (currentProviderCfg.model || "balanced_v1") === preset.value;

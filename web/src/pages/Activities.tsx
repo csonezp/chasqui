@@ -551,7 +551,7 @@ export default function Activities({
                         )}
                         {row.run_subtype === "trail_run" && row.itra_realized_score != null && (
                           <span className="rounded-md bg-trail-soft border border-trail-border/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-trail tabular-nums">
-                            ITRA {row.itra_realized_score}
+                            ITRA 估算 {row.itra_realized_score}
                           </span>
                         )}
                         <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
@@ -695,7 +695,7 @@ export default function Activities({
                           )}
                           {row.run_subtype === "trail_run" && row.itra_realized_score != null && (
                             <span className="rounded bg-trail-soft border border-trail-border/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-trail tabular-nums">
-                              ITRA {row.itra_realized_score}
+                              ITRA 估算 {row.itra_realized_score}
                             </span>
                           )}
                           {Boolean(row.conflict_flag) && (

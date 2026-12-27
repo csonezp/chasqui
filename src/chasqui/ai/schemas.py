@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from chasqui.config import Model
 
@@ -44,12 +44,20 @@ class Quality(Model):
 
 
 class SingleItraScore(Model):
+    estimate_method: Literal["legacy", "course_refit_v1"] | None = None
     realized_score: int = Field(ge=0, le=1000)
     potential_score: int | None = Field(default=None, ge=0, le=1000)
     km_effort: float = Field(ge=0)
     category: Literal["XXS", "XS", "S", "M", "L", "XL", "XXL"]
     itra_points: int = Field(ge=0, le=6)
     duration_basis: Literal["elapsed", "moving"]
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        if self.estimate_method is None:
+            data.pop("estimate_method", None)
+        return data
 
 
 class OverallItraIndex(Model):

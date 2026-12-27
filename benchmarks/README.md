@@ -27,6 +27,9 @@ Both benchmark scripts automatically check `benchmarks/data/`: if cached files a
 # External out-of-distribution cross-validation (v1.9 / v2.0..v2.3 / v2.4+); auto-downloads OOD datasets if missing
 .venv/bin/python benchmarks/cross_validate_ood.py
 
+# Refit single-race scores and evaluate on held-out courses (fixed public workbook)
+.venv/bin/python benchmarks/refit_itra.py --download
+
 # Trail ITRA Performance Index (0-1000) Dev/Holdout benchmark; auto-downloads ITRA datasets if missing
 .venv/bin/python benchmarks/benchmark_itra.py
 
@@ -58,3 +61,5 @@ None of these were used for `v2.0` calibration or `v2.4+` weight design; athlete
 | `v2.4+` | 90d `CS/D'` fusion + distance-specialized road ensemble (`v2.0/v2.2` 5K–HM + 4-model FM) | 55% TRAP two-regime + 45% Emig-ITRA | **Current production default** |
 
 Committed reports live in `benchmarks/reports/version_comparison_report.md`, `benchmarks/reports/version_comparison_metrics.json`, `benchmarks/reports/benchmark_report.md`, `benchmarks/reports/benchmark_metrics.json`, `benchmarks/reports/ood_cross_validation_report.md`, `benchmarks/reports/ood_cross_validation_metrics.json`, `benchmarks/reports/itra_benchmark_report.md`, and `benchmarks/reports/itra_benchmark_metrics.json`. Narrative analysis and mathematical details live in [docs/ALGORITHM_BENCHMARK_REPORT.md](../docs/ALGORITHM_BENCHMARK_REPORT.md).
+
+The optional single-race course model has a separate [fit and external validation report](reports/itra_refit_report.md).

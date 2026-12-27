@@ -1,0 +1,411 @@
+[
+  {
+    "event": "Innsbruck 2023 short",
+    "split": "fit",
+    "distance_km": 45.2,
+    "ascent_m": 3121,
+    "finish_scores": [
+      [
+        "4:21:18",
+        935
+      ],
+      [
+        "4:22:04",
+        932
+      ],
+      [
+        "4:25:41",
+        920
+      ],
+      [
+        "4:26:57",
+        915
+      ],
+      [
+        "4:53:12",
+        833
+      ],
+      [
+        "4:55:13",
+        827
+      ],
+      [
+        "5:09:29",
+        789
+      ],
+      [
+        "5:11:55",
+        775
+      ],
+      [
+        "5:15:11",
+        772
+      ],
+      [
+        "5:16:34",
+        772
+      ]
+    ],
+    "score_source": "https://itra.run/content/news/EN%20-%20WMTRC%20Trail%20Short.pdf",
+    "course_source": "https://www.innsbruck.info/blog/en/events/recap-wmtrc-2023/",
+    "time_source": "https://www.ski-nordique.net/trail-mondiaux-innsbruck-2023-les-resultats.6607333-476262.html"
+  },
+  {
+    "event": "Innsbruck 2023 long",
+    "split": "fit",
+    "distance_km": 86.9,
+    "ascent_m": 6500,
+    "finish_scores": [
+      [
+        "09:52:59",
+        937
+      ],
+      [
+        "10:00:46",
+        925
+      ],
+      [
+        "10:02:10",
+        923
+      ],
+      [
+        "10:14:49",
+        904
+      ],
+      [
+        "11:22:31",
+        814
+      ],
+      [
+        "11:29:14",
+        806
+      ],
+      [
+        "11:34:22",
+        800
+      ],
+      [
+        "11:44:50",
+        788
+      ],
+      [
+        "11:45:58",
+        787
+      ]
+    ],
+    "score_source": "https://itra.run/content/news/EN%20-%20WMTRC%20Trail%20Long.pdf",
+    "course_source": "https://itra.run/content/news/EN%20-%20WMTRC%20Trail%20Long.pdf"
+  },
+  {
+    "event": "Canfranc 2025 short",
+    "split": "fit",
+    "distance_km": 44.5,
+    "ascent_m": 3660,
+    "finish_scores": [
+      [
+        "05:04:20",
+        877
+      ]
+    ],
+    "score_source": "https://itra.run/en/109/news/itra-awards-2025",
+    "course_source": "https://www.wmra.info/wp-content/uploads/WMTRC_25/WCh-2025-results-Trail-Short.pdf"
+  },
+  {
+    "event": "Canfranc 2025 long",
+    "split": "fit",
+    "distance_km": 82,
+    "ascent_m": 5414,
+    "finish_scores": [
+      [
+        "08:35:11",
+        970
+      ]
+    ],
+    "score_source": "https://itra.run/en/109/news/itra-awards-2025",
+    "course_source": "https://itra.run/RunnerSpace/walmsley.jim.485740",
+    "time_source": "https://itra.run/content/news/NP_Long_Trail_EN.pdf"
+  },
+  {
+    "event": "Chianti Castles 2025",
+    "split": "fit",
+    "distance_km": 118,
+    "ascent_m": 4840,
+    "finish_scores": [
+      [
+        "09:59:48",
+        968
+      ]
+    ],
+    "score_source": "https://itra.run/en/109/news/itra-awards-2025",
+    "course_source": "https://itra.run/RunnerSpace/jones.harry.568200",
+    "time_source": "https://berglaufpur.de/berglauf/documents/ChiantiTrail120Kmscratch.pdf"
+  },
+  {
+    "event": "UTMB 2025",
+    "split": "fit",
+    "distance_km": 174,
+    "ascent_m": 9900,
+    "finish_scores": [
+      [
+        "19:18:58",
+        966
+      ]
+    ],
+    "score_source": "https://itra.run/en/109/news/itra-awards-2025",
+    "course_source": "https://running-insights.com/news/mind-over-mont-blanc-asics-athlete-tom-evans-wins-utm-2025/",
+    "time_source": "https://itra.run/Races/RaceResults/.UTMB%C2%AE/2025/107988"
+  },
+  {
+    "event": "Javelina 100 miles 2025",
+    "split": "fit",
+    "distance_km": 160.5,
+    "ascent_m": 1720,
+    "finish_scores": [
+      [
+        "13:31:43",
+        836
+      ]
+    ],
+    "score_source": "https://itra.run/en/109/news/itra-awards-2025",
+    "course_source": "https://itra.run/RunnerSpace/rapier.jc.6870323",
+    "time_source": "https://www.aravaiparunning.com/race-results/javelina-jundred/",
+    "finisher_level": 450,
+    "cutoff_hours": 30,
+    "anchor_sources": [
+      "https://itra.run/Races/RaceResults/NORN.IRON.100/2026/110866",
+      "https://massultra.com/2025/10/28/massultra-roundup-big-brad-ultras-no-business-rim-to-river-javelina-canyonlands-and-bromont/"
+    ]
+  },
+  {
+    "event": "Kunyu Wenshui 2025",
+    "split": "runner_log",
+    "distance_km": 29,
+    "ascent_m": 977,
+    "finish_scores": [
+      [
+        "4:56:02",
+        335
+      ]
+    ],
+    "score_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json",
+    "course_source": "https://itra.run/RunnerSpace/chen.bangyan.6484849",
+    "time_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json"
+  },
+  {
+    "event": "Yantai Starlight 2025",
+    "split": "runner_log",
+    "distance_km": 22,
+    "ascent_m": 670,
+    "finish_scores": [
+      [
+        "3:09:59",
+        374
+      ]
+    ],
+    "score_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json",
+    "course_source": "https://itra.run/RunnerSpace/su.zhen.6779702",
+    "time_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json"
+  },
+  {
+    "event": "Weihai 35 day 2026",
+    "split": "runner_log",
+    "distance_km": 35,
+    "ascent_m": 1358,
+    "finish_scores": [
+      [
+        "8:11:04",
+        298
+      ]
+    ],
+    "score_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json",
+    "course_source": "https://itra.run/RunnerSpace/lin.qiuhong.6779991",
+    "time_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json",
+    "edition_key": "Weihai 35 day 2026"
+  },
+  {
+    "event": "Qingdao Mountaintop 15 2026",
+    "split": "runner_log",
+    "distance_km": 15,
+    "ascent_m": 1091,
+    "finish_scores": [
+      [
+        "3:53:27",
+        314
+      ]
+    ],
+    "score_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json",
+    "course_source": "https://itra.run/RunnerSpace/chen.bangyan.6484849",
+    "time_source": "https://github.com/woshicby/woshicby.github.io/blob/9ba6d4c5cbe165d06051d6914ce6518e0663dbee/JSON/race-records.json"
+  },
+  {
+    "event": "Jinshanling elite 2026",
+    "split": "elite_holdout",
+    "distance_km": 23.7,
+    "ascent_m": 1509,
+    "finish_scores": [
+      [
+        "02:12:30",
+        971
+      ]
+    ],
+    "score_source": "https://itra.run/en/135/news/itra-data-awards-2026",
+    "course_source": "https://itra.run/Races/RaceDetails/Caven.Run.Caven.24/2026/125745",
+    "time_source": "https://freeman.la/gtws-2026-jinshanling-kipngeno-gitonga/",
+    "finisher_level": 480,
+    "cutoff_hours": 3.5,
+    "anchor_sources": [
+      "https://itra.run/Races/RaceDetails/Caven.Run.Caven.24/2026/125745"
+    ]
+  },
+  {
+    "event": "Tsaigu 50 2026",
+    "split": "elite_holdout",
+    "distance_km": 49.44,
+    "ascent_m": 2521,
+    "finish_scores": [
+      [
+        "04:25:45",
+        891
+      ]
+    ],
+    "score_source": "https://itra.run/en/135/news/itra-data-awards-2026",
+    "course_source": "https://itra.run/Races/RaceDetails/TsaiGu.Trail.50K/2026/119633",
+    "time_source": "https://www.prnewswire.com/news-releases/salomon-trail-week-concludes-with-global-elites-at-tsaigu-bringing-chinese-trail-running-closer-to-the-world-302929131.html",
+    "finisher_level": 320,
+    "cutoff_hours": 12,
+    "anchor_sources": [
+      "https://itra.run/Races/RaceDetails/TsaiGu.Trail.50K/2026/119633"
+    ]
+  },
+  {
+    "event": "Tsaigu 105 2026",
+    "split": "elite_holdout",
+    "distance_km": 107.43,
+    "ascent_m": 6113,
+    "finish_scores": [
+      [
+        "10:53:34",
+        970
+      ]
+    ],
+    "score_source": "https://itra.run/en/135/news/itra-data-awards-2026",
+    "course_source": "https://itra.run/Races/RaceDetails/TsaiGu.Trail.105K/2026/119632",
+    "time_source": "https://run-editorial.com/articles/jim-walmsley-tsaigu-2026/",
+    "finisher_level": 480,
+    "cutoff_hours": 23,
+    "anchor_sources": [
+      "https://itra.run/Races/RaceResults/Papandayan.Trail.Run.10K/2026/119632",
+      "https://itra.run/Races/RaceDetails/TsaiGu.Trail.105K/2026/119632"
+    ]
+  },
+  {
+    "event": "Neirivue Moleson 2026",
+    "split": "elite_holdout",
+    "distance_km": 10.6,
+    "ascent_m": 1290,
+    "finish_scores": [
+      [
+        "00:55:32",
+        987
+      ]
+    ],
+    "score_source": "https://itra.run/en/135/news/itra-data-awards-2026",
+    "course_source": "https://sportchrono.ch/events.php?id=937&tab=informations",
+    "time_source": "https://reference-trail.fr/resultats-a-neirivue-moleson-2026-remi-bonnet-pulverise-son-propre-record/"
+  },
+  {
+    "event": "Marato dels Dements 2026",
+    "split": "elite_holdout",
+    "distance_km": 42,
+    "ascent_m": 3903,
+    "finish_scores": [
+      [
+        "04:20:33",
+        970
+      ]
+    ],
+    "score_source": "https://itra.run/en/135/news/itra-data-awards-2026",
+    "course_source": "https://www.runnerreg.co/news/skymasters-2026-merillas-alonso-champions",
+    "time_source": "https://www.skyrunnerworldseries.com/news/merillas-and-alonso-conquer-dements-to-seize-the-merrell-skyrunner-world-series-crowns/"
+  },
+  {
+    "event": "Marathon du Mont Blanc 2026",
+    "split": "elite_holdout",
+    "distance_km": 42,
+    "ascent_m": 2540,
+    "finish_scores": [
+      [
+        "03:55:07",
+        873
+      ]
+    ],
+    "score_source": "https://itra.run/en/135/news/itra-data-awards-2026",
+    "course_source": "https://www.runtimeracing.co/articles/marathon-du-mont-blanc-2026-recap",
+    "time_source": "https://www.marathonmontblanc.fr/marathon-du-mont-blanc-2026-un-week-end-conclu-en-apotheose"
+  },
+  {
+    "event": "Zegama Aizkorri 2026",
+    "split": "elite_holdout",
+    "distance_km": 42.195,
+    "ascent_m": 2736,
+    "finish_scores": [
+      [
+        "04:08:10",
+        858
+      ]
+    ],
+    "score_source": "https://itra.run/en/135/news/itra-data-awards-2026",
+    "course_source": "https://www.turiski.es/kilian-jornet-resiste-elazzaoui-tove-record-zegama-aizkorri/"
+  },
+  {
+    "event": "Mogan 100 2026",
+    "split": "additional_race_reports",
+    "distance_km": 91.86,
+    "ascent_m": 4903,
+    "finish_scores": [
+      [
+        "21:45:00",
+        445
+      ]
+    ],
+    "time_precision": "minute",
+    "score_source": "https://weitoutiao.zjurl.cn/rogue/topic_share/?concern_id=1714239794785331&prevent_activate=1",
+    "course_source": "https://itra.run/Races/RaceDetails/126096",
+    "finisher_level": 280,
+    "cutoff_hours": 30,
+    "anchor_sources": [
+      "https://itra.run/Races/RaceDetails/126096"
+    ]
+  },
+  {
+    "event": "Huangshan Huizhou 100 2026",
+    "split": "additional_race_reports",
+    "distance_km": 102,
+    "ascent_m": 5409,
+    "finish_scores": [
+      [
+        "19:10:00",
+        550
+      ]
+    ],
+    "time_precision": "minute",
+    "score_source": "https://weitoutiao.zjurl.cn/rogue/topic_share/?concern_id=1796226413837371&prevent_activate=1",
+    "course_source": "https://itra.run/RunnerSpace/xu.haoxiang.4924970"
+  },
+  {
+    "event": "Weihai 35 day 2026 winner",
+    "split": "additional_race_reports",
+    "distance_km": 35,
+    "ascent_m": 1358,
+    "finish_scores": [
+      [
+        "2:57:00",
+        822
+      ]
+    ],
+    "time_precision": "minute",
+    "score_source": "https://www.bilibili.com/video/BV1mCEM6DEis/",
+    "course_source": "https://itra.run/RunnerSpace/lin.qiuhong.6779991",
+    "edition_key": "Weihai 35 day 2026"
+  }
+]

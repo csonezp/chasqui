@@ -709,7 +709,7 @@ export default function ActivityDetail({
 
                     {isTrail && ev.single_scores.itra_score && (
                       <div className="rounded-xl bg-trail-soft/60 border border-trail-border/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
-                        <span className="font-sans font-semibold text-trail">本场 ITRA 实测</span>
+                        <span className="font-sans font-semibold text-trail">本场 ITRA 估算{ev.single_scores.itra_score.estimate_method === "course_refit_v1" && "（赛道拟合）"}</span>
                         <div className="flex items-center gap-1.5">
                           <strong className="text-ink">
                             {ev.single_scores.itra_score.realized_score}
@@ -794,7 +794,7 @@ export default function ActivityDetail({
                 <div className="rounded-xl border border-trail-border/70 bg-trail-soft/55 px-3.5 py-2.5 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="text-[11px] font-semibold text-trail">本场 ITRA 实测</span>
+                      <span className="text-[11px] font-semibold text-trail">本场 ITRA 估算{evaluation.single_scores.itra_score.estimate_method === "course_refit_v1" && "（赛道拟合）"}</span>
                       <strong className="font-mono text-xl font-bold text-ink tabular-nums">
                         {evaluation.single_scores.itra_score.realized_score}
                       </strong>

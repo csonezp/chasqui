@@ -299,17 +299,20 @@ class Engine:
         ai, profile = self.store.settings("ai"), self.store.settings("profile")
         collab_mode = "local_algo" if ai["active"] == "local_algo" else ai.get("collaboration_mode", "algo_anchored")
         local_model = (ai["providers"].get("local_algo") or {}).get("model") or "balanced_v1"
+        itra_score_model = ai.get("itra_score_model", "legacy")
+        itra_version = "itra_v1" if itra_score_model == "legacy" else itra_score_model
         config = {
             "provider": ai["active"],
             "provider_config": ai["providers"][ai["active"]],
             "collaboration_mode": collab_mode,
             "local_algo_model": local_model,
+            "itra_score_model": itra_score_model,
             "profile": profile,
             "coach": ai["coach"],
             "prompt": ai["prompt"],
             "recalibrate": params.get("recalibrate_fit", False),
             "prompt_hash": digest(
-                [BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model, DEFAULT_PHYSIOLOGY_VARIANT, "itra_v1"]
+                [BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model, DEFAULT_PHYSIOLOGY_VARIANT, itra_version]
             ),
             "version": CALIBRATION_VERSION,
             "window_size": params.get("window_size", 5),
@@ -434,6 +437,8 @@ class Engine:
     def ask(self, config, payload, schema, validate, ctx, *, mode, run_id, activity_ids):
         hint = ""
         provider = config["provider_config"]
+        if config["provider"] == "local_algo":
+            provider = {**provider, "itra_score_model": config.get("itra_score_model", "legacy")}
         for attempt in range(provider["retries"] + 1):
             ctx.check()
             started = time.monotonic()
@@ -743,7 +748,7 @@ class Engine:
             }
             algo_baselines: list[dict | None] = [None] * len(inputs)
             if use_baseline:
-                local_cfg = {"model": local_preset}
+                local_cfg = {"model": local_preset, "itra_score_model": config.get("itra_score_model", "legacy")}
                 carried_prior = None
                 for idx, pkt in enumerate(inputs):
                     base_pkt = {**pkt}

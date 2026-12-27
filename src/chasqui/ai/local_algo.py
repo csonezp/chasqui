@@ -954,7 +954,7 @@ def _build_coach_review(
             else ""
         )
         summary_parts.append(
-            f"本场预估 ITRA 实测 {itra_score['realized_score']} 分{pot_part}"
+            f"本场 ITRA 估算 {itra_score['realized_score']} 分{pot_part}"
             f"（{itra_score['category']} 组 · {itra_score['itra_points']} 积分 · {itra_score['km_effort']:.1f} km-eq）{idx_part}。"
         )
 
@@ -1051,7 +1051,9 @@ def _build_coach_review(
     }
 
 
-def _evaluate_activity(packet, prior_override, preset_name, physiology_variant=DEFAULT_PHYSIOLOGY_VARIANT):
+def _evaluate_activity(
+    packet, prior_override, preset_name, physiology_variant=DEFAULT_PHYSIOLOGY_VARIANT, itra_score_model="legacy"
+):
     preset = PRESETS.get(preset_name) or PRESETS["balanced_v1"]
     var_cfg = PHYSIOLOGY_VARIANTS.get(physiology_variant) or PHYSIOLOGY_VARIANTS[DEFAULT_PHYSIOLOGY_VARIANT]
     subtype = packet.get("subtype") or "road_run"
@@ -1553,6 +1555,7 @@ def _evaluate_activity(packet, prior_override, preset_name, physiology_variant=D
             elapsed_duration_s=packet.get("elapsed_duration_s"),
             is_race=(run_type == "trail_race"),
             hrr_pct=float(hrr_val) if hrr_val is not None else None,
+            score_model=itra_score_model,
         )
         if subtype == "trail_run"
         else None
@@ -1831,6 +1834,7 @@ def score_local(prompt, config, schema):
     data = envelope.get("data", envelope)
     preset_name = (config or {}).get("model") or "balanced_v1"
     physiology_variant = (config or {}).get("physiology_variant") or DEFAULT_PHYSIOLOGY_VARIANT
+    itra_score_model = (config or {}).get("itra_score_model", "legacy")
 
     if schema is BaselineReportOutput:
         return _evaluate_baseline(data, preset_name)
@@ -1844,9 +1848,9 @@ def score_local(prompt, config, schema):
         carry_prior = None
         for entry in ordered:
             prior_arg = carry_prior if entry.get("carry_from") else entry.get("prior")
-            ev = _evaluate_activity(entry, prior_arg, preset_name, physiology_variant=physiology_variant)
+            ev = _evaluate_activity(entry, prior_arg, preset_name, physiology_variant, itra_score_model)
             carry_prior = ev.overall_scores_update.model_dump(by_alias=True)
             items.append({"activity_id": entry["activity_id"], "evaluation": ev})
         return WindowBatchEvaluationOutput.model_validate({"items": items})
 
-    return _evaluate_activity(data, None, preset_name, physiology_variant=physiology_variant)
+    return _evaluate_activity(data, None, preset_name, physiology_variant, itra_score_model)

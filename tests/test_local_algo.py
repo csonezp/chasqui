@@ -908,3 +908,45 @@ def test_itra_performance_index_single_overall_guardrails_and_card():
 
 
 
+
+
+def test_itra_refit_respects_frozen_model_in_local_and_anchored_replays(store, tmp_path):
+    import json
+
+    from chasqui.ai.physiology import predict_single_itra_score
+
+    class LocalOrStubExecutor:
+        def call(self, name, config, prompt, schema, *, context=None):
+            # The remote answer deliberately uses legacy ITRA. Its anchored result must use the frozen trial model.
+            return score_local(prompt, config if name == "local_algo" else {}, schema)
+
+    seed(store, tmp_path, 2)
+    with store.write() as conn:
+        conn.execute("UPDATE activities SET run_subtype='trail_run'")
+    manager = TaskManager(store, None, None, Engine(store, LocalOrStubExecutor()))
+    for provider, granularity in (("local_algo", "per_item"), ("llm_api", "window_batch")):
+        store.update(
+            "ai",
+            {"active": provider, "collaboration_mode": "algo_anchored", "itra_score_model": "course_refit_v1"},
+        )
+        params = {"granularity": granularity, "window_size": 2}
+        ctx = Context(manager, manager.submit("full_replay", params)["task_id"])
+        manager.engine.freeze(ctx, "full_replay", None, params)
+        store.update("ai", {"itra_score_model": "legacy"})
+        manager.engine.score(ctx, "full_replay", None, params)
+        rows = store.rows("SELECT output_json FROM activity_evaluations WHERE is_current=1")
+        assert len(rows) == 2
+        for row in rows:
+            score = json.loads(row["output_json"])["single_scores"]["itra_score"]
+            assert score["estimate_method"] == "course_refit_v1"
+    # Out-of-domain inputs explicitly fall back; old callers retain their original shape.
+    out_of_domain = predict_single_itra_score(200_000, 4000, 110_000, score_model="course_refit_v1")
+    legacy = predict_single_itra_score(200_000, 4000, 110_000)
+    assert out_of_domain == {**legacy, "estimate_method": "legacy"}
+    assert "estimate_method" not in legacy
+    assert (
+        predict_single_itra_score(22000, 670, 11399, is_race=True, score_model="course_refit_v1")[
+            "realized_score"
+        ]
+        == 363
+    )

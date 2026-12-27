@@ -694,6 +694,19 @@ def itra_score_from_time(distance_km: float, elev_gain_m: float, duration_s: flo
     return round(clamp(1000.0 * (ref_s / dur), 50.0, 1000.0))
 
 
+# Reproduced by benchmarks/refit_itra.py. Natural logs, time in seconds, distance in km.
+ITRA_REFIT_COEFFICIENTS = (8.31846874688514, 1.2270834181433792, 1.464397371025945)
+
+
+def itra_refit_reference_seconds(distance_km: float, ascent_m: float, coefficients=ITRA_REFIT_COEFFICIENTS) -> float:
+    intercept, distance_power, climbing_power = coefficients
+    return math.exp(
+        intercept
+        + distance_power * math.log(distance_km / 30.0)
+        + climbing_power * math.log1p(ascent_m / (100.0 * distance_km))
+    )
+
+
 def select_itra_duration_basis(
     moving_duration_s: float,
     elapsed_duration_s: float | None = None,
@@ -721,8 +734,9 @@ def predict_single_itra_score(
     elapsed_duration_s: float | None = None,
     is_race: bool = False,
     hrr_pct: float | None = None,
+    score_model: str = "legacy",
 ) -> dict | None:
-    """Estimate single-run ITRA PI (realized + optional HRR-adjusted potential for easy runs)."""
+    """Estimate a single-run ITRA race score (realized + optional HRR-adjusted potential for easy runs)."""
     dist_km = max(0.0, float(distance_m or 0.0)) / 1000.0
     elev_m = max(0.0, float(elev_gain_m or 0.0))
     km_eff = itra_km_effort(dist_km, elev_m)
@@ -735,7 +749,12 @@ def predict_single_itra_score(
     )
     if eff_dur <= 0:
         return None
-    realized = itra_score_from_time(dist_km, elev_m, eff_dur)
+    use_refit = score_model == "course_refit_v1" and 5 <= dist_km <= 180 and elev_m <= min(15000, dist_km * 250)
+    if use_refit:
+        reference_s = itra_refit_reference_seconds(dist_km, elev_m)
+        realized = round(clamp(1000.0 * reference_s / eff_dur, 50.0, 1000.0))
+    else:
+        realized = itra_score_from_time(dist_km, elev_m, eff_dur)
     category, points = itra_category_and_points(km_eff)
 
     potential: int | None = None
@@ -748,7 +767,7 @@ def predict_single_itra_score(
         if cand >= realized + 15:
             potential = cand
 
-    return {
+    result = {
         "realized_score": realized,
         "potential_score": potential,
         "km_effort": round(km_eff, 1),
@@ -756,6 +775,9 @@ def predict_single_itra_score(
         "itra_points": points,
         "duration_basis": basis,
     }
+    if score_model == "course_refit_v1":
+        result["estimate_method"] = "course_refit_v1" if use_refit else "legacy"
+    return result
 
 
 def _itra_recency_weight(days_ago: int) -> float:

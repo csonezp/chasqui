@@ -182,7 +182,10 @@ export function normalizeTrailBreakdown(
   };
 }
 
+export type ItraScoreModel = "legacy" | "course_refit_v1";
+
 export interface SingleItraScore {
+  estimate_method?: ItraScoreModel | null;
   realized_score: number;
   potential_score?: number | null;
   km_effort: number;
@@ -700,6 +703,7 @@ export interface Settings {
     active: ProviderName;
     report_provider: ProviderName | null;
     collaboration_mode: CollaborationMode;
+    itra_score_model?: ItraScoreModel;
     providers: Record<ProviderName, ProviderConfig>;
     coach: string;
     prompt: string;

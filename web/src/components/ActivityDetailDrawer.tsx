@@ -328,7 +328,7 @@ export default function ActivityDetailDrawer({
                   {isTrail && evaluation.single_scores.itra_score && (
                     <div className="rounded-xl border border-trail-border/60 bg-trail-soft/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex flex-wrap items-baseline gap-2">
-                        <span className="font-semibold text-trail">本场 ITRA 实测</span>
+                        <span className="font-semibold text-trail">本场 ITRA 估算{evaluation.single_scores.itra_score.estimate_method === "course_refit_v1" && "（赛道拟合）"}</span>
                         <strong className="font-mono text-base font-bold text-ink tabular-nums">
                           {evaluation.single_scores.itra_score.realized_score}
                         </strong>

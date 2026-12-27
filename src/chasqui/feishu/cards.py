@@ -70,7 +70,7 @@ def make_card(kind, data, dashboard=""):
                 if itra_single.get("potential_score")
                 else ""
             )
-            left_lines.append(f"**本场 ITRA**：`{itra_single['realized_score']}`{pot_txt}")
+            left_lines.append(f"**本场 ITRA**：`{itra_single['realized_score']}`（估算）{pot_txt}")
         if discipline_profile == "road_only" and not is_trail:
             right_kpi = road_line
         elif discipline_profile == "trail_only" and is_trail:
