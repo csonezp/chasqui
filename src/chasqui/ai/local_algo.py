@@ -14,6 +14,23 @@ Grounded in peer-reviewed running physiology & training science literature:
 import itertools
 import json
 
+from chasqui.ai.physiology import (
+    ability_to_vdot,
+    fit_critical_speed,
+    predict_road_chasqui_v2,
+    predict_road_emig_peltonen,
+    predict_road_ensemble,
+    predict_road_hybrid_v24_plus,
+    predict_road_runalyze_shape,
+    predict_road_vickers_smyth,
+    predict_trail_chasqui_v2,
+    predict_trail_emig_itra,
+    predict_trail_ensemble,
+    predict_trail_hybrid_v24_plus,
+    predict_trail_runalyze_climb,
+    predict_trail_trap_piecewise,
+    solve_daniels_race_seconds,
+)
 from chasqui.ai.schemas import (
     BaselineReportOutput,
     PeriodicReportOutput,
@@ -24,10 +41,49 @@ from chasqui.ai.schemas import (
 from chasqui.fit.features import (
     estimate_submax_vdot,
     estimate_vdot,
-    sustainable_vo2_fraction,
     vdot_to_ability_score,
-    vo2_from_speed_m_per_min,
 )
+
+# Decoupled Layer-1 physiological model registry (default: calibrated v2.0 baseline)
+PHYSIOLOGY_VARIANTS = {
+    "v2.0": {
+        "label": "Chasqui v2.0 标定基线（Daniels + 亚线性耐久 + TRAP-ITRA）",
+        "road": predict_road_chasqui_v2,
+        "trail": predict_trail_chasqui_v2,
+        "use_cs": False,
+    },
+    "v2.1": {
+        "label": "v2.1 Emig-Peltonen 对数耐力 + Emig-ITRA",
+        "road": predict_road_emig_peltonen,
+        "trail": predict_trail_emig_itra,
+        "use_cs": False,
+    },
+    "v2.2": {
+        "label": "v2.2 Runalyze Marathon Shape + Climb Shape",
+        "road": predict_road_runalyze_shape,
+        "trail": predict_trail_runalyze_climb,
+        "use_cs": False,
+    },
+    "v2.3": {
+        "label": "v2.3 Vickers-Smyth 速度跑量转换 + TRAP 两段式超马",
+        "road": predict_road_vickers_smyth,
+        "trail": predict_trail_trap_piecewise,
+        "use_cs": False,
+    },
+    "v2.4": {
+        "label": "v2.4 90d Critical Speed (CS/D') 融合 + 多模型集成",
+        "road": predict_road_ensemble,
+        "trail": predict_trail_ensemble,
+        "use_cs": True,
+    },
+    "v2.4+": {
+        "label": "v2.4+ 混合最优引擎（90d CS/D' + 分距路跑集成 + TRAP/Emig-ITRA）",
+        "road": predict_road_hybrid_v24_plus,
+        "trail": predict_trail_hybrid_v24_plus,
+        "use_cs": True,
+    },
+}
+DEFAULT_PHYSIOLOGY_VARIANT = "v2.4+"
 
 PRESETS = {
     "balanced_v1": {
@@ -153,42 +209,8 @@ def _fmt_race_clock(total_seconds):
     return f"{minutes}:{secs:02d}"
 
 
-def _ability_to_vdot(score):
-    """Inverse of vdot_to_ability_score piecewise-linear curve."""
-    knots = [
-        (5.0, 15.0),
-        (20.0, 25.0),
-        (40.0, 35.0),
-        (60.0, 45.0),
-        (70.0, 50.0),
-        (80.0, 55.0),
-        (90.0, 62.0),
-        (98.0, 72.0),
-        (100.0, 85.0),
-    ]
-    if score <= knots[0][0]:
-        return knots[0][1]
-    for (x0, y0), (x1, y1) in itertools.pairwise(knots):
-        if score <= x1:
-            t = (score - x0) / (x1 - x0)
-            return y0 + t * (y1 - y0)
-    return 85.0
-
-
-def _solve_daniels_race_seconds(vdot, distance_m):
-    """Solve VO2(distance_m / t) = vdot * F(t) via bisection for finish time in seconds."""
-    vdot = max(18.0, min(85.0, vdot))
-    low_min = distance_m / 450.0
-    high_min = distance_m / 65.0
-    for _ in range(42):
-        mid = 0.5 * (low_min + high_min)
-        vel = distance_m / mid
-        req = vo2_from_speed_m_per_min(vel) / sustainable_vo2_fraction(mid)
-        if req > vdot:
-            low_min = mid
-        else:
-            high_min = mid
-    return 0.5 * (low_min + high_min) * 60.0
+_ability_to_vdot = ability_to_vdot
+_solve_daniels_race_seconds = solve_daniels_race_seconds
 
 
 def _fmt_trail_clock(total_seconds, step_min=5):
@@ -203,8 +225,12 @@ def estimate_trail_times(
     trail_breakdown=None,
     weekly_climb=None,
     longest_itra_eq_km=None,
+    variant=DEFAULT_PHYSIOLOGY_VARIANT,
 ):
     """Generate realistic ITRA-standard 20K/30K/50K/100K trail finish time ranges.
+
+    Delegates midpoint physiological prediction to Layer 1 (`chasqui.ai.physiology`),
+    then applies empirically calibrated mountain variance intervals.
 
     Reference technical courses (moderate mountain trail difficulty):
     - 20K (+1000m) = 30 km-eq
@@ -226,50 +252,23 @@ def estimate_trail_times(
     )
     trail_vdot = _clamp(_ability_to_vdot(engine_score), 20.0, 82.0)
 
-    # Specific mountain readiness from 6w climb & longest ITRA effort (falls back smoothly to mountain_endurance)
-    if weekly_climb is not None and longest_itra_eq_km is not None and (weekly_climb > 0 or longest_itra_eq_km > 0):
-        r_30 = _clamp(
-            0.45 * _clamp(weekly_climb / 800.0, 0.35, 1.05)
-            + 0.55 * _clamp(longest_itra_eq_km / 30.0, 0.35, 1.05),
-            0.35,
-            1.05,
-        )
-        r_50 = _clamp(
-            0.50 * _clamp(weekly_climb / 1500.0, 0.30, 1.05)
-            + 0.50 * _clamp(longest_itra_eq_km / 45.0, 0.30, 1.05),
-            0.30,
-            1.05,
-        )
-        r_100 = _clamp(
-            0.55 * _clamp(weekly_climb / 2400.0, 0.25, 1.05)
-            + 0.45 * _clamp(longest_itra_eq_km / 65.0, 0.25, 1.05),
-            0.25,
-            1.05,
-        )
-    else:
-        r_30 = _clamp(0.40 + (mtn_endur / 100.0) * 0.65, 0.40, 1.02)
-        r_50 = _clamp(0.32 + (mtn_endur / 100.0) * 0.68, 0.32, 1.02)
-        r_100 = _clamp(0.25 + (mtn_endur / 100.0) * 0.72, 0.25, 1.02)
-
     # Technical terrain & vertical efficiency modifier (better climbing & downhill trims technical penalty)
     tech_skill = (0.55 * climb + 0.45 * downhill) / 100.0
     tech_factor = _clamp(1.24 - 0.14 * tech_skill, 1.10, 1.24)
 
-    # Anchor flat marathon equivalent, extrapolate ultra equivalent distances via Riegel fatigue exponent
-    t_30k_eq = _solve_daniels_race_seconds(trail_vdot, 30000.0)
-    t_42k_eq = _solve_daniels_race_seconds(trail_vdot, 42195.0)
-    t_45k_eq = t_42k_eq * ((45.0 / 42.195) ** 1.08)
-    t_75k_eq = t_42k_eq * ((75.0 / 42.195) ** 1.10)
-    t_150k_eq = t_42k_eq * ((150.0 / 42.195) ** 1.13)
-
-    specs = [
-        ("20k", t_30k_eq * tech_factor * (1.02 + max(0.0, 1.0 - r_30) * 0.14), 0.055, 5),
-        ("30k", t_45k_eq * tech_factor * (1.06 + max(0.0, 1.0 - r_30) * 0.18), 0.060, 5),
-        ("50k", t_75k_eq * tech_factor * (1.12 + max(0.0, 1.0 - r_50) * 0.24), 0.068, 5),
-        ("100k", t_150k_eq * tech_factor * (1.20 + max(0.0, 1.0 - r_100) * 0.30), 0.078, 10),
-    ]
+    spec_cfg = PHYSIOLOGY_VARIANTS.get(variant) or PHYSIOLOGY_VARIANTS[DEFAULT_PHYSIOLOGY_VARIANT]
+    mids = spec_cfg["trail"](
+        trail_vdot,
+        tech_factor,
+        weekly_climb=weekly_climb,
+        longest_itra_eq_km=longest_itra_eq_km,
+        mtn_endur=mtn_endur,
+    )
+    # Empirically calibrated mountain course variance intervals (TRAP 32k ITRA finishes)
+    bands = [("20k", 0.085, 5), ("30k", 0.095, 5), ("50k", 0.110, 5), ("100k", 0.130, 10)]
     out = {}
-    for key, mid_s, half_band, step_m in specs:
+    for key, half_band, step_m in bands:
+        mid_s = mids[key]
         out[key] = f"{_fmt_trail_clock(mid_s * (1.0 - half_band), step_m)} - {_fmt_trail_clock(mid_s * (1.0 + half_band), step_m)}"
     return out
 
@@ -282,50 +281,41 @@ def _estimate_race_times(
     consistency_score,
     weekly_km=None,
     longest_km=None,
+    variant=DEFAULT_PHYSIOLOGY_VARIANT,
+    cs_vdot=None,
 ):
-    """Generate realistic 5K/10K/HM/FM race time ranges with recreational durability conversion.
+    """Generate realistic 5K/10K/HM/FM race time ranges via decoupled Layer 1 physiology.
 
-    Anchors 5K directly to physiological aerobic+speed VDOT (avoiding lossy score-weight distortion),
-    then applies mileage & long-run durability decay (Smyth & Muniz-Pumares 2020 / Vickers 2016)
-    so HM/FM predictions reflect actual current race readiness rather than idealized elite curves.
+    Anchors aerobic speed directly from physiological aerobic+speed VDOT, delegates
+    distance-durability conversion to `chasqui.ai.physiology`, and wraps midpoint times
+    in consistency-scaled prediction intervals calibrated to recreational race variance.
     """
     vdot_aero = _ability_to_vdot(aerobic_score)
     vdot_spd = _ability_to_vdot(speed_score)
     base_vdot = _clamp(0.55 * vdot_aero + 0.45 * vdot_spd, 18.0, 84.0)
 
-    # Readiness multipliers (1.0 = fully marathon/HM prepared; <1.0 adds recreational Riegel decay)
-    if weekly_km is not None and longest_km is not None and (weekly_km > 0 or longest_km > 0):
-        hm_readiness = _clamp(
-            0.50 * _clamp(weekly_km / 45.0, 0.30, 1.05) + 0.50 * _clamp(longest_km / 20.0, 0.30, 1.05),
-            0.30,
-            1.05,
-        )
-        fm_readiness = _clamp(
-            0.55 * _clamp(weekly_km / 65.0, 0.25, 1.05) + 0.45 * _clamp(longest_km / 30.0, 0.25, 1.05),
-            0.25,
-            1.05,
-        )
-    else:
-        # Standalone / cold-start fallback inferred from endurance & consistency dimensions
-        hm_readiness = _clamp(0.35 + (endurance_score / 100.0) * 0.70, 0.35, 1.02)
-        fm_readiness = _clamp(0.25 + (endurance_score / 100.0) * 0.72, 0.25, 1.02)
-
-    decay_mult = {
-        "5k": 1.00,
-        "10k": 1.015 + max(0.0, 1.0 - hm_readiness) * 0.045,
-        "half_marathon": 1.032 + max(0.0, 1.0 - hm_readiness) * 0.14,
-        "marathon": 1.035 + max(0.0, 1.0 - fm_readiness) * 0.26,
+    spec_cfg = PHYSIOLOGY_VARIANTS.get(variant) or PHYSIOLOGY_VARIANTS[DEFAULT_PHYSIOLOGY_VARIANT]
+    road_fn = spec_cfg["road"]
+    kwargs = {
+        "weekly_km": weekly_km,
+        "longest_km": longest_km,
+        "endurance_score": endurance_score,
     }
+    if spec_cfg.get("use_cs"):
+        kwargs["cs_vdot"] = cs_vdot
+    mids = road_fn(base_vdot, **kwargs)
+
+    # Calibrated recreational race-day variance bands (Vickers 2016 target ~55-65% empirical hit-rate)
     specs = [
-        ("5k", 5000.0, 0.015),
-        ("10k", 10000.0, 0.018),
-        ("half_marathon", 21097.5, 0.022),
-        ("marathon", 42195.0, 0.028),
+        ("5k", 0.024),
+        ("10k", 0.030),
+        ("half_marathon", 0.042),
+        ("marathon", 0.055),
     ]
-    band_scale = _clamp(1.22 - (consistency_score / 220.0), 0.78, 1.22)
+    band_scale = _clamp(1.18 - (consistency_score / 260.0), 0.82, 1.18)
     out = {}
-    for key, dist_m, half_band in specs:
-        mid_s = _solve_daniels_race_seconds(base_vdot, dist_m) * decay_mult[key]
+    for key, half_band in specs:
+        mid_s = mids[key]
         spread = half_band * band_scale
         out[key] = f"{_fmt_race_clock(mid_s * (1.0 - spread))} - {_fmt_race_clock(mid_s * (1.0 + spread))}"
     return out
@@ -1032,8 +1022,9 @@ def _build_coach_review(
     }
 
 
-def _evaluate_activity(packet, prior_override, preset_name):
+def _evaluate_activity(packet, prior_override, preset_name, physiology_variant=DEFAULT_PHYSIOLOGY_VARIANT):
     preset = PRESETS.get(preset_name) or PRESETS["balanced_v1"]
+    var_cfg = PHYSIOLOGY_VARIANTS.get(physiology_variant) or PHYSIOLOGY_VARIANTS[DEFAULT_PHYSIOLOGY_VARIANT]
     subtype = packet.get("subtype") or "road_run"
     distance_m = float(packet.get("distance_m") or 0.0)
     duration_s = float(packet.get("duration_s") or 0.0)
@@ -1157,6 +1148,11 @@ def _evaluate_activity(packet, prior_override, preset_name):
     active_weeks_ratio = history_summary.get("active_weeks_ratio_6w")
     runs_6w = history_summary.get("runs_6w")
     rolling_mmp_vdot = history_summary.get("rolling_90d_best_mmp_vdot")
+    cs_vdot = history_summary.get("cs_vdot_90d")
+    if cs_vdot is None and history_summary.get("rolling_90d_mmp_gap_speed_m_s"):
+        cs_fit = fit_critical_speed(history_summary["rolling_90d_mmp_gap_speed_m_s"])
+        if cs_fit and cs_fit.get("cs_vdot") is not None:
+            cs_vdot = float(cs_fit["cs_vdot"])
     single_mmp_vdot = metrics.get("best_mmp_vdot") if subtype != "trail_run" else None
     days_since_last = int(history_summary.get("days_since_last_run") or 0)
     prior_runs = int(history_summary.get("prior_run_count") or (5 if prior else 0))
@@ -1179,7 +1175,8 @@ def _evaluate_activity(packet, prior_override, preset_name):
         obs_sd_aero = (7.5 if subtype == "road_run" else 11.0) * tread_sd_mult
 
     # 3b. Speed / Threshold evidence (driven by quality sessions + proven MMP/CS floor; easy runs do not drag down)
-    proven_vdot = max((v for v in (single_mmp_vdot, rolling_mmp_vdot) if v), default=None)
+    cs_anchor_vdot = cs_vdot if (var_cfg.get("use_cs") and cs_vdot is not None) else None
+    proven_vdot = max((v for v in (single_mmp_vdot, rolling_mmp_vdot, cs_anchor_vdot) if v), default=None)
     proven_speed_sc = vdot_to_ability_score(proven_vdot) if proven_vdot else None
     if subtype == "trail_run" or is_short_cooldown:
         ev_speed = None
@@ -1501,12 +1498,15 @@ def _evaluate_activity(packet, prior_override, preset_name):
         dims["consistency"],
         weekly_km=weekly_km,
         longest_km=longest_km,
+        variant=physiology_variant,
+        cs_vdot=cs_vdot,
     )
     trail_times = estimate_trail_times(
         trail_score,
         trail_breakdown,
         weekly_climb=weekly_climb,
         longest_itra_eq_km=longest_itra_eq_km,
+        variant=physiology_variant,
     )
     ai_review = _build_coach_review(
         run_type,
@@ -1771,6 +1771,7 @@ def score_local(prompt, config, schema):
     envelope = json.loads(prompt)
     data = envelope.get("data", envelope)
     preset_name = (config or {}).get("model") or "balanced_v1"
+    physiology_variant = (config or {}).get("physiology_variant") or DEFAULT_PHYSIOLOGY_VARIANT
 
     if schema is BaselineReportOutput:
         return _evaluate_baseline(data, preset_name)
@@ -1784,9 +1785,9 @@ def score_local(prompt, config, schema):
         carry_prior = None
         for entry in ordered:
             prior_arg = carry_prior if entry.get("carry_from") else entry.get("prior")
-            ev = _evaluate_activity(entry, prior_arg, preset_name)
+            ev = _evaluate_activity(entry, prior_arg, preset_name, physiology_variant=physiology_variant)
             carry_prior = ev.overall_scores_update.model_dump(by_alias=True)
             items.append({"activity_id": entry["activity_id"], "evaluation": ev})
         return WindowBatchEvaluationOutput.model_validate({"items": items})
 
-    return _evaluate_activity(data, None, preset_name)
+    return _evaluate_activity(data, None, preset_name, physiology_variant=physiology_variant)

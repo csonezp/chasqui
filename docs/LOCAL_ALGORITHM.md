@@ -1,12 +1,14 @@
-# Chasqui 本地运动生理评分算法详解（`local_algo` v2）
+# Chasqui 本地运动生理评分算法详解（`local_algo` v2.4+）
 
-> 本文档说明 Chasqui 内置离线评分引擎（`local_algo`）及底层 FIT 信号校准与特征提取流水线的数学模型、工程边界与设计取舍。
+> 本文档说明 Chasqui 内置离线评分引擎（`local_algo`）及底层 FIT 信号校准、解耦生理底层（`physiology.py`）与特征提取流水线的数学模型、版本演进与工程边界。
+> 多公开数据集（Vickers 2016 / CMU TRAP 2018 / UCSD FitRec）跨版本留出验证详见 [算法对比评测报告（v1.9 → v2.4+）](ALGORITHM_BENCHMARK_REPORT.md)。
 >
 > 涉及核心模块：
 > - 解析层：[src/chasqui/fit/parser.py](../src/chasqui/fit/parser.py)
 > - 校准层：[src/chasqui/fit/calibration.py](../src/chasqui/fit/calibration.py)（`CALIBRATION_VERSION = "2.0"`）
 > - 特征层：[src/chasqui/fit/features.py](../src/chasqui/fit/features.py)
-> - 评分层：[src/chasqui/ai/local_algo.py](../src/chasqui/ai/local_algo.py)
+> - **生理底层（Layer 1）**：[src/chasqui/ai/physiology.py](../src/chasqui/ai/physiology.py)（默认 `v2.4+` 混合最优引擎）
+> - **评分映射层（Layer 2）**：[src/chasqui/ai/local_algo.py](../src/chasqui/ai/local_algo.py)
 > - 引擎与护栏：[src/chasqui/scoring/engine.py](../src/chasqui/scoring/engine.py)
 
 ---
@@ -22,9 +24,10 @@ flowchart TD
     A["原始 FIT 文件"] --> B["parser.py<br/>1Hz 时序 / 双路 HR / 计圈 / 课表 / RPE"]
     B --> C["calibration.py (v2.0)<br/>距离对齐 / GPS与海拔平滑 / Strava GAP / 双路HR融合与动力学清洗"]
     C --> D["features.py<br/>稳态段 VO2max / 同负荷心率漂移 / MMP / TRIMP / 结构化计圈块"]
-    D --> E["engine.py<br/>构建历史上下文（6周跑量·最长距·间隔天数·90天MMP·单调性）"]
-    E --> F["local_algo.py<br/>意图识别 → 五维独立证据 → 卡尔曼方差更新 → 越野专项 → 完赛预测"]
-    F --> G["guard() 护栏<br/>单次变动限幅 / 预设权重自洽 / 恢复跑保护 / AI 偏离约束"]
+    D --> E["engine.py<br/>构建历史上下文（6周跑量·最长距·间隔天数·90天MMP包络与CS/D'·单调性）"]
+    E --> F["local_algo.py (Layer 2)<br/>意图识别 → 双五维独立证据 → 卡尔曼方差更新 → 越野专项"]
+    F --> P["physiology.py (Layer 1 · 默认 v2.4+)<br/>90d CS/D' 融合 → 分距路跑集成 & TRAP/Emig-ITRA 越野预测"]
+    P --> G["guard() 护栏<br/>单次变动限幅 / 预设权重自洽 / 恢复跑保护 / AI 偏离约束"]
 ```
 
 ---
@@ -96,7 +99,7 @@ $$\min_{a, b, c} \sum_i \big(H_i - a - b E_i - c t_i\big)^2 + \lambda (b - b_0)^
 
 ### 4.5 单次 MMP、功率清洗、结构化块与训练负荷
 - **跑步功率去零值**：计算均功率与标准化功率（NP）时过滤徒步零功率采样（`power <= 20 W`），避免越野徒步拉垮功率均值。
-- **单次 MMP 曲线**：提取 `180s / 300s / 600s / 1200s / 1800s / 2700s` 的最佳滚动 GAP 速度（`mmp_gap_speed_m_s`）与功率（`mmp_power_w`），取 `≥ 300s` 段最高 Daniels VDOT 为 `best_mmp_vdot`（用于 90 天速度下界）。
+- **单次 MMP 曲线与 90 天 Critical Speed（`CS / D'`）**：单次活动提取 `180s / 300s / 600s / 1200s / 1800s / 2700s` 的最佳滚动 GAP 速度（`mmp_gap_speed_m_s`）与功率（`mmp_power_w`），取 `≥ 300s` 段最高 Daniels VDOT 为 `best_mmp_vdot`。`engine.py` 在构造每次评分上下文时，跨近 90 天非越野活动聚合各时长最大 GAP 速度包络 `rolling_90d_mmp_gap_speed_m_s`，调用 `physiology.fit_critical_speed()` 拟合 2 参数双曲线临界速度模型 $d(t) = \text{CS}\cdot t + D'$（要求至少 3 个有效窗、跨度 ≥ 300 s、生理边界 $\text{CS} \in [1.8, 6.2]\text{ m/s}$、$D' \in [30, 480]\text{ m}$ 且 $R^2 \ge 0.96$），产出 `cs_vdot_90d`、`cs_m_s_90d`、`d_prime_m_90d` 注入评分上下文。
 - **结构化计圈块（`workout_blocks`）**：合并相邻同 `intensity` 计圈，保留各阶段时长、距离、均心率与均速。
 - **训练负荷优先级**：补全心率（`hr or hr_filled`）计算的 **Banister 指数 TRIMP** > 功率 **rTSS** > Edwards 区间负荷；引擎同步计算 14 天 **Foster 训练单调性**（日均负荷 / 日负荷标准差），将存在统计耦合争议的 ACWR（Impellizzeri 2020）降级为辅助展示。
 
@@ -135,7 +138,7 @@ $$\min_{a, b, c} \sum_i \big(H_i - a - b E_i - c t_i\big)^2 + \lambda (b - b_0)^
 | 维度 | 独立证据来源 | 观测方差 / 隔离策略 |
 | --- | --- | --- |
 | **有氧效率** | 稳态段 VDOT 映射分 + 长于 30 min 漂移修正 | 随 `steady_state_vdot_sd` 动态缩放；跑步机放大 1.8×；**技术越野与短冷身不更新（$r=\infty$）** |
-| **速度与阈值** | 质量课表现 + 近 90 天最佳 MMP VDOT 下界 | 比赛/阈值/间歇高权重；轻松跑仅在突破速度下界时上调，否则极高方差（不拖累速度）；**越野与冷身不更新** |
+| **速度与阈值** | 质量课表现 + 近 90 天最佳 MMP VDOT + `v2.4`/`v2.4+` 的 90 天 `CS/D'` 锚点下界 | 比赛/阈值/间歇高权重；轻松跑仅在突破速度下界时上调，否则极高方差（不拖累速度）；**越野与冷身不更新** |
 | **耐力** | 有氧底座（45%）+ 近 6 周周跑量（30%）+ 最长单次（25%）+ ≥45 min 抗漂移奖励 | ≥14 km 或 ≥75 min 长距离高置信度；冷启动前 4 次平滑收缩至单次距离证据，防止首跑按 6 周分母被误杀 |
 | **跑姿经济** | 有氧底座（45%）+ 速度归一化跑姿分（55%） | 仅在非越野且均速 ≥ 2.2 m/s 的主动跑更新 |
 | **训练规律** | 近 6 周跑次频率（55%）+ 活跃周占比（45%）− 高单调性惩罚 | 标尺对齐（周跑 3–4 次约 76–82 分，6 次以上 90+）；冷启动平滑 |
@@ -159,13 +162,39 @@ $$\min_{a, b, c} \sum_i \big(H_i - a - b E_i - c t_i\big)^2 + \lambda (b - b_0)^
 
 非越野日保持越野专项四维稳定不衰减，优质越野恢复跑同样享有与路跑对等的 `trail_delta ≥ 0` 保护；双方对称输出 `road_confidence` 与 `trail_confidence`（按近 90 天各自有效样本数 `≥4 high / ≥2 medium / <2 low`）。
 
-### 5.6 双轨完赛预测（路跑 5K–全马 & 越野 ITRA 20K–100K）
-- **路跑完赛参考（`estimated_race_times`）**：
-  - **5K 生理锚点**：从更新后的 `aerobic_efficiency`（55%）与 `speed`（45%）反查生理 VDOT（避免混入规律性/经济性权重），通过二分法反解 Daniels-Gilbert 方程得到 5K 基准时间；
-  - **半马 / 全马准备度衰减**（参考 Smyth & Muniz-Pumares 2020；Vickers & Vertosick 2016）：结合近 6 周周跑量与最长单次计算准备度，低于 `1.0` 时施加递增经验衰减倍率，区间宽度随 `consistency` 动态收窄。
-- **越野完赛参考（`estimated_trail_times`）**：
-  - 按 ITRA 常见等强规格输出 4 档完赛区间：**`20K/+1000m`（30 km-eq）**、**`30K/+1500m`（45 km-eq）**、**`50K/+2500m`（75 km-eq）**、**`100K/+5000m`（150 km-eq）**；
-  - 以越野五维综合实力映射基准等强配速，结合 `climbing` / `downhill_control` 地形修正、以及近 6 周周跑量/周爬升与最长单次 ITRA 等强距离计算山地耐力准备度衰减，区间宽度随 `trail_confidence` 动态收窄。
+### 5.6 两层解耦的生理底层与双轨完赛预测（`physiology.py` · 默认 `v2.4+`）
+
+为避免在 0–100 综合分逻辑中闭门硬调经验系数，Chasqui 将纯运动生理完赛推算抽离为可插拔的 **Layer 1 生理底层**（`src/chasqui/ai/physiology.py`），并在 `local_algo.py` 中通过 `PHYSIOLOGY_VARIANTS` 统一注册与调度。
+
+#### 当前默认引擎：`v2.4+` 混合最优引擎
+
+在三套公开数据集（Vickers 2016、CMU TRAP ITRA 2018、UCSD FitRec）严格留出验证后，当前默认启用 **`v2.4+`**（`DEFAULT_PHYSIOLOGY_VARIANT = "v2.4+"`）：
+
+1. **90 天 Critical Speed（`CS / D'`）生理锚点融合**：
+   - 先从更新后的 `aerobic_efficiency`（55%）与 `speed`（45%）反查生理跑力 `base_vdot`；
+   - 当近 90 天可穿戴 MMP 包络成功拟合高置信度临界速度（$R^2 \ge 0.96$）时，以 `eff_vdot = 0.75 * base_vdot + 0.25 * cs_vdot` 融合有氧锚点（同时强化速度维保底），在日常轻松跑占比高的真实设备序列上显著消除稳态心率估测的轻微保守偏差。
+2. **路跑分距混合集成（`predict_road_hybrid_v24_plus`）**：
+   - **短中距（5K / 10K / 半马）**：`55% v2.0 标定 Daniels + 45% v2.2 Runalyze Shape`（兼得 VDOT 自适应目标跑量，且规避纯 Emig 对数模型在 `10K→HM` 偏保守的问题）；
+   - **全马（42.195 km）**：`30% v2.0 + 30% v2.2 Runalyze Shape + 25% v2.1 Emig-Peltonen + 15% v2.3 Vickers-Smyth`（综合各模型在低跑量 `<40 km/w`、严肃跑者 `40–80+ km/w` 与 3:15–4:45 全成绩段的优势）；
+   - **校准区间半宽**：路跑基准半宽 `5K ±2.4% / 10K ±3.0% / 半马 ±4.2% / 全马 ±5.5%`，再按 `consistency` 动态缩放 `0.82–1.18×`（留出集实际命中率约 54%–65%）。
+3. **越野超马混合集成（`predict_trail_hybrid_v24_plus`）**：
+   - 按 ITRA 常见等强规格输出 4 档完赛区间：**`20K/+1000m`（30 km-eq）**、**`30K/+1500m`（45 km-eq）**、**`50K/+2500m`（75 km-eq）**、**`100K/+5000m`（150 km-eq）**；
+   - 采用 **`55% v2.3 TRAP 两段式超马曲线 + 45% v2.1 Emig-ITRA 对数衰减`**，既刻画白天亚超马（≤75 km-eq）与过夜超马（75→150 km-eq）的两段式掉速拐点，又保留随在途时长自然增长的对数耐力衰减；实测衰减倍率 `1.062x / 1.125x / 1.363x` 与 TRAP 3.2 万条真实 ITRA 中位数（`1.065x / 1.119x / 1.367x`）误差均在 `0.006x` 以内；
+   - **校准区间半宽**：`20K ±8.5% / 30K ±9.5% / 50K ±11.0% / 100K ±13.0%`（留出集实际命中率约 51%–62%）。
+
+#### 全版本生理底层实现对照（`v1.9` → `v2.4+`）
+
+| 版本标识 | 路跑核心模型 | 越野核心模型 | 90d CS/D' | 定位与特点 |
+| --- | --- | --- | :---: | --- |
+| `v1.9`（历史归档） | Daniels × 线性准备度惩罚（低跑量重罚） | 42K 基准 Riegel × 固定保守乘子 | 否 | 重构前旧版，存在 `<40 km/w` 过罚、50K 偏慢与区间过窄问题 |
+| `v2.0` | Daniels × 亚线性幂次惩罚（固定 70 km/w 满额） | 30 km-eq 锚点 × TRAP 实测倍率表 | 否 | 最简稳健基线，留出全马均 MAPE 5.35% |
+| `v2.1` | Emig-Peltonen（*Nature Comms* 2020）对数方程 $v(t)=v_c(1-\gamma_l\ln(t/t_c))$ | 对数方程延拓 ITRA + 过夜系数 | 否 | 严肃大众跑者（40–80+ km/w）与 100K 偏差最优；`10K→HM` 略保守 |
+| `v2.2` | Runalyze 风格 VDOT 自适应目标跑量 + `2/3量+1/3长` Shape | `2/3爬升+1/3最长ITRA` Climb Shape 驱动幂律 | 否 | `5K→10K/HM` 与主流 `3:15–4:00` 全马最优 |
+| `v2.3` | Vickers-Smyth 速度×跑量双因素动态 Riegel + Daniels 混合 | TRAP 昼（≤75）/ 夜（75→150）两段式超马 | 否 | 越野单模型最优、`HM→FM` 自洽换算最优、低跑量/慢跑者最稳 |
+| `v2.4` | 90d `CS/D'` 融合 + `v2.1/v2.2/v2.3` 全距三模型集成 | `v2.3/v2.1/v2.2` 三模型集成 | **是** | 可穿戴实测 5K/10K 误差大幅下降；`10K→HM` 略受 `v2.1` 拖累 |
+| **`v2.4+`（默认）** | **90d `CS/D'` 融合 + 短中距(`v2.0/v2.2`) + 全马四模型集成** | **`v2.3` TRAP 两段(55%) + `v2.1` Emig-ITRA(45%)** | **是** | **全场景帕累托最优：路跑/越野/可穿戴三项均居前列且无短板** |
+
+> 完整留出验证指标、按周跑量/成绩段分层表现与复现命令请查阅 [ALGORITHM_BENCHMARK_REPORT.md](ALGORITHM_BENCHMARK_REPORT.md)。
 
 ---
 
@@ -181,7 +210,7 @@ $$\min_{a, b, c} \sum_i \big(H_i - a - b E_i - c t_i\big)^2 + \lambda (b - b_0)^
 
 以下方向在架构上已预留数据入口，计划在后续版本按需迭代：
 1. **课表目标偏差与相对个人质量分**：解析 `workout_step` 具体配速/心率目标上下限及佳明 PacePro 目标（`msg 310`），叠加同类型近 $N$ 次历史 z-score，使质量分同时体现“相对计划”与“相对个人常态”。
-2. **90 天 CP/W′ 自研阈值功率**：利用已落库的单次 `mmp_power_w` 跨 90 天拟合有界临界功率（CP），自动识别并替代手表滞后的 FTP。
+2. **90 天 CP/W′ 自研阈值功率**：已对配速/GAP 侧上线 90 天 Critical Speed（`CS/D'`）；后续可复用同一双曲线框架对 `mmp_power_w` 拟合有界临界功率（CP），自动识别并替代手表滞后的 FTP。
 3. **个人 ECOR 纵向经济性趋势**：对比本人同配速段历史 `running_ecor_j_kg_m`（J/kg/m），把能耗经济性纳入 `running_economy` 维度。
 4. **长距离疲劳后 MMP 耐久性**：统计累计做功后半程 MMP 相对新鲜状态 MMP 的保留率，细化长距离耐力评估。
 5. **HRV / DFA-α1 有氧阈值追踪**：在用户手表开启 RR 间期（`hrv` 消息）记录后，通过 DFA-α1 ≈ 0.75 在日常轻松跑中无感追踪第一通气阈值（VT1）。
@@ -194,6 +223,10 @@ $$\min_{a, b, c} \sum_i \big(H_i - a - b E_i - c t_i\big)^2 + \lambda (b - b_0)^
 - Swain D.P., Leutholtz B.C. *Heart rate reserve is equivalent to %VO2 reserve, not to %VO2max*. MSSE, 1997; Cunha F.A. et al. *Sports Med*, 2011.
 - Firstbeat Technologies. *Automated Fitness Level (VO2max) Estimation with Heart Rate and Speed Data* (White Paper).
 - Strava Engineering. *An Improved Grade Adjusted Pace (GAP) Model*, 2017.
+- Emig T., Peltonen J. *Human running performance from real-world big data*. Nature Communications, 2020.
+- Runalyze. *Effective VO2max & Marathon Shape Methodology*. Runalyze Documentation.
+- Fogarty R. et al. (CMU TRAP). *Trail Running Analytics Platform — ITRA & UTMB 2018 Dataset*.
+- Ni J., Muhlstein L., McAuley J. *Modeling Heart Rate and Activity Data for Personalized Fitness Recommendation (FitRec / EndoMondo)*. WWW, 2019.
 - Smyth B., Muniz-Pumares D. *Calculation of Critical Speed from Raw Training Data in Recreational Marathon Runners*. MSSE, 2020.
 - Vickers A.J., Vertosick E.A. *An empirical study of race times in recreational endurance runners*. BMC Sports Sci Med Rehabil, 2016.
 - Maunder E. et al. *The importance of 'durability' in the physiological profiling of endurance athletes*. Sports Med, 2021; Jones A.M. *J Physiol*, 2024.

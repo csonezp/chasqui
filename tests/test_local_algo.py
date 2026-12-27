@@ -637,4 +637,130 @@ def test_pure_trail_cold_start_progression_and_downhill_control():
         guard(bad_rec, ov1, 2, road_count=0)
 
 
+def test_decoupled_physiology_variants_and_critical_speed():
+    from chasqui.ai.local_algo import DEFAULT_PHYSIOLOGY_VARIANT, PHYSIOLOGY_VARIANTS
+    from chasqui.ai.physiology import fit_critical_speed
+
+    assert DEFAULT_PHYSIOLOGY_VARIANT == "v2.4+"
+    assert DEFAULT_PHYSIOLOGY_VARIANT in PHYSIOLOGY_VARIANTS
+
+    # 1. Valid 2-parameter Critical Speed fit on synthetic hyperbolic MMP curve (CS=4.10 m/s, D'=210 m)
+    mmp = {str(t): round(4.10 + 210.0 / t, 4) for t in (180, 300, 600, 1200, 1800, 2700)}
+    cs_res = fit_critical_speed(mmp)
+    assert cs_res is not None
+    assert abs(cs_res["cs_m_s"] - 4.10) < 0.02
+    assert abs(cs_res["d_prime_m"] - 210.0) < 5.0
+    assert cs_res["r2"] >= 0.999 and cs_res["cs_vdot"] is not None
+
+    # Insufficient windows (<3) returns None cleanly
+    assert fit_critical_speed({"300": 4.5, "600": 4.2}) is None
+
+    # 2. All decoupled Layer-1 variants (v2.0..v2.4) execute cleanly through score_local + guard
+    #    and produce strictly monotonic race & trail finish intervals
+    pkt = {
+        "subtype": "road_run",
+        "distance_m": 12000.0,
+        "duration_s": 3420.0,
+        "metrics": {
+            "avg_pace_s_per_km": 285.0,
+            "avg_gap_s_per_km": 285.0,
+            "avg_hr": 158.0,
+            "max_hr": 170.0,
+            "hr_reserve_pct": 75.5,
+            "aerobic_decoupling_pct": 1.8,
+            "pace_cv": 0.032,
+            "effective_vdot": 49.5,
+        },
+        "prior": None,
+        "trail_count_90d": 2,
+        "road_count_90d": 8,
+        "recent_history_summary": {
+            "runs_6w": 18,
+            "prior_run_count": 17,
+            "weekly_km_6w": 55.0,
+            "longest_run_km_6w": 24.0,
+            "weekly_climb_6w": 900.0,
+            "longest_itra_eq_km_6w": 36.0,
+            "active_weeks_ratio_6w": 1.0,
+            "rolling_90d_mmp_gap_speed_m_s": mmp,
+        },
+    }
+
+    def _mid_sec(iv_str: str) -> float:
+        lo_s, hi_s = iv_str.split(" - ")
+
+        def _parse(tok: str) -> float:
+            if "h" in tok:
+                h, m = tok.split("h")
+                return int(h) * 3600 + int(m.rstrip("m")) * 60
+            parts = [int(x) for x in tok.split(":")]
+            return parts[0] * 3600 + parts[1] * 60 + parts[2] if len(parts) == 3 else parts[0] * 60 + parts[1]
+
+        return 0.5 * (_parse(lo_s) + _parse(hi_s))
+
+    for ver in PHYSIOLOGY_VARIANTS:
+        ev = score_local(
+            dump({"data": pkt}),
+            {"model": "balanced_v1", "physiology_variant": ver},
+            SingleEvaluationOutput,
+        )
+        chk = guard(
+            ev,
+            None,
+            2,
+            road_count=8,
+            road_weights=PRESETS["balanced_v1"]["road_weights"],
+            trail_weights=PRESETS["balanced_v1"]["trail_weights"],
+        )
+        rt = chk["overall_scores_update"]["estimated_race_times"]
+        tt = chk["overall_scores_update"]["estimated_trail_times"]
+        assert _mid_sec(rt["5k"]) < _mid_sec(rt["10k"]) < _mid_sec(rt["half_marathon"]) < _mid_sec(rt["marathon"])
+        assert _mid_sec(tt["20k"]) < _mid_sec(tt["30k"]) < _mid_sec(tt["50k"]) < _mid_sec(tt["100k"])
+
+
+def test_engine_injects_90d_rolling_mmp_and_critical_speed(store, tmp_path):
+    import json
+
+    store.update("ai", {"active": "local_algo"})
+    seed(store, tmp_path, 3)
+
+    # Inject valid hyperbolic MMP curves into seeded activities' metrics_json
+    mmp_a = {"180": 4.95, "300": 4.65, "600": 4.35, "1200": 4.18}
+    mmp_b = {"300": 4.70, "600": 4.40, "1200": 4.22, "1800": 4.15, "2700": 4.10}
+    rows = store.rows("SELECT activity_id, calibration_version, metrics_json FROM activity_metrics WHERE is_current=1")
+    with store.write() as conn:
+        for idx, row in enumerate(rows):
+            m = json.loads(row["metrics_json"])
+            m["mmp_gap_speed_m_s"] = mmp_a if idx == 0 else mmp_b
+            conn.execute(
+                "UPDATE activity_metrics SET metrics_json=? WHERE activity_id=? AND calibration_version=?",
+                (dump(m), row["activity_id"], row["calibration_version"]),
+            )
+
+    captured_summaries = []
+    real_executor = Executor(store)
+    orig_call = real_executor.call
+
+    def spy_call(provider, cfg, prompt, schema, context=None):
+        data = json.loads(prompt).get("data", {})
+        if "recent_history_summary" in data:
+            captured_summaries.append(data["recent_history_summary"])
+        return orig_call(provider, cfg, prompt, schema, context=context)
+
+    real_executor.call = spy_call
+    manager = TaskManager(store, None, None, Engine(store, real_executor))
+    task_id = manager.submit("full_replay", {"granularity": "per_item"})["task_id"]
+    manager.engine.score(Context(manager, task_id), "full_replay", None, {"granularity": "per_item"})
+
+    assert len(captured_summaries) == 3
+    last_summary = captured_summaries[-1]
+    assert last_summary["rolling_90d_mmp_gap_speed_m_s"]["180"] == 4.95
+    assert last_summary["rolling_90d_mmp_gap_speed_m_s"]["2700"] == 4.10
+    assert last_summary["cs_vdot_90d"] is not None and last_summary["cs_vdot_90d"] > 45.0
+    assert last_summary["cs_m_s_90d"] is not None and 3.8 <= last_summary["cs_m_s_90d"] <= 4.3
+    assert last_summary["d_prime_m_90d"] is not None and 50.0 <= last_summary["d_prime_m_90d"] <= 350.0
+
+
+
+
 

@@ -23,7 +23,7 @@
   - **纯离线零外部请求 GPS 染色轨迹**（支持按配速/心率/功率/海拔着色、整公里标记、与曲线双向悬停联动）；在线地图底图（OpenStreetMap / 高德）默认关闭，需经隐私告知确认后按视口加载。
   - 完整公里与 `<980m` 尾段隔离的 Splits 明细（含 GAP、均步频、爬升/下降、均功率）、已发布评分版本并排对比、级联重评影响条数预检。
 - **5 引擎热切换与「本地算法基线协同」**：
-  - 除 `antigravity`、`traecli`、`codex`、`llm_api` 外，内置 `local_algo` 离线专业运动算法引擎（Daniels VDOT / Firstbeat 式稳态 VO2max / Strava 经验 GAP / 同负荷心率漂移 / 卡尔曼方差更新 / Coggan 功率 / Banister TRIMP / Seiler 80/20），零凭据、零费用即可全链路运行。
+  - 除 `antigravity`、`traecli`、`codex`、`llm_api` 外，内置 `local_algo` 离线专业运动算法引擎（两层解耦 `physiology.py` `v2.4+` 混合最优底层：90 天 Critical Speed `CS/D'` 融合 + Daniels/Emig-Peltonen/Runalyze Shape/Vickers-Smyth 分距路跑集成 + TRAP/Emig-ITRA 越野超马 + Firstbeat 式稳态 VO2max / Strava GAP / 同负荷心率漂移 / 卡尔曼方差更新 / Banister TRIMP / Seiler 80/20），零凭据、零费用即可全链路运行。
   - **3 种 AI 评分协同方式（系统设置 → AI 可切换）**：
     1. **本地算法基线协同（默认推荐）**：先由 `local_algo` 生成完整生理基线（VDOT/五维/完赛预测/质量分）注入给 AI，并由代码护栏限制有界偏离与五维加权自洽，兼顾稳固标尺与 AI 语境理解；
     2. **纯本地打分 + AI 评语**：全部数值分数与完赛预测 100% 锁定本地确定性算法（换模型零漂移、显著省 Token），AI 专注撰写私教复盘与跨次洞察；
@@ -132,4 +132,4 @@ Chasqui 面向个人本机或受限局域网/Tailscale 使用，**切勿无密�
 (cd web && PLAYWRIGHT_CHANNEL=chrome npm run test:e2e)
 ```
 
-服务启动后可访问 `/docs` 查看完整 OpenAPI 契约。产品与实施文档见 [PRD](docs/PRD.md)、[本地评分算法详解](docs/LOCAL_ALGORITHM.md)、[Phase 1 计划](docs/plan1.md)、[Phase 2 计划](docs/plan2.md) 与 [MVP 验收清单](docs/MVP_ACCEPTANCE.md)。
+服务启动后可访问 `/docs` 查看完整 OpenAPI 契约。产品与实施文档见 [PRD](docs/PRD.md)、[本地评分算法详解](docs/LOCAL_ALGORITHM.md)、[算法多版本离线评测报告](docs/ALGORITHM_BENCHMARK_REPORT.md)、[Phase 1 计划](docs/plan1.md)、[Phase 2 计划](docs/plan2.md) 与 [MVP 验收清单](docs/MVP_ACCEPTANCE.md)。

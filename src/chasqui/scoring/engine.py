@@ -8,7 +8,8 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from chasqui.ai.call_log import call_context
-from chasqui.ai.local_algo import PRESETS, score_local
+from chasqui.ai.local_algo import DEFAULT_PHYSIOLOGY_VARIANT, PRESETS, score_local
+from chasqui.ai.physiology import fit_critical_speed
 from chasqui.ai.providers import BASE_PROMPT
 from chasqui.ai.schemas import (
     BaselineReportOutput,
@@ -274,6 +275,7 @@ class Engine:
             json_extract(m.metrics_json,'$.efficiency_factor') efficiency_factor,
             json_extract(m.metrics_json,'$.aerobic_decoupling_pct') aerobic_decoupling_pct,
             json_extract(m.metrics_json,'$.best_mmp_vdot') best_mmp_vdot,
+            json_extract(m.metrics_json,'$.mmp_gap_speed_m_s') mmp_gap_speed_m_s,
             e.output_json previous_output FROM activities a JOIN activity_metrics m USING(activity_id)
             LEFT JOIN activity_evaluations e ON e.activity_id=a.activity_id AND e.is_current=1
             WHERE m.is_current=1 AND a.status NOT IN ('ignored_short','conflict','error') ORDER BY {ORDER}""")
@@ -290,7 +292,9 @@ class Engine:
             "coach": ai["coach"],
             "prompt": ai["prompt"],
             "recalibrate": params.get("recalibrate_fit", False),
-            "prompt_hash": digest([BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model]),
+            "prompt_hash": digest(
+                [BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model, DEFAULT_PHYSIOLOGY_VARIANT]
+            ),
             "version": CALIBRATION_VERSION,
             "window_size": params.get("window_size", 5),
         }
@@ -321,6 +325,11 @@ class Engine:
                     "best_mmp_vdot",
                 )
             }
+            item["mmp_gap_speed_m_s"] = (
+                json.loads(row["mmp_gap_speed_m_s"])
+                if isinstance(row["mmp_gap_speed_m_s"], str)
+                else row["mmp_gap_speed_m_s"]
+            )
             item["previous_output"] = json.loads(row["previous_output"]) if row["previous_output"] else None
             frozen.append(item)
         run_id = uuid4().hex
@@ -505,6 +514,7 @@ class Engine:
                 if config["recalibrate"]:
                     item["training_load"] = metrics["training_load"]
                     item["best_mmp_vdot"] = metrics.get("best_mmp_vdot")
+                    item["mmp_gap_speed_m_s"] = metrics.get("mmp_gap_speed_m_s")
                     loads = load_history(history)
                 day = date.fromisoformat(item["start_time_local"][:10])
                 prior = history[:pos]
@@ -529,6 +539,24 @@ class Engine:
                     for entry in window_90d
                     if entry["run_subtype"] != "trail_run" and entry.get("best_mmp_vdot")
                 ]
+                rolling_90d_mmp: dict[str, float] = {}
+                for entry in window_90d:
+                    if entry["run_subtype"] == "trail_run":
+                        continue
+                    raw_mmp = entry.get("mmp_gap_speed_m_s")
+                    if isinstance(raw_mmp, str):
+                        try:
+                            raw_mmp = json.loads(raw_mmp)
+                        except ValueError:
+                            raw_mmp = None
+                    if isinstance(raw_mmp, dict):
+                        for dur_k, spd_v in raw_mmp.items():
+                            if spd_v is None:
+                                continue
+                            fval = float(spd_v)
+                            if dur_k not in rolling_90d_mmp or fval > rolling_90d_mmp[dur_k]:
+                                rolling_90d_mmp[dur_k] = fval
+                cs_fit_90d = fit_critical_speed(rolling_90d_mmp) if rolling_90d_mmp else None
                 since_6w = (day - timedelta(days=41)).isoformat()
                 window_6w = [
                     entry for entry in history[: pos + 1] if entry["start_time_local"][:10] >= since_6w
@@ -583,6 +611,10 @@ class Engine:
                     ),
                     "active_weeks_ratio_6w": round(min(1.0, len(active_weeks) / 6.0), 2),
                     "rolling_90d_best_mmp_vdot": round(max(mmp_90d_vals), 2) if mmp_90d_vals else None,
+                    "rolling_90d_mmp_gap_speed_m_s": rolling_90d_mmp or None,
+                    "cs_vdot_90d": cs_fit_90d["cs_vdot"] if cs_fit_90d else None,
+                    "cs_m_s_90d": cs_fit_90d["cs_m_s"] if cs_fit_90d else None,
+                    "d_prime_m_90d": cs_fit_90d["d_prime_m"] if cs_fit_90d else None,
                     "training_monotony_14d": monotony_14d,
                     "acwr": round(atl_v / ctl_v, 2)
                     if atl_v is not None and ctl_v is not None and ctl_v >= 5

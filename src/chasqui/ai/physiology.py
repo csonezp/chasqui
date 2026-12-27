@@ -1,0 +1,592 @@
+"""Decoupled sports-science physiological core for Chasqui.
+
+Separates published endurance & trail physiological models (Layer 1) from
+Chasqui's 0-100 ability score mapping, Kalman evolution, and coaching text (Layer 2).
+
+Included peer-reviewed / industry-standard models:
+  Road:
+    - Daniels & Gilbert (1979 / 2014): VO2 kinetics & VDOT race-time solver
+    - Emig & Peltonen (Nature Communications, 2020): dual-parameter aerobic power + logarithmic endurance decay
+    - Runalyze Effective VO2max + Marathon Shape: convex volume/long-run readiness scaling
+    - Vickers & Vertosick (BMC, 2016) / Smyth (MSSE, 2020): recreational volume-adjusted marathon conversion
+    - 2-Parameter Critical Speed (CS / D') from longitudinal MMP curves (GoldenCheetah / intervals.icu)
+  Trail:
+    - ITRA Effort-Distance (km + D+/100) & piecewise ultra fatigue curves (TRAP / ITRA 2018)
+    - Emig-Peltonen logarithmic endurance extended to mountain ITRA effort-distance
+    - Runalyze-style Climb Shape mountain readiness model
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+
+from chasqui.fit.features import (
+    estimate_vdot,
+    sustainable_vo2_fraction,
+    vo2_from_speed_m_per_min,
+)
+
+# ---------------------------------------------------------------------------
+# Fundamental conversions & Daniels-Gilbert (1979/2014) solver
+# ---------------------------------------------------------------------------
+
+
+def clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
+    return max(low, min(high, value))
+
+
+def ability_to_vdot(score: float) -> float:
+    """Inverse of vdot_to_ability_score piecewise-linear curve."""
+    knots = (
+        (5.0, 15.0),
+        (20.0, 25.0),
+        (40.0, 35.0),
+        (60.0, 45.0),
+        (70.0, 50.0),
+        (80.0, 55.0),
+        (90.0, 62.0),
+        (98.0, 72.0),
+        (100.0, 85.0),
+    )
+    if score <= knots[0][0]:
+        return knots[0][1]
+    for (x0, y0), (x1, y1) in itertools.pairwise(knots):
+        if score <= x1:
+            t = (score - x0) / (x1 - x0)
+            return y0 + t * (y1 - y0)
+    return 85.0
+
+
+def solve_daniels_race_seconds(vdot: float, distance_m: float) -> float:
+    """Solve VO2(distance_m / t) = vdot * F(t) via bisection for finish time in seconds."""
+    vdot = clamp(vdot, 18.0, 85.0)
+    low_min = distance_m / 450.0
+    high_min = distance_m / 65.0
+    for _ in range(42):
+        mid = 0.5 * (low_min + high_min)
+        vel = distance_m / mid
+        req = vo2_from_speed_m_per_min(vel) / sustainable_vo2_fraction(mid)
+        if req > vdot:
+            low_min = mid
+        else:
+            high_min = mid
+    return 0.5 * (low_min + high_min) * 60.0
+
+
+def daniels_speed_at_duration(vdot: float, duration_s: float) -> float:
+    """Maximal sustainable speed (m/s) predicted by Daniels-Gilbert for duration_s."""
+    minutes = max(1.0, duration_s / 60.0)
+    target_vo2 = clamp(vdot, 18.0, 85.0) * sustainable_vo2_fraction(minutes)
+    # Invert quadratic: 0.000104 v^2 + 0.182258 v - (target_vo2 + 4.60) = 0
+    a = 0.000104
+    b = 0.182258
+    c = -(target_vo2 + 4.60)
+    disc = max(0.0, b * b - 4.0 * a * c)
+    vel_m_per_min = (-b + math.sqrt(disc)) / (2.0 * a)
+    return max(1.2, vel_m_per_min / 60.0)
+
+
+# ---------------------------------------------------------------------------
+# 2-Parameter Critical Speed (CS / D') from longitudinal MMP curve
+# ---------------------------------------------------------------------------
+
+
+def fit_critical_speed(mmp_speed_by_s: dict[str | int, float]) -> dict | None:
+    """Fit linear distance-time Critical Speed model: d(t) = CS * t + D'.
+
+    Requires >= 3 valid maximal mean GAP speed windows spanning >= 300s range
+    (typically 180s, 300s, 600s, 1200s, 1800s, 2700s).
+    """
+    pts: list[tuple[float, float]] = []
+    for raw_t, spd in (mmp_speed_by_s or {}).items():
+        try:
+            t_s = float(raw_t)
+            v = float(spd)
+        except (TypeError, ValueError):
+            continue
+        if 180.0 <= t_s <= 3600.0 and 1.6 <= v <= 7.0:
+            pts.append((t_s, v * t_s))
+    if len(pts) < 3:
+        return None
+    pts.sort()
+    if pts[-1][0] - pts[0][0] < 300.0:
+        return None
+
+    # Enforce monotonic envelope on distance and decreasing speed (reject noisy submax shorter windows)
+    cleaned: list[tuple[float, float]] = []
+    for t_s, dist in pts:
+        if cleaned and dist <= cleaned[-1][1]:
+            continue
+        cleaned.append((t_s, dist))
+    if len(cleaned) < 3:
+        return None
+
+    n = float(len(cleaned))
+    mt = sum(t for t, _ in cleaned) / n
+    md = sum(d for _, d in cleaned) / n
+    s_tt = sum((t - mt) ** 2 for t, _ in cleaned)
+    if s_tt <= 1e-6:
+        return None
+    cs = sum((t - mt) * (d - md) for t, d in cleaned) / s_tt
+    d_prime = md - cs * mt
+
+    # Physiological sanity bounds (Jones et al. 2019: CS 1.8..6.2 m/s, D' 40..450 m)
+    if not (1.8 <= cs <= 6.2 and 30.0 <= d_prime <= 480.0):
+        return None
+    ss_tot = sum((d - md) ** 2 for _, d in cleaned)
+    ss_res = sum((d - (cs * t + d_prime)) ** 2 for t, d in cleaned)
+    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 1e-6 else 0.0
+    if r2 < 0.96:
+        return None
+
+    # CS approximates ~35-45 min threshold speed -> convert 40 min @ CS to VDOT anchor
+    cs_vdot = estimate_vdot(cs * 2400.0, 2400.0)
+    return {
+        "cs_m_s": round(cs, 3),
+        "d_prime_m": round(d_prime, 1),
+        "r2": round(r2, 4),
+        "cs_vdot": round(cs_vdot, 2) if cs_vdot is not None else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Road Race Prediction Models (Midpoint Finish Seconds: 5k / 10k / HM / FM)
+# ---------------------------------------------------------------------------
+
+
+def _road_readiness(
+    weekly_km: float | None,
+    longest_km: float | None,
+    endurance_score: float,
+) -> tuple[float, float]:
+    """Compute half-marathon and marathon readiness ratios in [0.25, 1.05]."""
+    if weekly_km is not None and longest_km is not None and (weekly_km > 0 or longest_km > 0):
+        hm_r = clamp(
+            0.55 * clamp(weekly_km / 45.0, 0.30, 1.05) + 0.45 * clamp(longest_km / 20.0, 0.30, 1.05),
+            0.30,
+            1.05,
+        )
+        fm_r = clamp(
+            0.55 * clamp(weekly_km / 70.0, 0.25, 1.05) + 0.45 * clamp(longest_km / 30.0, 0.25, 1.05),
+            0.25,
+            1.05,
+        )
+    elif weekly_km is not None and weekly_km > 0:
+        hm_r = clamp(weekly_km / 45.0, 0.30, 1.05)
+        fm_r = clamp(weekly_km / 70.0, 0.25, 1.05)
+    else:
+        hm_r = clamp(0.35 + (endurance_score / 100.0) * 0.70, 0.35, 1.02)
+        fm_r = clamp(0.28 + (endurance_score / 100.0) * 0.72, 0.28, 1.02)
+    return hm_r, fm_r
+
+
+def predict_road_chasqui_v2(
+    base_vdot: float,
+    *,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    endurance_score: float = 65.0,
+) -> dict[str, float]:
+    """Calibrated Chasqui v2.0 road durability model (benchmarked on Vickers 2016)."""
+    hm_r, fm_r = _road_readiness(weekly_km, longest_km, endurance_score)
+    # Sublinear (sqrt) penalty at low readiness prevents extreme >20 min over-penalty for <40 km/w runners
+    hm_deficit = max(0.0, 1.0 - hm_r)
+    fm_deficit = max(0.0, 1.0 - fm_r)
+    decay_mult = {
+        "5k": 1.000,
+        "10k": 1.004 + hm_deficit * 0.020,
+        "half_marathon": 1.008 + (hm_deficit**0.90) * 0.062,
+        "marathon": 1.040 + (fm_deficit**0.85) * 0.135,
+    }
+    return {
+        "5k": solve_daniels_race_seconds(base_vdot, 5000.0) * decay_mult["5k"],
+        "10k": solve_daniels_race_seconds(base_vdot, 10000.0) * decay_mult["10k"],
+        "half_marathon": solve_daniels_race_seconds(base_vdot, 21097.5) * decay_mult["half_marathon"],
+        "marathon": solve_daniels_race_seconds(base_vdot, 42195.0) * decay_mult["marathon"],
+    }
+
+
+def solve_emig_peltonen_seconds(v_c: float, gamma_l: float, distance_m: float, t_c_s: float = 360.0) -> float:
+    """Solve Emig & Peltonen (Nature Communications, 2020) power-duration equation for t > t_c.
+
+    v(t) = v_c * (1 - gamma_l * ln(t / t_c)), solving d(t) = v(t) * t = distance_m via bisection.
+    Since d(t) is strictly increasing on [t_c, t_peak] where t_peak = t_c * exp(1/gamma_l - 1),
+    bisecting up to t_peak guarantees exact convergence without hitting an artificial ceiling.
+    """
+    gamma_l = clamp(gamma_l, 0.035, 0.115)
+    v_c = max(1.8, v_c)
+    low_s = max(t_c_s * 1.01, distance_m / (v_c * 1.05))
+    t_peak = t_c_s * math.exp((1.0 / gamma_l) - 1.0)
+    max_reachable = v_c * gamma_l * t_peak
+    if distance_m >= max_reachable * 0.995:
+        return distance_m / max(0.8, v_c * gamma_l)
+    high_s = max(low_s * 1.5, min(t_peak, distance_m / max(0.6, v_c * gamma_l)))
+    for _ in range(48):
+        mid = 0.5 * (low_s + high_s)
+        frac = max(gamma_l, 1.0 - gamma_l * math.log(mid / t_c_s))
+        pred_dist = v_c * frac * mid
+        if pred_dist < distance_m:
+            low_s = mid
+        else:
+            high_s = mid
+    return 0.5 * (low_s + high_s)
+
+
+def predict_road_emig_peltonen(
+    base_vdot: float,
+    *,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    endurance_score: float = 65.0,
+) -> dict[str, float]:
+    """v2.1: Emig & Peltonen (Nature Comms 2020) dual-parameter logarithmic endurance model.
+
+    Anchors v_c at t_c=6 min (vVO2max) from base_vdot, and maps training readiness to
+    Emig-Peltonen's logarithmic decay parameter gamma_l (0.056 well-trained -> 0.075 low-volume).
+    """
+    _, fm_r = _road_readiness(weekly_km, longest_km, endurance_score)
+    # Anchor v_c directly from Daniels 5K speed so 5K prediction matches base_vdot cleanly
+    t_5k = solve_daniels_race_seconds(base_vdot, 5000.0)
+    v_5k = 5000.0 / t_5k
+    # Emig-Peltonen (Nature Comms 2020) Table 1 / Fig. 2: E_l in [2.8, 5.5] => gamma_l = 0.1/ln(E_l) in [0.059, 0.088]
+    gamma_l = clamp(0.063 + max(0.0, 1.0 - fm_r) * 0.024 - max(0.0, fm_r - 1.0) * 0.03, 0.059, 0.088)
+    # Invert v_5k = v_c * (1 - gamma_l * ln(t_5k / 360)) so short-distance anchor is exact
+    denom = max(0.45, 1.0 - gamma_l * math.log(max(1.05, t_5k / 360.0)))
+    v_c = v_5k / denom
+
+    return {
+        "5k": t_5k,
+        "10k": solve_emig_peltonen_seconds(v_c, gamma_l, 10000.0),
+        "half_marathon": solve_emig_peltonen_seconds(v_c, gamma_l, 21097.5),
+        "marathon": solve_emig_peltonen_seconds(v_c, gamma_l, 42195.0),
+    }
+
+
+def predict_road_runalyze_shape(
+    base_vdot: float,
+    *,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    endurance_score: float = 65.0,
+) -> dict[str, float]:
+    """v2.2: Runalyze-inspired Marathon Shape model (2/3 weekly volume + 1/3 long-run shape).
+
+    Target weekly volume scales smoothly with runner VDOT (Runalyze uses ~50-95 km/w depending on VDOT),
+    and marathon/HM fatigue exponent shifts smoothly via Riegel conversion from 5K/10K physiological base.
+    """
+    # Runalyze target weekly km for 100% marathon shape scales modestly with VDOT (~55 km at VDOT 38 -> ~95 km at VDOT 62)
+    target_weekly_km = clamp(25.0 + base_vdot * 1.10, 48.0, 105.0)
+    target_long_km = 30.0
+    if weekly_km is not None and weekly_km > 0:
+        vol_comp = clamp(weekly_km / target_weekly_km, 0.20, 1.05)
+        long_comp = (
+            clamp(longest_km / target_long_km, 0.25, 1.05)
+            if longest_km is not None and longest_km > 0
+            else vol_comp
+        )
+        shape = clamp((2.0 / 3.0) * vol_comp + (1.0 / 3.0) * long_comp, 0.22, 1.05)
+    else:
+        shape = clamp(0.30 + (endurance_score / 100.0) * 0.70, 0.30, 1.02)
+
+    t_5k = solve_daniels_race_seconds(base_vdot, 5000.0)
+    t_10k_dan = solve_daniels_race_seconds(base_vdot, 10000.0)
+    t_hm_dan = solve_daniels_race_seconds(base_vdot, 21097.5)
+    t_fm_dan = solve_daniels_race_seconds(base_vdot, 42195.0)
+
+    # Smooth convex shape correction on top of Daniels (at shape=1.0, ~+3% marathon buffer; at shape=0.35, ~+13%)
+    deficit = max(0.0, 1.0 - shape)
+    return {
+        "5k": t_5k,
+        "10k": t_10k_dan * (1.003 + deficit * 0.022),
+        "half_marathon": t_hm_dan * (1.010 + deficit * 0.068),
+        "marathon": t_fm_dan * (1.035 + (deficit**1.05) * 0.155),
+    }
+
+
+def predict_road_vickers_smyth(
+    base_vdot: float,
+    *,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    endurance_score: float = 65.0,
+) -> dict[str, float]:
+    """v2.3: Vickers & Vertosick (2016) / Smyth (2020) empirical recreational conversion.
+
+    Incorporates Vickers' empirical finding that recreational fatigue scaling depends on
+    BOTH weekly volume (miles/week) AND baseline speed (faster runners degrade less per km).
+    """
+    t_5k = solve_daniels_race_seconds(base_vdot, 5000.0)
+    t_10k = solve_daniels_race_seconds(base_vdot, 10000.0)
+    t_hm = solve_daniels_race_seconds(base_vdot, 21097.5)
+    t_fm = solve_daniels_race_seconds(base_vdot, 42195.0)
+
+    # Effective weekly km (fallback to endurance-implied volume when missing)
+    w_km = weekly_km if (weekly_km is not None and weekly_km > 0) else (20.0 + endurance_score * 0.65)
+    # Published recreational Riegel exponent (Smyth & Muniz-Pumares MSSE 2020: mean ~1.077, trained ~1.066, low-vol ~1.115)
+    vol_norm = clamp((w_km - 25.0) / 65.0, 0.0, 1.15)
+    speed_bonus = clamp((base_vdot - 45.0) / 80.0, -0.012, 0.012)
+    exp_eff = clamp(1.115 - 0.044 * vol_norm - speed_bonus, 1.066, 1.122)
+
+    # Blend Daniels curvature (40%) with volume-calibrated Riegel scaling (60%)
+    hm_riegel = t_5k * ((21097.5 / 5000.0) ** (exp_eff - 0.020))
+    fm_riegel = t_5k * ((42195.0 / 5000.0) ** exp_eff)
+    return {
+        "5k": t_5k,
+        "10k": 0.60 * t_10k + 0.40 * (t_5k * (2.0 ** (exp_eff - 0.028))),
+        "half_marathon": 0.45 * t_hm + 0.55 * hm_riegel,
+        "marathon": 0.35 * (t_fm * 1.035) + 0.65 * fm_riegel,
+    }
+
+
+def predict_road_ensemble(
+    base_vdot: float,
+    *,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    endurance_score: float = 65.0,
+    cs_vdot: float | None = None,
+) -> dict[str, float]:
+    """v2.4: Physics + Shape Ensemble (Runalyze Shape 40% + Emig-Peltonen 35% + Vickers-Smyth 25%).
+
+    When a high-R2 90-day Critical Speed (CS) VDOT is available from wearable MMP curves,
+    gently fuses it into the effective aerobic anchor before prediction.
+    """
+    eff_vdot = clamp(0.75 * base_vdot + 0.25 * cs_vdot, 18.0, 84.0) if cs_vdot is not None else base_vdot
+    p_emig = predict_road_emig_peltonen(
+        eff_vdot, weekly_km=weekly_km, longest_km=longest_km, endurance_score=endurance_score
+    )
+    p_runalyze = predict_road_runalyze_shape(
+        eff_vdot, weekly_km=weekly_km, longest_km=longest_km, endurance_score=endurance_score
+    )
+    p_vickers = predict_road_vickers_smyth(
+        eff_vdot, weekly_km=weekly_km, longest_km=longest_km, endurance_score=endurance_score
+    )
+    return {
+        k: 0.35 * p_emig[k] + 0.40 * p_runalyze[k] + 0.25 * p_vickers[k]
+        for k in ("5k", "10k", "half_marathon", "marathon")
+    }
+
+
+def predict_road_hybrid_v24_plus(
+    base_vdot: float,
+    *,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    endurance_score: float = 65.0,
+    cs_vdot: float | None = None,
+) -> dict[str, float]:
+    """v2.4+: Hybrid Optimal Road Engine (production default).
+
+    - Fuses high-R2 90-day Critical Speed (CS/D') VDOT (25%) into the aerobic anchor when available.
+    - Short-to-medium (5K/10K/HM): 55% Calibrated v2.0 + 45% Runalyze Shape (avoids Emig's short-distance
+      10K->HM conservatism while preserving Runalyze's VDOT-adaptive volume scaling).
+    - Marathon (FM): 30% v2.0 + 30% Runalyze Shape + 25% Emig-Peltonen + 15% Vickers-Smyth
+      (optimal accuracy across <40 km/w, 40-80+ km/w, Sub-3:15, and >4:45 cohorts).
+    """
+    eff_vdot = clamp(0.75 * base_vdot + 0.25 * cs_vdot, 18.0, 84.0) if cs_vdot is not None else base_vdot
+    p_v20 = predict_road_chasqui_v2(
+        eff_vdot, weekly_km=weekly_km, longest_km=longest_km, endurance_score=endurance_score
+    )
+    p_emig = predict_road_emig_peltonen(
+        eff_vdot, weekly_km=weekly_km, longest_km=longest_km, endurance_score=endurance_score
+    )
+    p_run = predict_road_runalyze_shape(
+        eff_vdot, weekly_km=weekly_km, longest_km=longest_km, endurance_score=endurance_score
+    )
+    p_vic = predict_road_vickers_smyth(
+        eff_vdot, weekly_km=weekly_km, longest_km=longest_km, endurance_score=endurance_score
+    )
+    return {
+        "5k": 0.55 * p_v20["5k"] + 0.45 * p_run["5k"],
+        "10k": 0.55 * p_v20["10k"] + 0.45 * p_run["10k"],
+        "half_marathon": 0.55 * p_v20["half_marathon"] + 0.45 * p_run["half_marathon"],
+        "marathon": (
+            0.30 * p_v20["marathon"]
+            + 0.30 * p_run["marathon"]
+            + 0.25 * p_emig["marathon"]
+            + 0.15 * p_vic["marathon"]
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Trail Ultra Prediction Models (Midpoint Finish Seconds: 20k / 30k / 50k / 100k)
+# Standard ITRA brackets: 30 / 45 / 75 / 150 km-eq
+# ---------------------------------------------------------------------------
+
+
+def _trail_readiness(
+    weekly_climb: float | None,
+    longest_itra_eq_km: float | None,
+    mtn_endur: float,
+) -> tuple[float, float, float]:
+    if weekly_climb is not None and longest_itra_eq_km is not None and (weekly_climb > 0 or longest_itra_eq_km > 0):
+        r_30 = clamp(
+            0.45 * clamp(weekly_climb / 800.0, 0.35, 1.05)
+            + 0.55 * clamp(longest_itra_eq_km / 30.0, 0.35, 1.05),
+            0.35,
+            1.05,
+        )
+        r_50 = clamp(
+            0.50 * clamp(weekly_climb / 1500.0, 0.30, 1.05)
+            + 0.50 * clamp(longest_itra_eq_km / 45.0, 0.30, 1.05),
+            0.30,
+            1.05,
+        )
+        r_100 = clamp(
+            0.55 * clamp(weekly_climb / 2400.0, 0.25, 1.05)
+            + 0.45 * clamp(longest_itra_eq_km / 65.0, 0.25, 1.05),
+            0.25,
+            1.05,
+        )
+    else:
+        r_30 = clamp(0.40 + (mtn_endur / 100.0) * 0.65, 0.40, 1.02)
+        r_50 = clamp(0.32 + (mtn_endur / 100.0) * 0.68, 0.32, 1.02)
+        r_100 = clamp(0.25 + (mtn_endur / 100.0) * 0.72, 0.25, 1.02)
+    return r_30, r_50, r_100
+
+
+def predict_trail_chasqui_v2(
+    trail_vdot: float,
+    tech_factor: float,
+    *,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    mtn_endur: float = 65.0,
+) -> dict[str, float]:
+    """Calibrated Chasqui v2.0 trail ITRA model (aligned to TRAP 32k-finish empirical decay)."""
+    r_30, r_50, r_100 = _trail_readiness(weekly_climb, longest_itra_eq_km, mtn_endur)
+    t_30k_base = solve_daniels_race_seconds(trail_vdot, 30000.0) * tech_factor
+    pace_30 = t_30k_base / 30.0
+    # Empirical ITRA km-effort pace ratios vs 30 km-eq (TRAP 2018): 30K ~1.065, 50K ~1.12, 100K ~1.37
+    return {
+        "20k": pace_30 * 30.0 * (1.00 + max(0.0, 1.0 - r_30) * 0.12),
+        "30k": pace_30 * 45.0 * (1.065 + max(0.0, 1.0 - r_30) * 0.15),
+        "50k": pace_30 * 75.0 * (1.125 + max(0.0, 1.0 - r_50) * 0.20),
+        "100k": pace_30 * 150.0 * (1.370 + max(0.0, 1.0 - r_100) * 0.26),
+    }
+
+
+def predict_trail_emig_itra(
+    trail_vdot: float,
+    tech_factor: float,
+    *,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    mtn_endur: float = 65.0,
+) -> dict[str, float]:
+    """v2.1: Emig-Peltonen logarithmic endurance law extended to ITRA effort-distance + ultra night decay."""
+    r_30, r_50, r_100 = _trail_readiness(weekly_climb, longest_itra_eq_km, mtn_endur)
+    t_30_anchor = solve_daniels_race_seconds(trail_vdot, 30000.0) * tech_factor * (1.00 + max(0.0, 1.0 - r_30) * 0.11)
+    v_30 = 30000.0 / t_30_anchor
+    # Logarithmic decay fitted to mountain ultra readiness (r_50/r_100 control ultra resilience)
+    gamma_t = clamp(0.080 + max(0.0, 1.0 - r_50) * 0.020, 0.075, 0.102)
+    denom = max(0.40, 1.0 - gamma_t * math.log(max(1.1, t_30_anchor / 360.0)))
+    v_c = v_30 / denom
+
+    t_45 = solve_emig_peltonen_seconds(v_c, gamma_t, 45000.0)
+    t_75 = solve_emig_peltonen_seconds(v_c, gamma_t, 75000.0)
+    # Above ~100 km-eq, overnight sleep deprivation & cumulative eccentric damage add extra ultra penalty
+    t_150 = solve_emig_peltonen_seconds(v_c, gamma_t, 150000.0) * (1.085 + max(0.0, 1.0 - r_100) * 0.14)
+    return {"20k": t_30_anchor, "30k": t_45, "50k": t_75, "100k": t_150}
+
+
+def predict_trail_runalyze_climb(
+    trail_vdot: float,
+    tech_factor: float,
+    *,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    mtn_endur: float = 65.0,
+) -> dict[str, float]:
+    """v2.2: Runalyze-style Climb Shape (2/3 weekly climb + 1/3 longest ITRA) driving continuous Riegel exponent."""
+    if weekly_climb is not None and weekly_climb > 0:
+        c_vol = clamp(weekly_climb / 2000.0, 0.20, 1.05)
+        c_long = (
+            clamp(longest_itra_eq_km / 65.0, 0.25, 1.05)
+            if longest_itra_eq_km is not None and longest_itra_eq_km > 0
+            else c_vol
+        )
+        climb_shape = clamp((2.0 / 3.0) * c_vol + (1.0 / 3.0) * c_long, 0.22, 1.05)
+    else:
+        climb_shape = clamp(0.30 + (mtn_endur / 100.0) * 0.70, 0.30, 1.02)
+
+    t_30 = solve_daniels_race_seconds(trail_vdot, 30000.0) * tech_factor * (1.00 + max(0.0, 1.0 - climb_shape) * 0.10)
+    deficit = max(0.0, 1.0 - climb_shape)
+    exp_mid = 1.135 + deficit * 0.065
+    exp_ultra = 1.195 + deficit * 0.085
+    return {
+        "20k": t_30,
+        "30k": t_30 * ((45.0 / 30.0) ** (exp_mid - 0.015)),
+        "50k": t_30 * ((75.0 / 30.0) ** exp_mid),
+        "100k": t_30 * ((150.0 / 30.0) ** exp_ultra),
+    }
+
+
+def predict_trail_trap_piecewise(
+    trail_vdot: float,
+    tech_factor: float,
+    *,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    mtn_endur: float = 65.0,
+) -> dict[str, float]:
+    """v2.3: TRAP / ITRA piecewise two-regime ultra curve (gentle <= 75 km-eq, steeper > 75 km-eq)."""
+    r_30, r_50, r_100 = _trail_readiness(weekly_climb, longest_itra_eq_km, mtn_endur)
+    t_30 = solve_daniels_race_seconds(trail_vdot, 30000.0) * tech_factor * (1.00 + max(0.0, 1.0 - r_30) * 0.11)
+    # Regime 1 (sub-ultra / daytime 30 -> 75 km-eq): empirical exponent ~1.13
+    t_45 = t_30 * ((45.0 / 30.0) ** (1.145 + max(0.0, 1.0 - r_30) * 0.04))
+    t_75 = t_30 * ((75.0 / 30.0) ** (1.125 + max(0.0, 1.0 - r_50) * 0.06))
+    # Regime 2 (ultra 75 -> 150 km-eq): empirical TRAP step ratio ~1.22x pace slowdown -> exponent ~1.29
+    t_150 = t_75 * ((150.0 / 75.0) ** (1.285 + max(0.0, 1.0 - r_100) * 0.08))
+    return {"20k": t_30, "30k": t_45, "50k": t_75, "100k": t_150}
+
+
+def predict_trail_ensemble(
+    trail_vdot: float,
+    tech_factor: float,
+    *,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    mtn_endur: float = 65.0,
+) -> dict[str, float]:
+    """v2.4: Trail Ensemble (TRAP Piecewise 50% + Emig-ITRA 30% + Runalyze Climb 20%)."""
+    p_trap = predict_trail_trap_piecewise(
+        trail_vdot, tech_factor, weekly_climb=weekly_climb, longest_itra_eq_km=longest_itra_eq_km, mtn_endur=mtn_endur
+    )
+    p_emig = predict_trail_emig_itra(
+        trail_vdot, tech_factor, weekly_climb=weekly_climb, longest_itra_eq_km=longest_itra_eq_km, mtn_endur=mtn_endur
+    )
+    p_run = predict_trail_runalyze_climb(
+        trail_vdot, tech_factor, weekly_climb=weekly_climb, longest_itra_eq_km=longest_itra_eq_km, mtn_endur=mtn_endur
+    )
+    return {
+        k: 0.50 * p_trap[k] + 0.30 * p_emig[k] + 0.20 * p_run[k]
+        for k in ("20k", "30k", "50k", "100k")
+    }
+
+
+def predict_trail_hybrid_v24_plus(
+    trail_vdot: float,
+    tech_factor: float,
+    *,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    mtn_endur: float = 65.0,
+) -> dict[str, float]:
+    """v2.4+: Hybrid Optimal Trail Engine (55% TRAP Two-Regime Piecewise + 45% Emig-ITRA).
+
+    Combines TRAP's daytime-vs-overnight regime split (strongest 20K-50K accuracy) with
+    Emig-ITRA's duration-dependent logarithmic ultra curve (lowest 50K->100K bias).
+    """
+    p_trap = predict_trail_trap_piecewise(
+        trail_vdot, tech_factor, weekly_climb=weekly_climb, longest_itra_eq_km=longest_itra_eq_km, mtn_endur=mtn_endur
+    )
+    p_emig = predict_trail_emig_itra(
+        trail_vdot, tech_factor, weekly_climb=weekly_climb, longest_itra_eq_km=longest_itra_eq_km, mtn_endur=mtn_endur
+    )
+    return {
+        k: 0.55 * p_trap[k] + 0.45 * p_emig[k]
+        for k in ("20k", "30k", "50k", "100k")
+    }

@@ -38,6 +38,10 @@ backups/
 *.tar.*
 *.tgz
 
+# Public benchmark datasets & generated reports (large / external)
+benchmarks/data/
+benchmarks/reports/
+
 # Dependencies, build output and local tooling
 .venv/
 __pycache__/
