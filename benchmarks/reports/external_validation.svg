@@ -1,0 +1,74 @@
+<svg width="700" height="320" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" baseProfile="full" viewBox="0 0 700 320">
+<rect width="700" height="320" x="0" y="0" fill="none"></rect>
+<path d="M170.5 65L170.5 286" fill="none" pointer-events="visible" stroke="#8b9aab44" stroke-dasharray="4,2" class="zr0-cls-0"></path>
+<path d="M249.5 65L249.5 286" fill="none" pointer-events="visible" stroke="#8b9aab44" stroke-dasharray="4,2" class="zr0-cls-0"></path>
+<path d="M328.5 65L328.5 286" fill="none" pointer-events="visible" stroke="#8b9aab44" stroke-dasharray="4,2" class="zr0-cls-0"></path>
+<path d="M407.5 65L407.5 286" fill="none" pointer-events="visible" stroke="#8b9aab44" stroke-dasharray="4,2" class="zr0-cls-0"></path>
+<path d="M486.5 65L486.5 286" fill="none" pointer-events="visible" stroke="#8b9aab44" stroke-dasharray="4,2" class="zr0-cls-0"></path>
+<path d="M566.5 65L566.5 286" fill="none" pointer-events="visible" stroke="#8b9aab44" stroke-dasharray="4,2" class="zr0-cls-0"></path>
+<path d="M645.5 65L645.5 286" fill="none" pointer-events="visible" stroke="#8b9aab44" stroke-dasharray="4,2" class="zr0-cls-0"></path>
+<path d="M-106.3 -18l106.3 0l0 36l-106.3 0Z" transform="translate(162 92.625)" fill="none" pointer-events="visible" class="zr0-cls-0"></path>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="-9" transform="translate(162 92.625)" fill="#617087">NRCD · 5K to 10K</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="9" transform="translate(162 92.625)" fill="#617087">n = 41</text>
+<path d="M-104.3 -18l104.3 0l0 36l-104.3 0Z" transform="translate(162 147.875)" fill="none" pointer-events="visible" class="zr0-cls-0"></path>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="-9" transform="translate(162 147.875)" fill="#617087">NRCD · 5K to half</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="9" transform="translate(162 147.875)" fill="#617087">n = 116</text>
+<path d="M-152 -18l152 0l0 36l-152 0Z" transform="translate(162 203.125)" fill="none" pointer-events="visible" class="zr0-cls-0"></path>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="-9" transform="translate(162 203.125)" fill="#617087">Valencia · half to marathon</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="9" transform="translate(162 203.125)" fill="#617087">n = 3,925</text>
+<path d="M-113.3 -18l113.3 0l0 36l-113.3 0Z" transform="translate(162 258.375)" fill="none" pointer-events="visible" class="zr0-cls-0"></path>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="-9" transform="translate(162 258.375)" fill="#617087">Eiger · 51K to 101K</text>
+<text dominant-baseline="central" text-anchor="end" style="font-size:12px;font-family:system-ui,sans-serif;" xml:space="preserve" y="9" transform="translate(162 258.375)" fill="#617087">n = 111</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui,sans-serif;" y="6" transform="translate(170 294)" fill="#69778b">0%</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui,sans-serif;" y="6" transform="translate(249.1667 294)" fill="#69778b">2%</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui,sans-serif;" y="6" transform="translate(328.3333 294)" fill="#69778b">4%</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui,sans-serif;" y="6" transform="translate(407.5 294)" fill="#69778b">6%</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui,sans-serif;" y="6" transform="translate(486.6667 294)" fill="#69778b">8%</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui,sans-serif;" y="6" transform="translate(565.8333 294)" fill="#69778b">10%</text>
+<text dominant-baseline="central" text-anchor="middle" style="font-size:12px;font-family:system-ui,sans-serif;" y="6" transform="translate(645 294)" fill="#69778b">12%</text>
+<path d="M170 79L280.8 79A2 2 0 0 1 282.8 81L282.8 90A2 2 0 0 1 280.8 92L170 92L170 79Z" fill="#128573" ecmeta_series_index="0" ecmeta_data_index="0" ecmeta_ssr_type="chart" class="zr0-cls-1"></path>
+<path d="M170 134.2L357.6 134.2A2 2 0 0 1 359.6 136.2L359.6 145.2A2 2 0 0 1 357.6 147.2L170 147.2L170 134.2Z" fill="#128573" ecmeta_series_index="0" ecmeta_data_index="1" ecmeta_ssr_type="chart" class="zr0-cls-1"></path>
+<path d="M170 189.5L402.7 189.5A2 2 0 0 1 404.7 191.5L404.7 200.5A2 2 0 0 1 402.7 202.5L170 202.5L170 189.5Z" fill="#128573" ecmeta_series_index="0" ecmeta_data_index="2" ecmeta_ssr_type="chart" class="zr0-cls-1"></path>
+<path d="M170 244.7L570.2 244.7A2 2 0 0 1 572.2 246.7L572.2 255.7A2 2 0 0 1 570.2 257.7L170 257.7L170 244.7Z" fill="#128573" ecmeta_series_index="0" ecmeta_data_index="3" ecmeta_ssr_type="chart" class="zr0-cls-1"></path>
+<path d="M170 93.3L280 93.3A2 2 0 0 1 282 95.3L282 104.3A2 2 0 0 1 280 106.3L170 106.3L170 93.3Z" fill="#7e8da7" ecmeta_series_index="1" ecmeta_data_index="0" ecmeta_ssr_type="chart" class="zr0-cls-2"></path>
+<path d="M170 148.5L360.4 148.5A2 2 0 0 1 362.4 150.5L362.4 159.5A2 2 0 0 1 360.4 161.5L170 161.5L170 148.5Z" fill="#7e8da7" ecmeta_series_index="1" ecmeta_data_index="1" ecmeta_ssr_type="chart" class="zr0-cls-2"></path>
+<path d="M170 203.8L424.1 203.8A2 2 0 0 1 426.1 205.8L426.1 214.8A2 2 0 0 1 424.1 216.8L170 216.8L170 203.8Z" fill="#7e8da7" ecmeta_series_index="1" ecmeta_data_index="2" ecmeta_ssr_type="chart" class="zr0-cls-2"></path>
+<path d="M170 259L514 259A2 2 0 0 1 516 261L516 270A2 2 0 0 1 514 272L170 272L170 259Z" fill="#7e8da7" ecmeta_series_index="1" ecmeta_data_index="3" ecmeta_ssr_type="chart" class="zr0-cls-2"></path>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(287.8125 85.475)" fill="#627287">2.85%</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(364.6042 140.725)" fill="#627287">4.79%</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(409.7292 195.975)" fill="#627287">5.93%</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(577.1667 251.225)" fill="#627287">10.16%</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(287.0208 99.775)" fill="#627287">2.83%</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(367.375 155.025)" fill="#627287">4.86%</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(431.1042 210.275)" fill="#627287">6.47%</text>
+<text dominant-baseline="central" text-anchor="start" style="font-size:11px;font-family:system-ui,sans-serif;" transform="translate(520.9583 265.525)" fill="#627287">8.74%</text>
+<path d="M-5 -5l198.6 0l0 24l-198.6 0Z" transform="translate(5 30)" fill="rgb(0,0,0)" fill-opacity="0" stroke="#b7b9be" stroke-width="0" class="zr0-cls-0"></path>
+<path d="M3.5 0L21.5 0A3.5 3.5 0 0 1 25 3.5L25 10.5A3.5 3.5 0 0 1 21.5 14L3.5 14A3.5 3.5 0 0 1 0 10.5L0 3.5A3.5 3.5 0 0 1 3.5 0Z" transform="translate(5 30)" fill="#128573" ecmeta_series_index="0" ecmeta_data_index="0" ecmeta_ssr_type="legend" ecmeta_silent="true" class="zr0-cls-0"></path>
+<text dominant-baseline="central" text-anchor="start" style="font-size:13px;font-family:system-ui,sans-serif;" xml:space="preserve" x="30" y="7" transform="translate(5 30)" fill="#68768a">Chasqui v2.4+</text>
+<path d="M0 0l113.7 0l0 14l-113.7 0Z" transform="translate(5 30)" fill="none" pointer-events="visible" ecmeta_series_index="0" ecmeta_data_index="0" ecmeta_ssr_type="legend" class="zr0-cls-3"></path>
+<path d="M3.5 0L21.5 0A3.5 3.5 0 0 1 25 3.5L25 10.5A3.5 3.5 0 0 1 21.5 14L3.5 14A3.5 3.5 0 0 1 0 10.5L0 3.5A3.5 3.5 0 0 1 3.5 0Z" transform="translate(126.72 30)" fill="#7e8da7" ecmeta_series_index="1" ecmeta_data_index="1" ecmeta_ssr_type="legend" ecmeta_silent="true" class="zr0-cls-0"></path>
+<text dominant-baseline="central" text-anchor="start" style="font-size:13px;font-family:system-ui,sans-serif;" x="30" y="7" transform="translate(126.72 30)" fill="#68768a">Riegel</text>
+<path d="M0 0l66.9 0l0 14l-66.9 0Z" transform="translate(126.72 30)" fill="none" pointer-events="visible" ecmeta_series_index="1" ecmeta_data_index="1" ecmeta_ssr_type="legend" class="zr0-cls-3"></path>
+<path d="M-5 -5l207.1 0l0 25l-207.1 0Z" transform="translate(5 5)" fill="rgb(0,0,0)" fill-opacity="0" stroke="#3c3c41" stroke-width="0" class="zr0-cls-0"></path>
+<text dominant-baseline="central" text-anchor="start" style="font-size:15px;font-family:system-ui,sans-serif;font-weight:bold;" xml:space="preserve" y="7.5" transform="translate(5 5)" fill="#475569">Race prediction error (MAPE)</text>
+<style ><![CDATA[
+.zr0-cls-0:hover {
+pointer-events:none;
+}
+.zr0-cls-1:hover {
+cursor:pointer;
+fill:rgba(19,146,126,1);
+}
+.zr0-cls-2:hover {
+cursor:pointer;
+fill:rgba(138,155,183,1);
+}
+.zr0-cls-3:hover {
+cursor:pointer;
+fill:rgba(0,0,0,0);
+}
+
+]]>
+
+</style>
+</svg>
