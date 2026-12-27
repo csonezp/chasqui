@@ -24,9 +24,22 @@ Both benchmark scripts automatically check `benchmarks/data/`: if cached files a
 # Run single-version audit against current default engine (v2.4+); auto-downloads datasets if missing
 .venv/bin/python benchmarks/run_benchmark.py
 
+# External out-of-distribution cross-validation (v1.9 / v2.0..v2.3 / v2.4+); auto-downloads OOD datasets if missing
+.venv/bin/python benchmarks/cross_validate_ood.py
+
 # (Optional) Pre-download or force-refresh datasets standalone
 .venv/bin/python benchmarks/download_datasets.py --force
+.venv/bin/python benchmarks/download_ood_datasets.py --force
 ```
+
+## External OOD Cross-Validation Datasets (`cross_validate_ood.py`)
+
+None of these were used for `v2.0` calibration or `v2.4+` weight design; athletes/activities have 0% overlap with the base datasets. Files are auto-downloaded into `benchmarks/data/ood/` (gitignored).
+
+1. **Garmin Marathon Training Blocks (Gintoro et al., 2025, Zenodo 19394056)** — 100 training-period summaries -> actual marathon time.
+2. **CMU TRAP ITRA 2015–2017** — 5,325 trail athletes strictly unseen in the 2018 base set (60k finishes).
+3. **TidyTuesday Global Ultra Trail Running 2012–2021** — 1,207 races / 112k finishes / 2,106 same-runner 100-mile difficulty pairs.
+4. **Disjoint UCSD FitRec Cohort** — 23 wearable runners excluded from the base sample (416 full workouts).
 
 ## Evaluated Engine Versions (`compare_versions.py`)
 
@@ -40,4 +53,4 @@ Both benchmark scripts automatically check `benchmarks/data/`: if cached files a
 | `v2.4` | 90d MMP Critical Speed (`CS/D'`) fusion + 3-model ensemble | 3-model trail ensemble (TRAP + Emig-ITRA + Climb Shape) | Strong wearable longitudinal accuracy |
 | `v2.4+` | 90d `CS/D'` fusion + distance-specialized road ensemble (`v2.0/v2.2` 5K–HM + 4-model FM) | 55% TRAP two-regime + 45% Emig-ITRA | **Current production default** |
 
-Committed reports live in `benchmarks/reports/version_comparison_report.md`, `benchmarks/reports/version_comparison_metrics.json`, `benchmarks/reports/benchmark_report.md`, and `benchmarks/reports/benchmark_metrics.json`. Narrative analysis and mathematical details live in [docs/ALGORITHM_BENCHMARK_REPORT.md](../docs/ALGORITHM_BENCHMARK_REPORT.md).
+Committed reports live in `benchmarks/reports/version_comparison_report.md`, `benchmarks/reports/version_comparison_metrics.json`, `benchmarks/reports/benchmark_report.md`, `benchmarks/reports/benchmark_metrics.json`, `benchmarks/reports/ood_cross_validation_report.md`, and `benchmarks/reports/ood_cross_validation_metrics.json`. Narrative analysis and mathematical details live in [docs/ALGORITHM_BENCHMARK_REPORT.md](../docs/ALGORITHM_BENCHMARK_REPORT.md).
