@@ -1009,3 +1009,191 @@ def predict_overall_itra_index(
         "source": source,
         "category_scores": category_scores,
     }
+
+
+# ---------------------------------------------------------------------------
+# Continuous Custom-Goal Predictors (Exact at Standard Anchors)
+# ---------------------------------------------------------------------------
+
+
+def _interp_log_x(x: float, knots: tuple[tuple[float, float], ...]) -> float:
+    """Piecewise-linear interpolation of y in log(x) space across sorted positive knots."""
+    val = max(1e-6, float(x))
+    if val <= knots[0][0]:
+        return knots[0][1]
+    if val >= knots[-1][0]:
+        return knots[-1][1]
+    for (x0, y0), (x1, y1) in itertools.pairwise(knots):
+        if val <= x1:
+            t = math.log(val / x0) / math.log(x1 / x0)
+            return y0 + t * (y1 - y0)
+    return knots[-1][1]
+
+
+def predict_road_custom_seconds(
+    base_vdot: float,
+    distance_km: float,
+    *,
+    elevation_m: float = 0.0,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    endurance_score: float = 65.0,
+    cs_vdot: float | None = None,
+) -> dict[str, float]:
+    """Predict finish time (seconds) for an arbitrary road distance (1..320 km).
+
+    Matches `predict_road_hybrid_v24_plus` exactly at 5K / 10K / HM / FM anchors,
+    interpolates fatigue ratios smoothly via Daniels curvature for intermediate distances,
+    and extends smoothly into road ultras (> 42.195 km) and hilly road courses.
+    """
+    d_km = clamp(float(distance_km), 1.0, 320.0)
+    elev = max(0.0, float(elevation_m or 0.0))
+    eff_vdot = clamp(0.75 * base_vdot + 0.25 * cs_vdot, 18.0, 84.0) if cs_vdot is not None else clamp(base_vdot, 18.0, 84.0)
+
+    anchors = predict_road_hybrid_v24_plus(
+        base_vdot,
+        weekly_km=weekly_km,
+        longest_km=longest_km,
+        endurance_score=endurance_score,
+        cs_vdot=cs_vdot,
+    )
+    anchor_dists = (
+        (5.0, anchors["5k"]),
+        (10.0, anchors["10k"]),
+        (21.0975, anchors["half_marathon"]),
+        (42.195, anchors["marathon"]),
+    )
+    mult_knots = tuple(
+        (dk, t_sec / max(1.0, solve_daniels_race_seconds(eff_vdot, dk * 1000.0)))
+        for dk, t_sec in anchor_dists
+    )
+
+    _, fm_r = _road_readiness(weekly_km, longest_km, endurance_score)
+    if d_km <= 42.195:
+        mult = _interp_log_x(d_km, mult_knots)
+        mid_s = solve_daniels_race_seconds(eff_vdot, d_km * 1000.0) * mult
+    else:
+        exp_ultra = 1.105 + max(0.0, 1.0 - fm_r) * 0.075
+        mid_s = anchors["marathon"] * ((d_km / 42.195) ** exp_ultra)
+
+    # Paved-road hill cost: ~0.70 km flat effort per +100 m climb on rolling/hilly road courses
+    if elev >= 50.0:
+        climb_density = elev / d_km
+        if climb_density >= 5.0:
+            mid_s *= 1.0 + clamp(0.70 * (elev / 100.0) / d_km, 0.0, 0.35)
+
+    half_band_base = _interp_log_x(
+        d_km,
+        ((5.0, 0.024), (10.0, 0.030), (21.0975, 0.042), (42.195, 0.055), (100.0, 0.085)),
+    )
+
+    # Distance-specific training volume & long-run targets for readiness diagnosis
+    target_weekly_km = _interp_log_x(
+        d_km,
+        ((5.0, 22.0), (10.0, 30.0), (21.0975, 45.0), (42.195, 70.0), (100.0, 100.0)),
+    )
+    target_longest_km = _interp_log_x(
+        d_km,
+        ((5.0, 8.0), (10.0, 12.0), (21.0975, 20.0), (42.195, 30.0), (100.0, 45.0)),
+    )
+    if weekly_km is not None and longest_km is not None and (weekly_km > 0 or longest_km > 0):
+        readiness = clamp(
+            0.55 * clamp(weekly_km / target_weekly_km, 0.15, 1.05)
+            + 0.45 * clamp(longest_km / target_longest_km, 0.15, 1.05),
+            0.15,
+            1.0,
+        )
+    elif weekly_km is not None and weekly_km > 0:
+        readiness = clamp(weekly_km / target_weekly_km, 0.15, 1.0)
+    else:
+        readiness = clamp(0.30 + (endurance_score / 100.0) * 0.68, 0.25, 1.0)
+
+    return {
+        "mid_s": mid_s,
+        "half_band_base": half_band_base,
+        "readiness_ratio": readiness,
+        "target_weekly_km": round(target_weekly_km, 1),
+        "target_longest_km": round(target_longest_km, 1),
+    }
+
+
+def predict_trail_custom_seconds(
+    trail_vdot: float,
+    tech_factor: float,
+    distance_km: float,
+    elevation_m: float = 0.0,
+    *,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    mtn_endur: float = 65.0,
+) -> dict[str, float]:
+    """Predict finish time (seconds) for an arbitrary trail race (distance_km + elevation_m).
+
+    Matches `predict_trail_hybrid_v24_plus` exactly at the four ITRA standard brackets
+    (20K/+1k, 30K/+1.5k, 50K/+2.5k, 100K/+5k), interpolates effort-pace continuously across
+    arbitrary km-effort, and applies a bounded climb-density adjustment relative to 50 m/km.
+    """
+    d_km = clamp(float(distance_km), 1.0, 350.0)
+    elev = max(0.0, float(elevation_m or 0.0))
+    km_eff = max(1.0, itra_km_effort(d_km, elev))
+
+    anchors = predict_trail_hybrid_v24_plus(
+        trail_vdot,
+        tech_factor,
+        weekly_climb=weekly_climb,
+        longest_itra_eq_km=longest_itra_eq_km,
+        mtn_endur=mtn_endur,
+    )
+    eff_knots = (
+        (30.0, anchors["20k"] / 30.0),
+        (45.0, anchors["30k"] / 45.0),
+        (75.0, anchors["50k"] / 75.0),
+        (150.0, anchors["100k"] / 150.0),
+    )
+
+    if km_eff < 30.0:
+        t_dan_e = solve_daniels_race_seconds(trail_vdot, km_eff * 1000.0)
+        t_dan_30 = max(1.0, solve_daniels_race_seconds(trail_vdot, 30000.0))
+        mid_s = anchors["20k"] * (t_dan_e / t_dan_30)
+    elif km_eff <= 150.0:
+        log_pace = _interp_log_x(
+            km_eff,
+            tuple((ek, math.log(max(1.0, pk))) for ek, pk in eff_knots),
+        )
+        mid_s = km_eff * math.exp(log_pace)
+    else:
+        # Continue Regime-2 ultra slope smoothly above 150 km-eq
+        p_75, p_150 = eff_knots[2][1], eff_knots[3][1]
+        slope = clamp(math.log(p_150 / max(1.0, p_75)) / math.log(150.0 / 75.0), 0.22, 0.34)
+        mid_s = anchors["100k"] * ((km_eff / 150.0) ** (1.0 + slope))
+
+    # Steepness adjustment relative to standard 50 m/km trail bracket (exact 1.0 at 50 m/km)
+    climb_density = elev / d_km
+    steep_mult = clamp(1.0 + (climb_density - 50.0) * 0.0012, 0.94, 1.08)
+    mid_s *= steep_mult
+
+    half_band = _interp_log_x(
+        km_eff,
+        ((15.0, 0.075), (30.0, 0.085), (45.0, 0.095), (75.0, 0.110), (150.0, 0.130), (260.0, 0.145)),
+    )
+
+    target_weekly_climb = clamp(km_eff * 18.0, 400.0, 3200.0)
+    target_longest_eq = clamp(km_eff * 0.58, 15.0, 95.0)
+    if weekly_climb is not None and longest_itra_eq_km is not None and (weekly_climb > 0 or longest_itra_eq_km > 0):
+        readiness = clamp(
+            0.50 * clamp(weekly_climb / target_weekly_climb, 0.15, 1.05)
+            + 0.50 * clamp(longest_itra_eq_km / target_longest_eq, 0.15, 1.05),
+            0.15,
+            1.0,
+        )
+    else:
+        readiness = clamp(0.28 + (mtn_endur / 100.0) * 0.68, 0.22, 1.0)
+
+    return {
+        "mid_s": mid_s,
+        "half_band": half_band,
+        "km_effort": round(km_eff, 1),
+        "readiness_ratio": readiness,
+        "target_weekly_climb": round(target_weekly_climb, 0),
+        "target_longest_eq": round(target_longest_eq, 1),
+    }

@@ -51,6 +51,7 @@ from chasqui.server.analytics import (
     cascade_preview,
     dashboard_overview,
     enrich_snapshot,
+    predict_race_goals,
     query_activities,
     resolve_conflict,
     resolve_discipline_profile,
@@ -108,6 +109,19 @@ class ReportGenerate(Model):
     report_type: Literal["weekly", "monthly"] = "weekly"
     target_date: date | None = None
     notify: bool = False
+
+
+class GoalPreviewItem(Model):
+    name: str = Field(default="", max_length=160)
+    date: str = Field(default="", max_length=32)
+    type: Literal["road", "trail"] = "road"
+    distance_km: float = Field(default=0, ge=0, le=500)
+    elevation_m: float = Field(default=0, ge=0, le=50000)
+    target: str = Field(default="", max_length=120)
+
+
+class GoalPredictRequest(Model):
+    goals: list[GoalPreviewItem] = Field(default_factory=list, max_length=30)
 
 
 class WebLogin(Model):
@@ -340,6 +354,10 @@ def create_app(directory=None, web_dir=None):
         compare_run_id: str | None = None,
     ):
         return dashboard_overview(store, range_key=range, compare_run_id=compare_run_id)
+
+    @app.post(PREFIX + "/goals/predict")
+    def goals_predict(body: GoalPredictRequest):
+        return predict_race_goals(store, [item.model_dump() for item in body.goals])
 
     @app.post(PREFIX + "/garmin/profile/sync")
     def garmin_profile_sync():

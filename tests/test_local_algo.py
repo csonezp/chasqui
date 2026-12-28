@@ -979,3 +979,118 @@ def test_itra_refit_respects_frozen_model_in_local_and_anchored_replays(store, t
     ov_leg = predict_overall_itra_index(mids, score_model="legacy")
     assert ov_wr["estimate_method"] == "wr_v2" and ov_leg["estimate_method"] == "legacy"
     assert ov_wr["model_score"] < ov_leg["model_score"] - 35
+
+
+def test_custom_goal_predictor_anchors_monotonicity_and_target_parser():
+    from chasqui.ai.local_algo import (
+        _estimate_race_times,
+        estimate_goal_prediction,
+        estimate_trail_times,
+        parse_target_duration_seconds,
+    )
+
+    snapshot = {
+        "road_ability_score": 68.5,
+        "road_confidence": "high",
+        "road_five_dimensions": {
+            "endurance": 66.0,
+            "speed": 70.0,
+            "aerobic_efficiency": 69.0,
+            "running_economy": 67.0,
+            "consistency": 74.0,
+        },
+        "trail_ability_score": 64.0,
+        "trail_confidence": "medium",
+        "trail_breakdown": {
+            "aerobic_base": 68.0,
+            "climbing": 63.0,
+            "trail_gap_efficiency": 64.0,
+            "mountain_endurance": 61.0,
+            "downhill_control": 62.0,
+        },
+    }
+
+    # 1. Exact anchor alignment with standard 4-bracket Dashboard road & trail predictions
+    std_road = _estimate_race_times(
+        68.5,
+        69.0,
+        66.0,
+        70.0,
+        74.0,
+        weekly_km=52.0,
+        longest_km=24.0,
+        cs_vdot=49.5,
+    )
+    for key, dist_km in (("5k", 5.0), ("10k", 10.0), ("half_marathon", 21.0975), ("marathon", 42.195)):
+        pred = estimate_goal_prediction(
+            {"type": "road", "distance_km": dist_km, "elevation_m": 0, "target": ""},
+            snapshot,
+            weekly_km=52.0,
+            longest_km=24.0,
+            cs_vdot=49.5,
+        )
+        assert pred is not None
+        assert pred["estimated_range"] == std_road[key]
+        assert pred["itra_category"] is None and pred["expected_itra_score"] is None
+
+    std_trail = estimate_trail_times(
+        64.0,
+        snapshot["trail_breakdown"],
+        weekly_climb=1200.0,
+        longest_itra_eq_km=36.0,
+    )
+    for key, dist_km, elev_m, cat, pts in (
+        ("20k", 20.0, 1000.0, "XS", 1),
+        ("30k", 30.0, 1500.0, "S", 2),
+        ("50k", 50.0, 2500.0, "M", 3),
+        ("100k", 100.0, 5000.0, "L", 4),
+    ):
+        pred = estimate_goal_prediction(
+            {"type": "trail", "distance_km": dist_km, "elevation_m": elev_m, "target": ""},
+            snapshot,
+            weekly_climb=1200.0,
+            longest_itra_eq_km=36.0,
+        )
+        assert pred is not None
+        assert pred["estimated_range"] == std_trail[key]
+        assert pred["itra_category"] == cat and pred["itra_points"] == pts
+        assert pred["expected_itra_score"] is not None and 100 <= pred["expected_itra_score"] <= 1000
+
+    # 2. Strict monotonicity across custom distances & climb sensitivity
+    road_mids = [
+        estimate_goal_prediction({"type": "road", "distance_km": d, "elevation_m": 0}, snapshot)["mid_seconds"]
+        for d in (5.0, 15.0, 21.0975, 30.0, 42.195, 60.0)
+    ]
+    assert road_mids == sorted(road_mids) and len(set(road_mids)) == len(road_mids)
+    flat_hm = estimate_goal_prediction({"type": "road", "distance_km": 21.1, "elevation_m": 0}, snapshot)["mid_seconds"]
+    hilly_hm = estimate_goal_prediction({"type": "road", "distance_km": 21.1, "elevation_m": 320}, snapshot)["mid_seconds"]
+    assert hilly_hm > flat_hm
+
+    trail_mids = [
+        estimate_goal_prediction({"type": "trail", "distance_km": d, "elevation_m": e}, snapshot)["mid_seconds"]
+        for d, e in ((15.0, 600.0), (35.0, 1800.0), (68.0, 3800.0), (168.0, 9500.0))
+    ]
+    assert trail_mids == sorted(trail_mids) and len(set(trail_mids)) == len(trail_mids)
+    gentle_30 = estimate_goal_prediction({"type": "trail", "distance_km": 30.0, "elevation_m": 500.0}, snapshot)["mid_seconds"]
+    steep_30 = estimate_goal_prediction({"type": "trail", "distance_km": 30.0, "elevation_m": 2500.0}, snapshot)["mid_seconds"]
+    assert steep_30 > gentle_30
+
+    # 3. Target duration parser formats
+    assert parse_target_duration_seconds("1:35:00", 5700) == 5700.0
+    assert parse_target_duration_seconds("42:30", 2600) == 2550.0  # MM:SS for 10K
+    assert parse_target_duration_seconds("6:30", 25000) == 23400.0  # H:MM for 50K trail
+    assert parse_target_duration_seconds("6h30m", 25000) == 23400.0
+    assert parse_target_duration_seconds("6小时30分", 25000) == 23400.0
+    assert parse_target_duration_seconds("3小时半", 12500) == 12600.0
+    assert parse_target_duration_seconds("破4", 13800) == 14400.0
+    assert parse_target_duration_seconds("破330", 12800) == 12600.0
+    assert parse_target_duration_seconds("sub 40", 2500) == 2400.0
+    assert parse_target_duration_seconds("安全完赛", 14000) is None
+
+    # 4. Target status classification & cold-start / invalid-distance guards
+    easy_goal = estimate_goal_prediction({"type": "road", "distance_km": 10.0, "target": "1:05:00"}, snapshot)
+    assert easy_goal["target_status"] == "achievable"
+    hard_goal = estimate_goal_prediction({"type": "road", "distance_km": 42.195, "target": "2:30:00"}, snapshot)
+    assert hard_goal["target_status"] == "ambitious"
+    assert estimate_goal_prediction({"type": "road", "distance_km": 21.1}, None) is None
+    assert estimate_goal_prediction({"type": "road", "distance_km": 0}, snapshot) is None

@@ -13,13 +13,18 @@ Grounded in peer-reviewed running physiology & training science literature:
 
 import itertools
 import json
+import math
+import re
 
 from chasqui.ai.physiology import (
     DEFAULT_ITRA_SCORE_MODEL,
     ability_to_vdot,
     fit_critical_speed,
+    itra_category_and_points,
+    itra_score_from_time,
     predict_overall_itra_index,
     predict_road_chasqui_v2,
+    predict_road_custom_seconds,
     predict_road_emig_peltonen,
     predict_road_ensemble,
     predict_road_hybrid_v24_plus,
@@ -27,6 +32,7 @@ from chasqui.ai.physiology import (
     predict_road_vickers_smyth,
     predict_single_itra_score,
     predict_trail_chasqui_v2,
+    predict_trail_custom_seconds,
     predict_trail_emig_itra,
     predict_trail_ensemble,
     predict_trail_hybrid_v24_plus,
@@ -336,6 +342,300 @@ def _estimate_race_times(
         spread = half_band * band_scale
         out[key] = f"{_fmt_race_clock(mid_s * (1.0 - spread))} - {_fmt_race_clock(mid_s * (1.0 + spread))}"
     return out
+
+
+def parse_target_duration_seconds(raw_target: str | None, reference_s: float) -> float | None:
+    """Parse common Chinese/international race target strings into seconds.
+
+    Handles `H:MM:SS`, `MM:SS` / `H:MM` (disambiguated against reference_s),
+    `6h30m`, `6小时30分`, `6.5h`, `破4`, `破330`, `破145`, `sub 40`, etc.
+    Returns None safely for free-form text or implausible values.
+    """
+    if not raw_target or not isinstance(raw_target, str):
+        return None
+    text = raw_target.strip()
+    if not text:
+        return None
+    cleaned = re.sub(r"[（(].*?[）)]", "", text).strip()
+    had_sub_prefix = bool(re.match(r"^(?:破|跑进|sub|under|<|≤)\s*", cleaned, flags=re.IGNORECASE))
+    cleaned = re.sub(r"^(?:目标|争取|预计|约|大约|控制在|跑进|sub|under|<|≤)\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*(?:以内|左右|内|完赛|上下)$", "", cleaned).strip()
+    if not cleaned:
+        return None
+
+    candidate: float | None = None
+
+    # 1. H:MM:SS (e.g. 1:35:00, 3:29:59, 12:30:00)
+    m = re.fullmatch(r"(\d{1,2})[:：](\d{1,2})[:：](\d{1,2})", cleaned)
+    if m:
+        h, mins, secs = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if mins < 60 and secs < 60:
+            candidate = h * 3600 + mins * 60 + secs
+
+    # 2. A:B (disambiguate H:MM vs MM:SS using reference_s)
+    if candidate is None:
+        m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", cleaned)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            if b < 60:
+                as_hm = a * 3600 + b * 60
+                as_ms = a * 60 + b
+                if reference_s > 0:
+                    ratio_hm = abs(math.log(max(1.0, as_hm) / reference_s))
+                    ratio_ms = abs(math.log(max(1.0, as_ms) / reference_s))
+                    candidate = as_hm if ratio_hm <= ratio_ms else as_ms
+                else:
+                    candidate = as_ms if a >= 12 else as_hm
+
+    # 3. XhYmZs / X小时Y分 / X小时半 / X.Xh / Xm
+    if candidate is None:
+        m = re.fullmatch(r"(\d{1,2})\s*(?:个?半\s*小时|小时半)", cleaned)
+        if m:
+            candidate = int(m.group(1)) * 3600 + 1800
+    if candidate is None:
+        m = re.fullmatch(
+            r"(\d{1,2})\s*(?:h|hr|hrs|小时|时)\s*(\d{1,2})?\s*(?:m|min|分钟|分)?(?:\s*(\d{1,2})\s*(?:s|sec|秒))?",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if m:
+            h = int(m.group(1))
+            mins = int(m.group(2) or 0)
+            secs = int(m.group(3) or 0)
+            if mins < 60 and secs < 60:
+                candidate = h * 3600 + mins * 60 + secs
+    if candidate is None:
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|小时)", cleaned, flags=re.IGNORECASE)
+        if m:
+            candidate = float(m.group(1)) * 3600.0
+    if candidate is None:
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:m|min|分钟|分)", cleaned, flags=re.IGNORECASE)
+        if m:
+            candidate = float(m.group(1)) * 60.0
+
+    # 4. Chinese/English runner shorthand: 破4 / sub 4 / 破330 / 破145 / sub 40
+    if candidate is None:
+        m = re.fullmatch(r"(?:破\s*)?(\d)(\d{2})", cleaned)
+        if m:
+            h, mins = int(m.group(1)), int(m.group(2))
+            if mins < 60 and h >= 1:
+                candidate = h * 3600 + mins * 60
+    if candidate is None:
+        m = re.fullmatch(r"(?:破\s*)?(\d{1,2})(?:\s*(?:小时|h))?", cleaned, flags=re.IGNORECASE)
+        if m and (had_sub_prefix or cleaned.startswith("破")):
+            n = int(m.group(1))
+            if n <= 24 and reference_s >= 3000:
+                candidate = n * 3600.0
+            elif n >= 12:
+                candidate = n * 60.0
+
+    if candidate is None or candidate <= 0:
+        return None
+    if reference_s > 0 and not (0.25 * reference_s <= candidate <= 4.0 * reference_s):
+        return None
+    return float(candidate)
+
+
+def _fmt_gap_duration_zh(abs_seconds: float) -> str:
+    mins = max(1, round(abs_seconds / 60.0))
+    if mins >= 60:
+        h, m = divmod(mins, 60)
+        return f"{h}小时{m}分钟" if m else f"{h}小时"
+    return f"{mins}分钟"
+
+
+def estimate_goal_prediction(
+    goal: dict,
+    snapshot: dict | None,
+    *,
+    weekly_km: float | None = None,
+    longest_km: float | None = None,
+    weekly_climb: float | None = None,
+    longest_itra_eq_km: float | None = None,
+    cs_vdot: float | None = None,
+    itra_score_model: str = DEFAULT_ITRA_SCORE_MODEL,
+) -> dict | None:
+    """Compute live pure-local finish-time prediction, target gap, and readiness for a custom race goal."""
+    if not isinstance(snapshot, dict) or not isinstance(goal, dict):
+        return None
+    try:
+        d_km = float(goal.get("distance_km") or 0.0)
+        elev_m = max(0.0, float(goal.get("elevation_m") or 0.0))
+    except (TypeError, ValueError):
+        return None
+    if d_km < 1.0 or d_km > 350.0:
+        return None
+
+    g_type = "trail" if goal.get("type") == "trail" else "road"
+    km_eff = round(d_km + elev_m / 100.0, 1)
+
+    if g_type == "trail":
+        trail_score = float(snapshot.get("trail_ability_score") or snapshot.get("road_ability_score") or 50.0)
+        tb = normalize_trail_breakdown(snapshot.get("trail_breakdown")) or {}
+        aero = float(tb.get("aerobic_base", trail_score))
+        climb = float(tb.get("climbing", trail_score))
+        gap_eff = float(tb.get("trail_gap_efficiency", trail_score))
+        mtn_endur = float(tb.get("mountain_endurance", trail_score))
+        downhill = float(tb.get("downhill_control", trail_score))
+
+        engine_score = _clamp(0.42 * aero + 0.23 * climb + 0.20 * gap_eff + 0.15 * downhill, 15.0, 98.0)
+        trail_vdot = _clamp(_ability_to_vdot(engine_score), 20.0, 82.0)
+        tech_skill = (0.55 * climb + 0.45 * downhill) / 100.0
+        tech_factor = _clamp(1.24 - 0.14 * tech_skill, 1.10, 1.24)
+
+        pred = predict_trail_custom_seconds(
+            trail_vdot,
+            tech_factor,
+            d_km,
+            elev_m,
+            weekly_climb=weekly_climb,
+            longest_itra_eq_km=longest_itra_eq_km,
+            mtn_endur=mtn_endur,
+        )
+        mid_s = pred["mid_s"]
+        spread = pred["half_band"]
+        low_s = mid_s * (1.0 - spread)
+        high_s = mid_s * (1.0 + spread)
+        step_m = 5 if km_eff <= 100.0 else 10
+        estimated_range = f"{_fmt_trail_clock(low_s, step_m)} - {_fmt_trail_clock(high_s, step_m)}"
+        confidence = str(snapshot.get("trail_confidence") or "low")
+        readiness_pct = round(_clamp(pred["readiness_ratio"] * 100.0, 0.0, 100.0))
+        if readiness_pct >= 80:
+            readiness_level = "high"
+            readiness_note = "近6周爬升量与长距离拉练准备度扎实"
+        elif readiness_pct >= 55:
+            readiness_level = "moderate"
+            if weekly_climb is not None and longest_itra_eq_km is not None:
+                readiness_note = (
+                    f"近6周周爬升 {round(weekly_climb)}m / 最长 {longest_itra_eq_km:.0f} km-eq，"
+                    f"稳步补强爬升耐力可进一步提速"
+                )
+            else:
+                readiness_note = "山地耐力处于稳步积累期，建议按赛程补足长距离爬升拉练"
+        else:
+            readiness_level = "low"
+            if weekly_climb is not None and longest_itra_eq_km is not None:
+                readiness_note = (
+                    f"近6周周爬升({round(weekly_climb)}m)或单次最长({longest_itra_eq_km:.0f} km-eq)明显偏低，"
+                    f"后半程掉速风险较高"
+                )
+            else:
+                readiness_note = "近期越野爬升样本偏少，建议循序增加连续爬升拉练"
+
+        itra_cat, itra_pts = itra_category_and_points(km_eff)
+        expected_itra = (
+            itra_score_from_time(d_km, elev_m, mid_s, score_model=itra_score_model)
+            if d_km >= 5.0 and km_eff >= 8.0
+            else None
+        )
+    else:
+        road_score = float(snapshot.get("road_ability_score") or 50.0)
+        dims = snapshot.get("road_five_dimensions") or {}
+        aerobic = float(dims.get("aerobic_efficiency", road_score))
+        endurance = float(dims.get("endurance", road_score))
+        speed = float(dims.get("speed", road_score))
+        consistency = float(dims.get("consistency", road_score))
+        base_vdot = _clamp(0.55 * _ability_to_vdot(aerobic) + 0.45 * _ability_to_vdot(speed), 18.0, 84.0)
+
+        pred = predict_road_custom_seconds(
+            base_vdot,
+            d_km,
+            elevation_m=elev_m,
+            weekly_km=weekly_km,
+            longest_km=longest_km,
+            endurance_score=endurance,
+            cs_vdot=cs_vdot,
+        )
+        mid_s = pred["mid_s"]
+        band_scale = _clamp(1.18 - (consistency / 260.0), 0.82, 1.18)
+        spread = pred["half_band_base"] * band_scale
+        low_s = mid_s * (1.0 - spread)
+        high_s = mid_s * (1.0 + spread)
+        estimated_range = f"{_fmt_race_clock(low_s)} - {_fmt_race_clock(high_s)}"
+        confidence = str(snapshot.get("road_confidence") or "medium")
+        readiness_pct = round(_clamp(pred["readiness_ratio"] * 100.0, 0.0, 100.0))
+        if readiness_pct >= 80:
+            readiness_level = "high"
+            readiness_note = "近6周跑量与长距离基础扎实，当前距离耐久度良好"
+        elif readiness_pct >= 55:
+            readiness_level = "moderate"
+            if weekly_km is not None and longest_km is not None:
+                readiness_note = (
+                    f"近6周周跑量 {weekly_km:.0f}km / 最长 {longest_km:.0f}km，"
+                    f"稳步拉长单次有氧距离有助于后半程稳配速"
+                )
+            else:
+                readiness_note = "耐力底座稳步提升中，建议保持规律周跑量与长距离拉练"
+        else:
+            readiness_level = "low"
+            if weekly_km is not None and longest_km is not None:
+                readiness_note = (
+                    f"近6周周跑量({weekly_km:.0f}km)与最长单次({longest_km:.0f}km)低于目标赛程建议，"
+                    f"补足耐力跑量可显著压缩完赛时间"
+                )
+            else:
+                readiness_note = "当前跑量储备偏低，建议先夯实有氧跑量再冲击目标成绩"
+
+        itra_cat, itra_pts, expected_itra = None, None, None
+
+    avg_pace_s = mid_s / d_km
+    target_s = parse_target_duration_seconds(goal.get("target"), mid_s)
+    target_formatted = None
+    target_delta_s = None
+    target_status = None
+    target_status_label = None
+    target_gap_label = None
+    if target_s is not None:
+        target_formatted = _fmt_trail_clock(target_s, 1) if (g_type == "trail" and target_s >= 7200) else _fmt_race_clock(target_s)
+        target_delta_s = round(mid_s - target_s)
+        if target_s >= high_s:
+            target_status = "achievable"
+            target_status_label = "当前能力大概率达标"
+        elif target_s >= mid_s:
+            target_status = "on_track"
+            target_status_label = "当前能力基本覆盖"
+        elif target_s >= low_s:
+            target_status = "stretch"
+            target_status_label = "发挥良好有望达成"
+        elif target_s >= low_s * 0.92:
+            target_status = "challenging"
+            target_status_label = "有一定挑战"
+        else:
+            target_status = "ambitious"
+            target_status_label = "差距较大 · 建议阶梯备赛"
+
+        if abs(target_delta_s) < 60:
+            target_gap_label = "与目标基本吻合"
+        elif target_delta_s < 0:
+            target_gap_label = f"预估快于目标约 {_fmt_gap_duration_zh(-target_delta_s)}"
+        else:
+            target_gap_label = f"距目标还差约 {_fmt_gap_duration_zh(target_delta_s)}"
+
+    return {
+        "type": g_type,
+        "distance_km": round(d_km, 2),
+        "elevation_m": round(elev_m, 0),
+        "km_effort": km_eff,
+        "estimated_range": estimated_range,
+        "mid_seconds": round(mid_s),
+        "low_seconds": round(low_s),
+        "high_seconds": round(high_s),
+        "avg_pace_s_per_km": round(avg_pace_s, 1),
+        "avg_pace_fmt": _fmt_pace(avg_pace_s),
+        "confidence": confidence,
+        "readiness_pct": readiness_pct,
+        "readiness_level": readiness_level,
+        "readiness_note": readiness_note,
+        "target_seconds": round(target_s) if target_s is not None else None,
+        "target_formatted": target_formatted,
+        "target_delta_s": target_delta_s,
+        "target_status": target_status,
+        "target_status_label_zh": target_status_label,
+        "target_gap_label_zh": target_gap_label,
+        "itra_category": itra_cat,
+        "itra_points": itra_pts,
+        "expected_itra_score": expected_itra,
+    }
 
 
 def _zone_shares(metrics):
@@ -1789,7 +2089,14 @@ def _evaluate_periodic_report(data, preset_name):
         next_focus.append("关注长距离后半程同负荷心率漂移（目标 < 5%）与跑姿/地形巡航经济性。")
     if data.get("upcoming_goals"):
         g = data["upcoming_goals"][0]
-        next_focus.append(f"备赛锚点：距「{g.get('name') or '目标赛事'}」还剩 {g.get('days_to_race')} 天，按赛前周期节奏微调长距离与减量窗口。")
+        pred = g.get("prediction") if isinstance(g.get("prediction"), dict) else None
+        pred_hint = ""
+        if pred and pred.get("estimated_range"):
+            gap_part = f"，{pred['target_gap_label_zh']}" if pred.get("target_gap_label_zh") else ""
+            pred_hint = f"（当前实时预估 {pred['estimated_range']}{gap_part}）"
+        next_focus.append(
+            f"备赛锚点：距「{g.get('name') or '目标赛事'}」还剩 {g.get('days_to_race')} 天{pred_hint}，按赛前周期节奏微调长距离与减量窗口。"
+        )
 
     md_lines = [
         f"# {headline}",

@@ -368,8 +368,40 @@ export interface CurrentLoad extends LoadPoint {
   status_label_zh: string;
 }
 
+export interface GoalPrediction {
+  type: "road" | "trail" | string;
+  distance_km: number;
+  elevation_m: number;
+  km_effort: number;
+  estimated_range: string;
+  mid_seconds: number;
+  low_seconds: number;
+  high_seconds: number;
+  avg_pace_s_per_km: number;
+  avg_pace_fmt: string;
+  confidence: "high" | "medium" | "low" | string;
+  readiness_pct: number;
+  readiness_level: "high" | "moderate" | "low" | string;
+  readiness_note: string;
+  target_seconds: number | null;
+  target_formatted: string | null;
+  target_delta_s: number | null;
+  target_status: "achievable" | "on_track" | "stretch" | "challenging" | "ambitious" | null;
+  target_status_label_zh: string | null;
+  target_gap_label_zh: string | null;
+  itra_category: string | null;
+  itra_points: number | null;
+  expected_itra_score: number | null;
+}
+
+export interface GoalPredictResponse {
+  has_ability: boolean;
+  predictions: (GoalPrediction | null)[];
+}
+
 export interface DashboardGoal extends Goal {
   days_to_race: number | null;
+  prediction?: GoalPrediction | null;
 }
 
 export interface DashboardOverview {

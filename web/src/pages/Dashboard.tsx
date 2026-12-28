@@ -51,6 +51,7 @@ import {
   subtypeTone,
   type Tone,
 } from "../components/UiPrimitives";
+import { GoalPredictionBlock } from "../components/GoalPredictionBlock";
 
 const RANGES: { key: "3m" | "6m" | "1y" | "all"; label: string }[] = [
   { key: "3m", label: "近 3 月" },
@@ -1033,17 +1034,22 @@ export default function Dashboard({
 
       {/* Row 4: Upcoming Race Goals + Recent 8 Runs */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
-        {/* Goals Countdown */}
+        {/* Goals Countdown + Live Local Prediction */}
         <article className="surface-card lg:col-span-4 p-4 sm:p-5 space-y-3.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CalendarIcon size={16} className="text-coral" />
-              <h3 className="text-sm font-bold text-ink">备赛目标倒计时</h3>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <CalendarIcon size={16} className="text-coral shrink-0" />
+                <h3 className="text-sm font-bold text-ink">备赛目标与实时预估</h3>
+              </div>
+              <p className="mt-0.5 text-[11px] text-ink-subtle">
+                按当前能力与近 6 周跑量/爬升实时测算
+              </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigateSettings("档案")}
-              className="text-xs font-semibold text-coral hover:underline"
+              className="text-xs font-semibold text-coral hover:underline shrink-0"
             >
               管理目标
             </button>
@@ -1053,7 +1059,7 @@ export default function Dashboard({
             <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-6 text-center">
               <p className="text-xs font-medium text-ink">尚未添加备赛赛事</p>
               <p className="mt-1 text-[11px] text-ink-subtle">
-                添加下一场半马、全马或越野赛，周期复盘与 AI 私教将结合开赛倒计时给出减量与配速建议。
+                添加下一场半马、全马或越野赛，系统将基于当前能力实时测算完赛预估区间、目标差距与备赛准备度。
               </p>
               <button
                 type="button"
@@ -1064,21 +1070,28 @@ export default function Dashboard({
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               {data.goals.map((g, idx) => (
                 <div
                   key={`${g.name}-${idx}`}
-                  className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 space-y-1.5"
+                  className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-sm font-bold text-ink">{g.name || "未命名赛事"}</p>
+                        <p className="text-sm font-bold text-ink break-words">
+                          {g.name || "未命名赛事"}
+                        </p>
                         <StatusPill tone={g.type === "trail" ? "trail" : "road"}>
                           {g.type === "trail" ? "越野" : "路跑"}
                         </StatusPill>
+                        {g.type === "trail" && g.prediction?.itra_category && (
+                          <StatusPill tone="neutral" className="text-[11px] px-2 py-0">
+                            {g.prediction.itra_category} 组 · {g.prediction.itra_points} 分
+                          </StatusPill>
+                        )}
                       </div>
-                      <p className="mt-0.5 font-mono text-[11px] text-ink-subtle tabular-nums">
+                      <p className="mt-1 font-mono text-[11px] text-ink-subtle tabular-nums">
                         {g.date} · {g.distance_km} km
                         {g.elevation_m > 0 ? ` · +${g.elevation_m} m` : ""}
                         {g.type === "trail" && g.elevation_m > 0
@@ -1087,7 +1100,7 @@ export default function Dashboard({
                       </p>
                     </div>
                     {g.days_to_race != null && (
-                      <StatusPill tone={g.days_to_race >= 0 ? "coral" : "neutral"}>
+                      <StatusPill tone={g.days_to_race >= 0 ? "coral" : "neutral"} className="shrink-0">
                         {g.days_to_race > 0
                           ? `倒计时 ${g.days_to_race} 天`
                           : g.days_to_race === 0
@@ -1096,11 +1109,11 @@ export default function Dashboard({
                       </StatusPill>
                     )}
                   </div>
-                  {g.target && (
-                    <p className="text-xs text-ink-muted">
-                      目标成绩：<strong className="font-mono text-ink">{g.target}</strong>
-                    </p>
-                  )}
+                  <GoalPredictionBlock
+                    prediction={g.prediction}
+                    target={g.target}
+                    hasAbility={Boolean(data.latest)}
+                  />
                 </div>
               ))}
             </div>

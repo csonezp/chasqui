@@ -12,6 +12,9 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from chasqui.ai.local_algo import estimate_goal_prediction
+from chasqui.ai.physiology import DEFAULT_ITRA_SCORE_MODEL
+
 
 def resolve_period(report_type: str, tz_name: str, target_date: date | None = None, previous_complete: bool = False):
     today = datetime.now(ZoneInfo(tz_name)).date()
@@ -197,6 +200,44 @@ def aggregate_period(store, period: dict) -> dict:
         except (KeyError, ValueError, TypeError):
             continue
     upcoming_goals.sort(key=lambda item: item["days_to_race"])
+    if upcoming_goals and ability_end:
+        since_6w = (ref_end - timedelta(days=41)).isoformat()
+        rows_6w = store.rows(
+            """SELECT calibrated_distance_m, elevation_gain_m FROM activities
+               WHERE status NOT IN ('ignored_short', 'conflict', 'error')
+                 AND substr(start_time_local, 1, 10) >= ?
+                 AND substr(start_time_local, 1, 10) <= ?""",
+            (since_6w, period["as_of"]),
+        )
+        weekly_km_6w = (
+            round(sum((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 6000.0, 1) if rows_6w else None
+        )
+        longest_km_6w = (
+            round(max((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 1000.0, 1) if rows_6w else None
+        )
+        weekly_climb_6w = round(sum((r["elevation_gain_m"] or 0.0) for r in rows_6w) / 6.0, 1) if rows_6w else None
+        longest_itra_6w = (
+            round(
+                max(
+                    (r["calibrated_distance_m"] or 0.0) / 1000.0 + (r["elevation_gain_m"] or 0.0) / 100.0
+                    for r in rows_6w
+                ),
+                1,
+            )
+            if rows_6w
+            else None
+        )
+        itra_score_model = (store.settings("ai") or {}).get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL
+        for goal_item in upcoming_goals[:3]:
+            goal_item["prediction"] = estimate_goal_prediction(
+                goal_item,
+                ability_end,
+                weekly_km=weekly_km_6w,
+                longest_km=longest_km_6w,
+                weekly_climb=weekly_climb_6w,
+                longest_itra_eq_km=longest_itra_6w,
+                itra_score_model=itra_score_model,
+            )
 
     # Determine overall athlete discipline profile for period report specialization
     counts_row = store.one(

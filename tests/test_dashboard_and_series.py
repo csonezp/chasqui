@@ -496,3 +496,131 @@ def test_discipline_profile_three_modes_offseason_and_legacy_enrichment(tmp_path
         assert "downhill_control" in dash_t["latest"]["trail_breakdown"]
         assert "20k" in dash_t["latest"]["estimated_trail_times"]
 
+
+def test_live_race_goal_predictions_dashboard_preview_and_realtime_update(tmp_path):
+    from datetime import timedelta
+
+    app = create_app(tmp_path / "data_goals")
+    store = app.state.store
+    store.update("ai", {"active": "local_algo"})
+
+    today = datetime.now(UTC).date()
+    goals_cfg = [
+        {
+            "name": "历史测试赛",
+            "date": (today - timedelta(days=10)).isoformat(),
+            "type": "road",
+            "distance_km": 10.0,
+            "elevation_m": 0,
+            "target": "45:00",
+        },
+        {
+            "name": "崇礼 50K",
+            "date": (today + timedelta(days=45)).isoformat(),
+            "type": "trail",
+            "distance_km": 50.0,
+            "elevation_m": 2500,
+            "target": "7h30m",
+        },
+        {
+            "name": "春季半马",
+            "date": (today + timedelta(days=20)).isoformat(),
+            "type": "road",
+            "distance_km": 21.1,
+            "elevation_m": 0,
+            "target": "1:40:00",
+        },
+    ]
+    store.update("profile", {"goals": goals_cfg})
+
+    def wait_task(client, task_id):
+        for _ in range(120):
+            st = client.get(f"/api/v1/tasks/{task_id}").json()
+            if st["status"] not in ("queued", "running"):
+                return st
+            time.sleep(0.05)
+        raise AssertionError("task timed out")
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        # 1. Cold start (no scored runs yet): graceful None predictions + upcoming-first sort order
+        dash_cold = client.get("/api/v1/dashboard?range=6m").json()
+        assert [g["name"] for g in dash_cold["goals"]] == ["春季半马", "崇礼 50K", "历史测试赛"]
+        assert all(g["prediction"] is None for g in dash_cold["goals"])
+
+        preview_cold = client.post(
+            "/api/v1/goals/predict",
+            json={"goals": [{"type": "road", "distance_km": 21.1, "elevation_m": 0, "target": "1:40:00"}]},
+        ).json()
+        assert preview_cold == {"has_ability": False, "predictions": [None]}
+
+        # 2. Ingest & score a recent run with local_algo -> Dashboard immediately computes live predictions
+        now_ts = int(time.time()) - 86400
+        fit = tmp_path / "recent-run.fit"
+        fit.write_bytes(make_fit(start=now_ts, distance=12000, duration=3600, hr=148))
+        ingest(
+            store,
+            fit,
+            {
+                "activityId": 93001,
+                "activityName": "有氧测试跑",
+                "activityType": {"typeKey": "running"},
+                "startTimeGMT": datetime.fromtimestamp(now_ts, UTC).isoformat(),
+                "distance": 12000,
+                "duration": 3600,
+            },
+            "garmin_personal_api",
+        )
+        t1 = client.post("/api/v1/replays/full", json={}).json()["task_id"]
+        assert wait_task(client, t1)["status"] == "completed"
+
+        dash_live = client.get("/api/v1/dashboard?range=6m").json()
+        by_name = {g["name"]: g for g in dash_live["goals"]}
+        hm_pred = by_name["春季半马"]["prediction"]
+        trail_pred = by_name["崇礼 50K"]["prediction"]
+        assert hm_pred is not None
+        assert hm_pred["estimated_range"] and hm_pred["avg_pace_fmt"] != "—"
+        assert hm_pred["target_seconds"] == 6000
+        assert hm_pred["target_status"] in {"achievable", "on_track", "stretch", "challenging", "ambitious"}
+        assert 0 <= hm_pred["readiness_pct"] <= 100
+
+        assert trail_pred is not None
+        assert trail_pred["itra_category"] == "M" and trail_pred["itra_points"] == 3
+        assert trail_pred["expected_itra_score"] is not None
+        assert trail_pred["target_seconds"] == 27000
+
+        # 3. Preview endpoint works for unsaved draft goals (empty name/date allowed)
+        draft_resp = client.post(
+            "/api/v1/goals/predict",
+            json={
+                "goals": [
+                    {"name": "", "date": "", "type": "trail", "distance_km": 68.0, "elevation_m": 3800, "target": "12h"},
+                    {"name": "", "date": "", "type": "road", "distance_km": 0, "elevation_m": 0, "target": ""},
+                ]
+            },
+        )
+        assert draft_resp.status_code == 200
+        draft_data = draft_resp.json()
+        assert draft_data["has_ability"] is True
+        assert draft_data["predictions"][0]["km_effort"] == 106.0
+        assert draft_data["predictions"][0]["itra_category"] == "M"
+        assert draft_data["predictions"][1] is None
+
+        # 4. Real-time reactivity: ability snapshot improves -> predictions immediately get faster without editing goals
+        cur_row = store.one("SELECT activity_id, snapshot_json FROM ability_snapshots WHERE is_current=1")
+        boosted = json.loads(cur_row["snapshot_json"])
+        boosted["road_ability_score"] = min(92.0, boosted["road_ability_score"] + 12.0)
+        for k in ("endurance", "speed", "aerobic_efficiency", "running_economy", "consistency"):
+            boosted["road_five_dimensions"][k] = min(92.0, boosted["road_five_dimensions"][k] + 12.0)
+        boosted["trail_ability_score"] = min(92.0, boosted["trail_ability_score"] + 12.0)
+        for k in ("aerobic_base", "climbing", "trail_gap_efficiency", "mountain_endurance", "downhill_control"):
+            boosted["trail_breakdown"][k] = min(92.0, boosted["trail_breakdown"][k] + 12.0)
+        with store.write() as conn:
+            conn.execute(
+                "UPDATE ability_snapshots SET snapshot_json=? WHERE activity_id=? AND is_current=1",
+                (dump(boosted), cur_row["activity_id"]),
+            )
+        dash_boosted = client.get("/api/v1/dashboard?range=6m").json()
+        by_name_after = {g["name"]: g for g in dash_boosted["goals"]}
+        assert by_name_after["春季半马"]["prediction"]["mid_seconds"] < hm_pred["mid_seconds"]
+        assert by_name_after["崇礼 50K"]["prediction"]["mid_seconds"] < trail_pred["mid_seconds"]
+

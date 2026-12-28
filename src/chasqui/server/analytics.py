@@ -7,7 +7,8 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from chasqui.ai.local_algo import estimate_trail_times
+from chasqui.ai.local_algo import estimate_goal_prediction, estimate_trail_times
+from chasqui.ai.physiology import DEFAULT_ITRA_SCORE_MODEL, fit_critical_speed
 from chasqui.ai.schemas import normalize_trail_breakdown
 from chasqui.config import PublicError, atomic_write, dump
 from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate
@@ -149,6 +150,10 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
 
     cutoff_6w = (today - timedelta(days=41)).isoformat()
     rows_6w = [r for r in rows if r["start_time_local"][:10] >= cutoff_6w]
+    weekly_km_6w = round(sum((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 6000.0, 1) if rows_6w else None
+    longest_run_km_6w = (
+        round(max((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 1000.0, 1) if rows_6w else None
+    )
     weekly_climb_6w = round(sum((r["elevation_gain_m"] or 0.0) for r in rows_6w) / 6.0, 1) if rows_6w else None
     longest_itra_6w = (
         round(
@@ -360,7 +365,22 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
         st, st_zh = _load_status(latest_load["tsb"], acwr)
         current_load = {**latest_load, "acwr": acwr, "status": st, "status_label_zh": st_zh}
 
-    # Upcoming race goals countdown
+    # Rolling 90-day Critical Speed VDOT for live road goal predictions (matches engine.py)
+    rolling_90d_mmp: dict[str, float] = {}
+    for r in road_90d:
+        raw_mmp = (parsed_metrics_by_id.get(r["activity_id"]) or {}).get("mmp_gap_speed_m_s")
+        if isinstance(raw_mmp, dict):
+            for dur_k, spd_v in raw_mmp.items():
+                if spd_v is None:
+                    continue
+                fval = float(spd_v)
+                if dur_k not in rolling_90d_mmp or fval > rolling_90d_mmp[dur_k]:
+                    rolling_90d_mmp[dur_k] = fval
+    cs_fit_90d = fit_critical_speed(rolling_90d_mmp) if rolling_90d_mmp else None
+    cs_vdot_90d = cs_fit_90d["cs_vdot"] if cs_fit_90d else None
+    itra_score_model = (store.settings("ai") or {}).get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL
+
+    # Upcoming race goals countdown + live pure-local finish-time predictions
     goals = []
     for g in profile.get("goals", []):
         try:
@@ -368,11 +388,23 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
             days_left = (g_date - today).days
         except (KeyError, ValueError, TypeError):
             days_left = None
-        goals.append({**g, "days_to_race": days_left})
+        pred = estimate_goal_prediction(
+            g,
+            latest,
+            weekly_km=weekly_km_6w,
+            longest_km=longest_run_km_6w,
+            weekly_climb=weekly_climb_6w,
+            longest_itra_eq_km=longest_itra_6w,
+            cs_vdot=cs_vdot_90d,
+            itra_score_model=itra_score_model,
+        )
+        goals.append({**g, "days_to_race": days_left, "prediction": pred})
     goals.sort(
         key=lambda item: (
-            item["days_to_race"] is None,
-            item["days_to_race"] if item["days_to_race"] is not None else 99999,
+            2 if item["days_to_race"] is None else (0 if item["days_to_race"] >= 0 else 1),
+            item["days_to_race"]
+            if (item["days_to_race"] is not None and item["days_to_race"] >= 0)
+            else (-(item["days_to_race"] or 0)),
         )
     )
 
@@ -424,6 +456,97 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
         "current_load": current_load,
         "goals": goals,
         "recent_activities": recent_activities,
+    }
+
+
+def predict_race_goals(store, goals: list[dict] | None = None) -> dict:
+    """Compute real-time pure-local finish-time predictions for arbitrary race goals."""
+    sync_cfg = store.settings("sync")
+    today = datetime.now(ZoneInfo(sync_cfg["timezone"])).date()
+    latest_row = store.one(
+        """SELECT s.snapshot_json
+           FROM ability_snapshots s
+           JOIN activities a USING(activity_id)
+           WHERE s.is_current = 1 AND a.status NOT IN ('ignored_short', 'conflict', 'error')
+           ORDER BY a.start_time_local DESC, a.start_time_utc DESC, a.activity_id DESC
+           LIMIT 1"""
+    )
+    latest = json.loads(latest_row["snapshot_json"]) if latest_row else None
+    goals_input = goals if goals is not None else (store.settings("profile").get("goals") or [])
+    if not latest:
+        return {"has_ability": False, "predictions": [None for _ in goals_input]}
+
+    cutoff_90d = (today - timedelta(days=89)).isoformat()
+    cutoff_6w = (today - timedelta(days=41)).isoformat()
+    rows_90d = store.rows(
+        """SELECT a.run_subtype, a.start_time_local, a.calibrated_distance_m,
+                  a.elevation_gain_m, m.metrics_json
+           FROM activities a
+           JOIN activity_metrics m ON m.activity_id = a.activity_id AND m.is_current = 1
+           WHERE a.status NOT IN ('ignored_short', 'conflict', 'error')
+             AND substr(a.start_time_local, 1, 10) >= ?""",
+        (cutoff_90d,),
+    )
+    road_90d = [r for r in rows_90d if r["run_subtype"] != "trail_run"]
+    trail_90d = [r for r in rows_90d if r["run_subtype"] == "trail_run"]
+    rows_6w = [r for r in rows_90d if r["start_time_local"][:10] >= cutoff_6w]
+
+    weekly_km_6w = round(sum((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 6000.0, 1) if rows_6w else None
+    longest_run_km_6w = (
+        round(max((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 1000.0, 1) if rows_6w else None
+    )
+    weekly_climb_6w = round(sum((r["elevation_gain_m"] or 0.0) for r in rows_6w) / 6.0, 1) if rows_6w else None
+    longest_itra_6w = (
+        round(
+            max(
+                (r["calibrated_distance_m"] or 0.0) / 1000.0 + (r["elevation_gain_m"] or 0.0) / 100.0
+                for r in rows_6w
+            ),
+            1,
+        )
+        if rows_6w
+        else None
+    )
+    latest = enrich_snapshot(
+        latest,
+        road_90d_runs=len(road_90d),
+        trail_90d_runs=len(trail_90d),
+        weekly_climb=weekly_climb_6w,
+        longest_itra_eq_km=longest_itra_6w,
+    )
+
+    rolling_90d_mmp: dict[str, float] = {}
+    for r in road_90d:
+        try:
+            raw_mmp = json.loads(r["metrics_json"]).get("mmp_gap_speed_m_s")
+        except (TypeError, ValueError):
+            raw_mmp = None
+        if isinstance(raw_mmp, dict):
+            for dur_k, spd_v in raw_mmp.items():
+                if spd_v is None:
+                    continue
+                fval = float(spd_v)
+                if dur_k not in rolling_90d_mmp or fval > rolling_90d_mmp[dur_k]:
+                    rolling_90d_mmp[dur_k] = fval
+    cs_fit_90d = fit_critical_speed(rolling_90d_mmp) if rolling_90d_mmp else None
+    cs_vdot_90d = cs_fit_90d["cs_vdot"] if cs_fit_90d else None
+    itra_score_model = (store.settings("ai") or {}).get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL
+
+    return {
+        "has_ability": True,
+        "predictions": [
+            estimate_goal_prediction(
+                g,
+                latest,
+                weekly_km=weekly_km_6w,
+                longest_km=longest_run_km_6w,
+                weekly_climb=weekly_climb_6w,
+                longest_itra_eq_km=longest_itra_6w,
+                cs_vdot=cs_vdot_90d,
+                itra_score_model=itra_score_model,
+            )
+            for g in goals_input
+        ],
     }
 
 

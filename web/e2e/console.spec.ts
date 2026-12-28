@@ -141,6 +141,28 @@ test("Phase 2 全链路：导入 FIT、能力总览 ECharts（0 CSP 报错）、
   await page.getByRole("button", { name: "全部", exact: true }).click();
   await expect.poll(() => page.locator("canvas").count()).toBeGreaterThanOrEqual(4);
 
+  // 3b. Race Goals live local prediction in Settings (live preview) and Dashboard (on-open calculation)
+  await page.getByRole("button", { name: "管理目标", exact: true }).click();
+  await page.getByRole("button", { name: "添加赛事" }).click();
+  await page.getByLabel("赛事名称").fill("2027 崇礼 50K");
+  await page.getByLabel("比赛日期").fill("2027-07-10");
+  await page.getByLabel("赛事类型").selectOption("trail");
+  await page.getByLabel("距离（km）").fill("50");
+  await page.getByLabel("爬升（m）").fill("2500");
+  await page.getByLabel("目标成绩").fill("7h30m");
+  await expect(page.getByText("当前能力实时预估")).toBeVisible();
+  await expect(page.getByText("M 组 · 3 分")).toBeVisible();
+  await expect(page.getByText("预计 ITRA")).toBeVisible();
+  await page.getByRole("button", { name: "保存档案", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("档案已保存");
+
+  await nav.getByRole("button", { name: "能力总览", exact: true }).click();
+  await expect(page.getByText("备赛目标与实时预估")).toBeVisible();
+  await expect(page.getByText("2027 崇礼 50K")).toBeVisible();
+  await expect(page.getByText("当前能力实时预估")).toBeVisible();
+  await expect(page.getByText("M 组 · 3 分")).toBeVisible();
+  await expect(page.getByText("当前备赛准备度")).toBeVisible();
+
   // 4. Activities full-DB list + preview drawer + full detail page deep link
   await nav.getByRole("button", { name: "跑步记录", exact: true }).click();
   await page.getByRole("button", { name: "六月晨跑" }).click();

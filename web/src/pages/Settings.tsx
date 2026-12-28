@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   aiProviders,
@@ -12,6 +12,8 @@ import {
   formatBytes,
   formatDateTime,
   type Goal,
+  type GoalPrediction,
+  type GoalPredictResponse,
   ITRA_SCORE_MODELS,
   type ItraScoreModel,
   LOCAL_ALGO_PRESETS,
@@ -56,6 +58,7 @@ import {
   statusTone,
   ToggleSwitch,
 } from "../components/UiPrimitives";
+import { GoalPredictionBlock } from "../components/GoalPredictionBlock";
 
 type Props = {
   command: Command;
@@ -138,6 +141,56 @@ function SettingsForm({
   const [currentPwd, setCurrentPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [confirmPwd, setConfirmPwd] = useState("");
+  const [goalPreds, setGoalPreds] = useState<{
+    hasAbility: boolean;
+    items: (GoalPrediction | null)[];
+  }>({ hasAbility: true, items: [] });
+
+  const normalizedGoalsPayload = useMemo(
+    () =>
+      profile.goals.map((g) => ({
+        name: g.name || "",
+        date: g.date || "",
+        type: g.type === "trail" ? "trail" : "road",
+        distance_km: Number.isFinite(Number(g.distance_km))
+          ? Math.max(0, Math.min(500, Number(g.distance_km)))
+          : 0,
+        elevation_m: Number.isFinite(Number(g.elevation_m))
+          ? Math.max(0, Math.min(50000, Number(g.elevation_m)))
+          : 0,
+        target: g.target || "",
+      })),
+    [profile.goals]
+  );
+  const goalsPayloadKey = useMemo(
+    () => JSON.stringify(normalizedGoalsPayload),
+    [normalizedGoalsPayload]
+  );
+
+  useEffect(() => {
+    if (tab !== "档案") return;
+    const parsed = JSON.parse(goalsPayloadKey) as typeof normalizedGoalsPayload;
+    if (parsed.length === 0) {
+      setGoalPreds({ hasAbility: true, items: [] });
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api<GoalPredictResponse>("/goals/predict", "POST", { goals: parsed })
+        .then((res) => {
+          if (!cancelled) {
+            setGoalPreds({ hasAbility: res.has_ability, items: res.predictions });
+          }
+        })
+        .catch(() => {
+          // Non-blocking preview; keep previous predictions if offline
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, goalsPayloadKey]);
 
   const probes = useData<ProviderProbe[]>("/ai/providers/probe", 0);
   const capsPath = `/ai/providers/${editingProvider}/capabilities`;
@@ -613,7 +666,9 @@ function SettingsForm({
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-bold text-ink">备赛目标</h3>
-                  <p className="text-xs text-ink-subtle">自动计算开赛倒计时，用于日常训练建议与周报评估</p>
+                  <p className="text-xs text-ink-subtle">
+                    每次打开页面按当前能力与近 6 周训练量实时测算完赛预估，无需写死过期成绩
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -648,13 +703,14 @@ function SettingsForm({
                 <div className="space-y-3">
                   {profile.goals.map((goal, idx) => {
                     const left = daysUntil(goal.date);
+                    const livePred = goalPreds.items[idx] ?? null;
                     return (
                       <div
                         key={idx}
                         className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-3"
                       >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-bold text-ink">
                               目标赛事 #{idx + 1}
                             </span>
@@ -663,10 +719,15 @@ function SettingsForm({
                                 {left > 0 ? `距开赛 ${left} 天` : left === 0 ? "就在今天" : "已过赛期"}
                               </StatusPill>
                             )}
+                            {goal.type === "trail" && livePred?.itra_category && (
+                              <StatusPill tone="trail">
+                                {livePred.itra_category} 组 · {livePred.itra_points} 分
+                              </StatusPill>
+                            )}
                           </div>
                           <button
                             type="button"
-                            className="btn-ghost text-xs text-rose-600 hover:bg-rose-50 py-1 px-2"
+                            className="btn-ghost text-xs text-rose-600 hover:bg-rose-50 py-1 px-2 shrink-0"
                             onClick={() =>
                               setProfile({
                                 ...profile,
@@ -734,11 +795,17 @@ function SettingsForm({
                             <input
                               className="field-input font-mono"
                               value={goal.target}
-                              placeholder="如 1:35:00 或 6:30:00"
+                              placeholder="如 1:35:00 / 破4 / 6h30m"
                               onChange={(e) => updateGoal(idx, "target", e.target.value)}
                             />
                           </label>
                         </div>
+                        <GoalPredictionBlock
+                          prediction={livePred}
+                          target={goal.target}
+                          hasAbility={goalPreds.hasAbility}
+                          compact
+                        />
                       </div>
                     );
                   })}
