@@ -868,7 +868,11 @@ def create_app(directory=None, web_dir=None):
                 uuid4().hex,
                 "test",
                 mode,
-                {"title": "Chasqui · 测试卡", "description": "飞书投递通道已收到测试消息。"},
+                {
+                    "title": "Chasqui · 通道测试与排版预览",
+                    "description": "飞书投递通道已连通，以下为卡片 2.0 宫格、分段表、心率条形图与折叠面板渲染样例。",
+                    "sample_preview": True,
+                },
             )
         return {"queued": True}
 
@@ -910,10 +914,13 @@ def create_app(directory=None, web_dir=None):
                     "activity_id": identity,
                     "title": item["title"],
                     "run_subtype": item["run_subtype"],
+                    "start_time_local": item.get("start_time_local"),
+                    "data_quality_grade": item.get("data_quality_grade"),
                     "discipline_profile": item.get("discipline_profile", "dual"),
                     "metrics": item["metrics"],
                     "distance_m": item["calibrated_distance_m"],
                     "duration_s": item["moving_duration_s"],
+                    "calibrated": any(step.get("applied") for step in (item.get("calibration_log") or [])[:3]),
                     "result": current["evaluation"],
                 },
                 identity,

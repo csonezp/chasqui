@@ -359,3 +359,256 @@ def test_equal_trail_feishu_cards_and_itra_top_runs(store, tmp_path):
     assert "越野综合分" in dumped_tr
     assert "路跑综合分" not in dumped_tr
 
+
+def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
+    # 1. Single-run card: core KPI + per-km splits directly visible; HR chart, physiology, form & coach in collapsible panels
+    splits_12k = [
+        {
+            "km": i,
+            "distance_m": 1000.0 if i < 12 else 450.0,
+            "time_s": 295.0 - (i % 3) * 8.0 if i < 12 else 135.0,
+            "pace_s_km": 295.0 - (i % 3) * 8.0 if i < 12 else 300.0,
+            "avg_gap_s_km": 290.0 - (i % 3) * 6.0,
+            "avg_hr": 144.0 + i,
+            "avg_cadence": 176.0 + (i % 4),
+            "avg_power_w": 260.0 + i * 2,
+            "elevation_gain_m": 12.0,
+            "elevation_loss_m": 10.0,
+            "is_partial": i == 12,
+        }
+        for i in range(1, 13)
+    ]
+    card = make_card(
+        "single_run",
+        {
+            "activity_id": "act-rich-1",
+            "title": "奥森 12K 阈值巡航",
+            "run_subtype": "road_run",
+            "start_time_local": "2026-12-28T07:15:00",
+            "data_quality_grade": "A",
+            "calibrated": True,
+            "discipline_profile": "dual",
+            "distance_m": 11450.0,
+            "duration_s": 3340.0,
+            "metrics": {
+                "avg_pace_s_per_km": 291.7,
+                "avg_gap_s_per_km": 287.0,
+                "avg_hr": 152.0,
+                "max_hr": 171.0,
+                "hr_reserve_pct": 76.5,
+                "hr_zones_s": [180.0, 1620.0, 920.0, 540.0, 80.0],
+                "efficiency_factor": 1.41,
+                "aerobic_decoupling_pct": 2.4,
+                "effective_vdot": 51.2,
+                "reference_anchor": 72.0,
+                "banister_trimp": 118.4,
+                "elevation_gain_m": 135.0,
+                "climbing_vam_m_per_h": 620.0,
+                "descending_vam_m_per_h": 740.0,
+                "avg_cadence": 178.0,
+                "avg_stride_length_m": 1.16,
+                "gct_ms": 238.0,
+                "vertical_oscillation_cm": 8.4,
+                "vertical_ratio_pct": 7.2,
+                "avg_power_w": 268.0,
+                "normalized_power_w": 274.0,
+                "intensity_factor": 0.91,
+                "variability_index": 1.02,
+                "pace_cv": 0.032,
+                "split_ratio": 0.98,
+                "aerobic_training_effect": 3.8,
+                "anaerobic_training_effect": 1.2,
+                "avg_respiration_rate": 32.0,
+                "max_respiration_rate": 41.0,
+                "atl_snapshot": 52.0,
+                "ctl_snapshot": 56.0,
+                "tsb_snapshot": 4.0,
+                "terrain_pace_s_km": {"uphill": 318.0, "flat": 288.0, "downhill": 274.0},
+                "segments": [{"type": "warmup", "duration_s": 600}, {"type": "tempo", "duration_s": 2140}, {"type": "cooldown", "duration_s": 600}],
+                "splits": splits_12k,
+            },
+            "result": {
+                "run_type_label_zh": "乳酸阈值跑",
+                "single_scores": {
+                    "ability_score": 73.4,
+                    "quality_score": 92.0,
+                    "quality_breakdown": {
+                        "heart_rate_control": 94,
+                        "pacing_stability": 91,
+                        "intensity_alignment": 93,
+                        "late_stage_durability": 90,
+                        "completion": 92,
+                    },
+                },
+                "overall_scores_update": {
+                    "road_ability_score": 72.8,
+                    "road_delta": 0.6,
+                    "trail_ability_score": 66.1,
+                    "trail_delta": 0.2,
+                    "road_five_dimensions": {
+                        "endurance": 72,
+                        "speed": 74,
+                        "aerobic_efficiency": 73,
+                        "running_economy": 71,
+                        "consistency": 75,
+                    },
+                    "estimated_race_times": {
+                        "5k": "19:50 - 20:30",
+                        "10k": "41:20 - 42:40",
+                        "half_marathon": "1:32:00 - 1:36:00",
+                        "marathon": "3:18:00 - 3:28:00",
+                    },
+                    "update_reasoning": "阈值段心率稳定且负劈明显",
+                },
+                "ai_review": {
+                    "headline": "执行度极佳的乳酸阈值巡航",
+                    "summary": "中后程配速稳健，心率解耦仅 2.4%。",
+                    "highlights": ["负劈节奏控制稳健", "触地时间 238ms 经济性优秀"],
+                    "issues": ["起跑第一公里略慢"],
+                    "next_workout_suggestion": "明日安排 45 分钟 Z2 轻松恢复跑",
+                    "recovery_tip": "跑后补充碳水与电解质，放松小腿",
+                },
+            },
+        },
+        dashboard="http://127.0.0.1:8080",
+    )
+    assert card["schema"] == "2.0"
+    assert card["header"]["subtitle"]["content"] == "2026-12-28 07:15 · 奥森 12K 阈值巡航"
+    assert len(card["header"]["text_tag_list"]) == 3
+
+    top_elements = card["body"]["elements"]
+    # Core KPI column_sets and splits table must be directly visible at top level
+    top_tables = [el for el in top_elements if el["tag"] == "table"]
+    assert len(top_tables) == 1
+    splits_tbl = top_tables[0]
+    assert splits_tbl["freeze_first_column"] is True
+    assert splits_tbl["page_size"] == 10
+    assert len(splits_tbl["rows"]) == 12
+    tbl_dump = json.dumps(splits_tbl, ensure_ascii=False)
+    assert "最快" in tbl_dump and "最慢" in tbl_dump and "0.45k" in tbl_dump
+
+    # Secondary physiology, power/form/terrain, snapshot, and coach review must be collapsible panels (collapsed by default)
+    panels = [el for el in top_elements if el["tag"] == "collapsible_panel"]
+    assert len(panels) == 4
+    assert all(p["expanded"] is False for p in panels)
+
+    # First collapsible panel must embed native VChart horizontal bar chart for Z1-Z5 HR zones
+    charts = [el for el in panels[0]["elements"] if el["tag"] == "chart"]
+    assert len(charts) == 1
+    spec = charts[0]["chart_spec"]
+    assert spec["type"] == "bar" and spec["direction"] == "horizontal"
+    assert spec["xField"] == "pct" and spec["yField"] == "zone" and spec["seriesField"] == "zone"
+    assert spec["legends"]["visible"] is False
+    assert {ax["orient"] for ax in spec["axes"]} == {"left", "bottom"}
+    assert len(spec["data"]["values"]) == 5
+
+    # Button uses Card 2.0 open_url behaviors
+    btns = [el for el in top_elements if el["tag"] == "button"]
+    assert len(btns) == 1 and btns[0]["behaviors"][0]["type"] == "open_url"
+    assert len(json.dumps(card, ensure_ascii=False).encode("utf-8")) < 28_000
+
+    # 2. Ultra-long 100 km run auto-buckets splits into 5 km rows and stays safely under Feishu's 30 KB limit
+    splits_100k = [
+        {
+            "km": i,
+            "distance_m": 1000.0,
+            "time_s": 540.0 + (i % 7) * 10.0,
+            "pace_s_km": 540.0 + (i % 7) * 10.0,
+            "avg_gap_s_km": 370.0,
+            "avg_hr": 140.0,
+            "elevation_gain_m": 50.0,
+            "elevation_loss_m": 50.0,
+        }
+        for i in range(1, 101)
+    ]
+    ultra_card = make_card(
+        "single_run",
+        {
+            "activity_id": "act-100k",
+            "title": "崇礼 100K",
+            "run_subtype": "trail_run",
+            "discipline_profile": "trail_only",
+            "distance_m": 100000.0,
+            "duration_s": 57000.0,
+            "metrics": {"avg_pace_s_per_km": 570.0, "elevation_gain_m": 5000.0, "splits": splits_100k},
+            "result": {
+                "run_type_label_zh": "百公里越野赛",
+                "single_scores": {"ability_score": 76.0, "quality_score": 88.0},
+                "overall_scores_update": {
+                    "road_ability_score": 68.0,
+                    "road_delta": 0.0,
+                    "trail_ability_score": 75.5,
+                    "trail_delta": 1.1,
+                },
+                "ai_review": {"headline": "百公里完赛", "summary": "分配稳健"},
+            },
+        },
+    )
+    ultra_tbl = next(el for el in ultra_card["body"]["elements"] if el["tag"] == "table")
+    assert len(ultra_tbl["rows"]) == 20  # 100 km bucketed by 5 km
+    assert "1–5K" in ultra_tbl["rows"][0]["km"]
+    assert len(json.dumps(ultra_card, ensure_ascii=False).encode("utf-8")) < 28_000
+
+    # 3. Periodic report card: KPI grid + key_runs table visible; VChart HR zones, upcoming goals & summary in panels
+    rep_card = make_card(
+        "periodic_report",
+        {
+            "report_id": "rep-rich-1",
+            "report_type": "weekly",
+            "period_key": "2026-W52",
+            "title": "周报 · 52.4 km / 4 次训练",
+            "stats": {
+                "period_start": "2026-12-21",
+                "period_end": "2026-12-27",
+                "discipline_profile": "dual",
+                "run_count": 4,
+                "scored_count": 4,
+                "total_distance_km": 52.4,
+                "total_duration_s": 16200.0,
+                "total_elevation_gain_m": 920.0,
+                "volume_change_pct": 11.2,
+                "hr_coverage_ratio": 0.98,
+                "hr_zones_s": [1200, 11800, 1800, 1100, 300],
+                "hr_zones_pct": [7.4, 72.8, 11.1, 6.8, 1.9],
+                "seiler_80_20": {"low_pct": 80.2, "mid_pct": 11.1, "high_pct": 8.7},
+                "ability_end": {"road_ability_score": 72.8, "trail_ability_score": 66.1},
+                "road_delta": 0.6,
+                "trail_delta": 0.4,
+                "load_end": {"atl": 52.0, "ctl": 55.0, "tsb": 3.0},
+                "key_runs": [
+                    {"date": "2026-12-26", "title": "西山越野", "distance_km": 18.0, "elevation_gain_m": 820, "ability_score": 74.0, "quality_score": 90.0},
+                    {"date": "2026-12-24", "title": "阈值巡航", "distance_km": 12.0, "elevation_gain_m": 40, "ability_score": 73.4, "quality_score": 92.0},
+                ],
+                "upcoming_goals": [
+                    {
+                        "name": "春季半马",
+                        "days_to_race": 30,
+                        "target": "1:35:00",
+                        "prediction": {"estimated_range": "1:32:00 - 1:36:30", "target_gap_label_zh": "预估快于目标约 1分钟"},
+                    }
+                ],
+            },
+            "report": {
+                "headline": "完美极化周",
+                "summary": "本周训练节奏稳定，有氧占比 80.2%。",
+                "highlights": ["跑量稳健提升 11.2%"],
+                "fatigue_and_risk": "TSB +3.0，处于良性适应期。",
+                "next_period_focus": ["保持 80/20 极化分布", "周末安排一次 22 km 长距离"],
+            },
+        },
+        dashboard="http://127.0.0.1:8080",
+    )
+    rep_els = rep_card["body"]["elements"]
+    assert any(el["tag"] == "table" and len(el["rows"]) == 2 for el in rep_els)
+    rep_panels = [el for el in rep_els if el["tag"] == "collapsible_panel"]
+    assert len(rep_panels) == 3
+    assert any(el["tag"] == "chart" and el["chart_spec"]["direction"] == "horizontal" for el in rep_panels[0]["elements"])
+    assert "春季半马" in json.dumps(rep_panels[1], ensure_ascii=False)
+
+    # 4. Sample preview test card exercises table + VChart + collapsible_panel
+    tcard = make_card("test", {"title": "通道测试", "sample_preview": True}, dashboard="http://127.0.0.1:8080")
+    t_els = tcard["body"]["elements"]
+    assert any(el["tag"] == "table" for el in t_els)
+    t_panels = [el for el in t_els if el["tag"] == "collapsible_panel"]
+    assert len(t_panels) == 1 and t_panels[0]["elements"][0]["tag"] == "chart"
+

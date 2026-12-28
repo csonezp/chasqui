@@ -1,11 +1,74 @@
-"""Feishu Interactive Card 2.0 templates (single run, periodic report, status, backfill, ops alert)."""
+"""Feishu Interactive Card 2.0 rich templates (single run, periodic report, test preview, summary, alerts).
+
+Uses native Card JSON 2.0 components supported across both Webhook custom bots and App Bots:
+- `header` with `subtitle` + `text_tag_list`
+- `column_set` (`trisect` / `bisect`) Bento KPI tiles with `background_style: "grey"`
+- `table` with `freeze_first_column: true`, `page_size: 10`, and `<text_tag>` highlights
+- `chart` (VChart) native horizontal bar chart for Z1-Z5 HR zones
+- `collapsible_panel` for secondary physiology, power/biomechanics/terrain, and coach review
+"""
+
+from chasqui.ai.schemas import normalize_trail_breakdown
+
+SUBTYPE_LABELS = {
+    "road_run": ("路跑", "blue"),
+    "trail_run": ("越野跑", "turquoise"),
+    "track_run": ("操场跑", "orange"),
+    "treadmill_run": ("跑步机", "neutral"),
+    "other_run": ("跑步", "neutral"),
+}
+
+GRADE_COLORS = {"A": "green", "B": "blue", "C": "orange", "D": "red"}
+
+ZONE_SPECS = (
+    ("Z1 恢复", "#94A3B8"),
+    ("Z2 有氧", "#3B82F6"),
+    ("Z3 节奏", "#10B981"),
+    ("Z4 阈值", "#F59E0B"),
+    ("Z5 无氧", "#E85D3F"),
+)
+
+QUALITY_LABELS = (
+    ("heart_rate_control", "心率控制"),
+    ("pacing_stability", "配速稳定"),
+    ("intensity_alignment", "强度匹配"),
+    ("late_stage_durability", "后程稳态"),
+    ("completion", "完成度"),
+)
+
+ROAD_DIM_LABELS = (
+    ("endurance", "耐力"),
+    ("speed", "速度"),
+    ("aerobic_efficiency", "有氧"),
+    ("running_economy", "跑姿"),
+    ("consistency", "规律"),
+)
+
+TRAIL_DIM_LABELS = (
+    ("aerobic_base", "底座"),
+    ("climbing", "爬坡"),
+    ("trail_gap_efficiency", "起伏"),
+    ("mountain_endurance", "耐力"),
+    ("downhill_control", "下坡"),
+)
+
+SEGMENT_LABELS = {
+    "warmup": "热身",
+    "steady": "稳定",
+    "interval": "间歇",
+    "tempo": "阈值",
+    "cooldown": "放松",
+    "climb": "爬坡",
+    "descent": "下坡",
+}
 
 
-def _fmt_pace(sec_per_km):
+def _fmt_pace(sec_per_km, *, with_unit=True):
     if sec_per_km is None or sec_per_km <= 0:
         return "—"
     rounded = round(sec_per_km)
-    return f"{rounded // 60}:{rounded % 60:02d}/km"
+    base = f"{rounded // 60}:{rounded % 60:02d}"
+    return f"{base}/km" if with_unit else base
 
 
 def _fmt_duration(seconds):
@@ -17,10 +80,41 @@ def _fmt_duration(seconds):
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def _fmt_num(val, digits=1, suffix=""):
+    if val is None:
+        return "—"
+    return f"{float(val):.{digits}f}{suffix}"
+
+
+def _fmt_delta_md(delta):
+    if delta is None:
+        return ""
+    val = float(delta)
+    if val > 0:
+        return f" <font color='green'>({val:+.1f})</font>"
+    if val < 0:
+        return f" <font color='red'>({val:+.1f})</font>"
+    return f" <font color='grey'>({val:+.1f})</font>"
+
+
+def _fmt_local_dt(raw):
+    if not raw or not isinstance(raw, str):
+        return ""
+    return raw[:16].replace("T", " ")
+
+
 def _clean_base_url(dashboard):
     if dashboard and dashboard.startswith(("https://", "http://")):
         return dashboard.rstrip("/")
     return ""
+
+
+def _text_tag(content, color="neutral"):
+    return {
+        "tag": "text_tag",
+        "text": {"tag": "plain_text", "content": content},
+        "color": color,
+    }
 
 
 def _button_element(label, url):
@@ -28,272 +122,1068 @@ def _button_element(label, url):
         "tag": "button",
         "text": {"tag": "plain_text", "content": label},
         "type": "primary",
-        "url": url,
+        "width": "fill",
+        "behaviors": [
+            {
+                "type": "open_url",
+                "default_url": url,
+                "pc_url": url,
+                "ios_url": url,
+                "android_url": url,
+            }
+        ],
+    }
+
+
+def _kpi_tile(label, value, sub=None, *, background="grey"):
+    lines = [f"<font color='grey'>{label}</font>", f"**{value}**"]
+    if sub:
+        lines.append(f"<font color='grey'>{sub}</font>")
+    return {
+        "tag": "column",
+        "width": "weighted",
+        "weight": 1,
+        "vertical_align": "top",
+        "background_style": background,
+        "padding": "8px 10px",
+        "elements": [{"tag": "markdown", "content": "\n".join(lines)}],
+    }
+
+
+def _kpi_rows(tiles, *, cols=3):
+    """Chunk KPI tiles into aligned `column_set` rows."""
+    rows = []
+    for idx in range(0, len(tiles), cols):
+        chunk = list(tiles[idx : idx + cols])
+        flex = "trisect" if len(chunk) == 3 else ("bisect" if len(chunk) == 2 else "none")
+        rows.append(
+            {
+                "tag": "column_set",
+                "flex_mode": flex,
+                "background_style": "default",
+                "horizontal_spacing": "small",
+                "columns": chunk,
+            }
+        )
+    return rows
+
+
+def _collapsible_panel(title_md, elements, *, expanded=False):
+    return {
+        "tag": "collapsible_panel",
+        "expanded": expanded,
+        "direction": "vertical",
+        "vertical_align": "top",
+        "padding": "8px 12px",
+        "border": {"color": "grey", "corner_radius": "8px"},
+        "header": {
+            "title": {"tag": "markdown", "content": title_md},
+            "vertical_align": "center",
+            "padding": "4px 0px 4px 4px",
+        },
+        "elements": elements,
+    }
+
+
+def _hr_zones_chart(zones_s=None, *, zones_pct=None, title="心率区间分布 (%)"):
+    """Build a native Feishu Card 2.0 VChart horizontal bar chart for Z1-Z5."""
+    values = []
+    if isinstance(zones_s, list) and len(zones_s) == 5:
+        total = sum(float(v or 0.0) for v in zones_s)
+        if total <= 0:
+            return None
+        for idx, (label, _) in enumerate(ZONE_SPECS):
+            sec = float(zones_s[idx] or 0.0)
+            pct = round((sec / total) * 100.0, 1)
+            values.append({"zone": f"{label} ({_fmt_duration(sec)})", "pct": pct})
+    elif isinstance(zones_pct, list) and len(zones_pct) == 5:
+        if sum(float(v or 0.0) for v in zones_pct) <= 0:
+            return None
+        for idx, (label, _) in enumerate(ZONE_SPECS):
+            pct = round(float(zones_pct[idx] or 0.0), 1)
+            values.append({"zone": label, "pct": pct})
+    else:
+        return None
+
+    max_pct = max((item["pct"] for item in values), default=100.0)
+    axis_max = 100 if max_pct >= 65 else max(30, int((max_pct // 10 + 2) * 10))
+    return {
+        "tag": "chart",
+        "aspect_ratio": "16:9",
+        "color_theme": "brand",
+        "preview": True,
+        "chart_spec": {
+            "type": "bar",
+            "direction": "horizontal",
+            "title": {"text": title},
+            "data": {"values": values},
+            "xField": "pct",
+            "yField": "zone",
+            "seriesField": "zone",
+            "color": [color for _, color in ZONE_SPECS],
+            "legends": {"visible": False},
+            "label": {"visible": True, "position": "right"},
+            "axes": [
+                {"orient": "left", "type": "band"},
+                {"orient": "bottom", "type": "linear", "min": 0, "max": axis_max},
+            ],
+        },
+    }
+
+
+def _aggregate_splits(splits):
+    """Aggregate ultra-long split lists so Card JSON stays compact (< 30 KB) and scannable on mobile."""
+    n = len(splits)
+    if n <= 25:
+        bucket_size = 1
+    elif n <= 50:
+        bucket_size = 2
+    elif n <= 100:
+        bucket_size = 5
+    else:
+        bucket_size = 10
+
+    if bucket_size == 1:
+        rows = []
+        for s in splits:
+            dist = float(s.get("distance_m") or 0.0)
+            rows.append(
+                {
+                    "label": f"KM {s.get('km', len(rows) + 1)}",
+                    "distance_m": dist,
+                    "pace_s_km": s.get("pace_s_km"),
+                    "avg_gap_s_km": s.get("avg_gap_s_km"),
+                    "avg_hr": s.get("avg_hr"),
+                    "avg_cadence": s.get("avg_cadence"),
+                    "avg_power_w": s.get("avg_power_w"),
+                    "elevation_gain_m": s.get("elevation_gain_m"),
+                    "elevation_loss_m": s.get("elevation_loss_m"),
+                    "is_partial": bool(s.get("is_partial") or (dist > 0 and dist < 980.0)),
+                }
+            )
+        return rows, 1
+
+    rows = []
+    for idx in range(0, n, bucket_size):
+        chunk = splits[idx : idx + bucket_size]
+        first_km = chunk[0].get("km", idx + 1)
+        last_km = chunk[-1].get("km", idx + len(chunk))
+        label = f"KM {first_km}" if first_km == last_km else f"{first_km}–{last_km}K"
+        dist = sum(float(s.get("distance_m") or 0.0) for s in chunk)
+        time_s = sum(float(s.get("time_s") or 0.0) for s in chunk)
+        pace_s = (time_s * 1000.0 / dist) if dist > 0 and time_s > 0 else None
+
+        gap_dist = 0.0
+        gap_time = 0.0
+        for s in chunk:
+            g = s.get("avg_gap_s_km")
+            d = float(s.get("distance_m") or 0.0)
+            if g and g > 0 and d > 0:
+                gap_dist += d
+                gap_time += (d / 1000.0) * float(g)
+        avg_gap = (gap_time * 1000.0 / gap_dist) if gap_dist > 0 else None
+
+        def _tw_avg(key, items=chunk):
+            num = 0.0
+            den = 0.0
+            for s in items:
+                val = s.get(key)
+                w = float(s.get("time_s") or s.get("distance_m") or 0.0)
+                if val is not None and w > 0:
+                    num += float(val) * w
+                    den += w
+            return (num / den) if den > 0 else None
+
+        gains = [float(s["elevation_gain_m"]) for s in chunk if s.get("elevation_gain_m") is not None]
+        losses = [float(s["elevation_loss_m"]) for s in chunk if s.get("elevation_loss_m") is not None]
+        rows.append(
+            {
+                "label": label,
+                "distance_m": dist,
+                "pace_s_km": pace_s,
+                "avg_gap_s_km": avg_gap,
+                "avg_hr": _tw_avg("avg_hr"),
+                "avg_cadence": _tw_avg("avg_cadence"),
+                "avg_power_w": _tw_avg("avg_power_w"),
+                "elevation_gain_m": round(sum(gains), 1) if gains else None,
+                "elevation_loss_m": round(sum(losses), 1) if losses else None,
+                "is_partial": dist < bucket_size * 980.0 and (idx + bucket_size >= n),
+            }
+        )
+    return rows, bucket_size
+
+
+def _build_splits_section(splits):
+    """Build default-visible heading + native Card 2.0 `table` for per-km splits."""
+    if not isinstance(splits, list) or not splits:
+        return []
+    rows_data, bucket_size = _aggregate_splits(splits)
+    if not rows_data:
+        return []
+
+    full_paces = [r["pace_s_km"] for r in rows_data if not r["is_partial"] and r.get("pace_s_km")]
+    fastest = min(full_paces) if len(full_paces) >= 2 else None
+    slowest = max(full_paces) if len(full_paces) >= 2 else None
+    if fastest is not None and slowest is not None and abs(slowest - fastest) < 2.0:
+        fastest = slowest = None
+
+    has_gap = any(r.get("avg_gap_s_km") is not None for r in rows_data)
+    has_hr = any(r.get("avg_hr") is not None for r in rows_data)
+    has_elev = any(
+        (r.get("elevation_gain_m") or 0) >= 1.0 or (r.get("elevation_loss_m") or 0) >= 1.0
+        for r in rows_data
+    )
+    has_cad = any(r.get("avg_cadence") is not None for r in rows_data)
+    has_pwr = any(r.get("avg_power_w") is not None for r in rows_data)
+
+    columns = [
+        {
+            "name": "km",
+            "display_name": "分段",
+            "width": "auto",
+            "data_type": "lark_md",
+            "horizontal_align": "left",
+        },
+        {
+            "name": "pace",
+            "display_name": "配速",
+            "width": "auto",
+            "data_type": "text",
+            "horizontal_align": "right",
+        },
+    ]
+    if has_gap:
+        columns.append(
+            {
+                "name": "gap",
+                "display_name": "GAP",
+                "width": "auto",
+                "data_type": "text",
+                "horizontal_align": "right",
+            }
+        )
+    if has_hr:
+        columns.append(
+            {
+                "name": "hr",
+                "display_name": "心率",
+                "width": "auto",
+                "data_type": "text",
+                "horizontal_align": "right",
+            }
+        )
+    if has_elev:
+        columns.append(
+            {
+                "name": "elev",
+                "display_name": "爬/降",
+                "width": "auto",
+                "data_type": "text",
+                "horizontal_align": "right",
+            }
+        )
+    if has_cad:
+        columns.append(
+            {
+                "name": "cad",
+                "display_name": "步频",
+                "width": "auto",
+                "data_type": "text",
+                "horizontal_align": "right",
+            }
+        )
+    if has_pwr:
+        columns.append(
+            {
+                "name": "pwr",
+                "display_name": "功率",
+                "width": "auto",
+                "data_type": "text",
+                "horizontal_align": "right",
+            }
+        )
+
+    table_rows = []
+    for r in rows_data:
+        km_cell = f"**{r['label']}**"
+        if r["is_partial"]:
+            km_cell += f" <text_tag color='neutral'>{r['distance_m'] / 1000.0:.2f}k</text_tag>"
+        elif fastest is not None and r.get("pace_s_km") == fastest:
+            km_cell += " <text_tag color='green'>最快</text_tag>"
+        elif slowest is not None and r.get("pace_s_km") == slowest:
+            km_cell += " <text_tag color='orange'>最慢</text_tag>"
+
+        row_obj = {
+            "km": km_cell,
+            "pace": _fmt_pace(r.get("pace_s_km"), with_unit=False),
+        }
+        if has_gap:
+            row_obj["gap"] = _fmt_pace(r.get("avg_gap_s_km"), with_unit=False)
+        if has_hr:
+            row_obj["hr"] = f"{round(r['avg_hr'])}" if r.get("avg_hr") is not None else "—"
+        if has_elev:
+            g_m = round(r.get("elevation_gain_m") or 0)
+            l_m = round(r.get("elevation_loss_m") or 0)
+            row_obj["elev"] = f"+{g_m}/-{l_m}m"
+        if has_cad:
+            row_obj["cad"] = f"{round(r['avg_cadence'])}" if r.get("avg_cadence") is not None else "—"
+        if has_pwr:
+            row_obj["pwr"] = f"{round(r['avg_power_w'])}W" if r.get("avg_power_w") is not None else "—"
+        table_rows.append(row_obj)
+
+    caption_bits = [f"**每公里分段明细（Splits · 共 {len(splits)} 段）**"]
+    if bucket_size > 1:
+        caption_bits.append(f"<font color='grey'>按每 {bucket_size} km 聚合（{len(table_rows)} 行）· 逐公里见网页</font>")
+    elif fastest is not None and slowest is not None:
+        caption_bits.append(
+            f"<font color='grey'>最快 {_fmt_pace(fastest)} · 最慢 {_fmt_pace(slowest)}</font>"
+        )
+
+    return [
+        {"tag": "markdown", "content": "  ".join(caption_bits)},
+        {
+            "tag": "table",
+            "page_size": min(10, len(table_rows)),
+            "row_height": "low",
+            "freeze_first_column": True,
+            "header_style": {
+                "text_align": "left",
+                "text_size": "normal",
+                "background_style": "grey",
+                "bold": True,
+                "lines": 1,
+            },
+            "columns": columns,
+            "rows": table_rows,
+        },
+    ]
+
+
+def _build_single_run_card(data, base_url):
+    result = data["result"]
+    scores = result["single_scores"]
+    overall = result["overall_scores_update"]
+    review = result["ai_review"]
+    metrics = data.get("metrics") or {}
+    activity_id = data.get("activity_id")
+
+    q_score = float(scores["quality_score"])
+    subtype = data.get("run_subtype") or "road_run"
+    is_trail = subtype == "trail_run" or "越野" in str(result.get("run_type_label_zh", ""))
+    discipline_profile = data.get("discipline_profile") or "dual"
+    template = "turquoise" if is_trail else ("green" if q_score >= 85 else ("blue" if q_score >= 70 else "orange"))
+    icon = "⛰️" if is_trail else "🏃"
+
+    dist_km = float(data.get("distance_m") or 0.0) / 1000.0
+    duration_s = data.get("duration_s")
+    elev_m = metrics.get("elevation_gain_m")
+    elev_str = f" · +{round(elev_m)}m" if elev_m and elev_m >= 50 else ""
+    title = f"{icon} {result['run_type_label_zh']} | {dist_km:.2f} km{elev_str}"[:160]
+
+    dt_str = _fmt_local_dt(data.get("start_time_local"))
+    act_title = str(data.get("title") or "").strip()
+    subtitle = " · ".join(part for part in (dt_str, act_title) if part)[:120]
+
+    sub_label, sub_color = SUBTYPE_LABELS.get(subtype, ("跑步", "neutral"))
+    header_tags = [_text_tag(sub_label, sub_color)]
+    grade = data.get("data_quality_grade")
+    if grade:
+        header_tags.append(_text_tag(f"质量 {grade}", GRADE_COLORS.get(str(grade), "neutral")))
+    if data.get("calibrated"):
+        header_tags.append(_text_tag("已校准", "wathet"))
+
+    elements = []
+
+    # --- [Default Visible] 1. Score Bento Row ---
+    itra_single = scores.get("itra_score")
+    itra_overall = overall.get("itra_index")
+    ability_sub = None
+    if is_trail and isinstance(itra_single, dict) and itra_single.get("realized_score") is not None:
+        r_lo, r_hi = itra_single.get("range_low"), itra_single.get("range_high")
+        r_txt = f"({r_lo}–{r_hi})" if r_lo is not None and r_hi is not None else ""
+        pot_txt = f" · 潜力~{itra_single['potential_score']}" if itra_single.get("potential_score") else ""
+        ability_sub = f"本场 ITRA {itra_single['realized_score']}{r_txt}{pot_txt}"
+
+    road_val = f"{overall['road_ability_score']:.1f}{_fmt_delta_md(overall.get('road_delta'))}"
+    trail_val = f"{overall['trail_ability_score']:.1f}{_fmt_delta_md(overall.get('trail_delta'))}"
+    itra_ov_sub = None
+    if is_trail and isinstance(itra_overall, dict) and itra_overall.get("score") is not None:
+        ov_lo, ov_hi = itra_overall.get("range_low"), itra_overall.get("range_high")
+        ov_rng = f"({ov_lo}–{ov_hi})" if ov_lo is not None and ov_hi is not None else ""
+        itra_ov_sub = f"综合 ITRA 预估 {itra_overall['score']}{ov_rng}"
+
+    if discipline_profile == "road_only" and not is_trail:
+        overall_label, overall_val, overall_sub = "路跑综合分", road_val, None
+    elif discipline_profile == "trail_only" and is_trail:
+        overall_label, overall_val, overall_sub = "越野综合分", trail_val, itra_ov_sub
+    elif is_trail:
+        sub_parts = [f"路跑综合分 {overall['road_ability_score']:.1f} ({overall.get('road_delta', 0):+.1f})"]
+        if itra_ov_sub:
+            sub_parts.append(itra_ov_sub)
+        overall_label, overall_val, overall_sub = "越野综合分", trail_val, " · ".join(sub_parts)
+    else:
+        overall_label = "路跑综合分"
+        overall_val = road_val
+        overall_sub = f"越野综合分 {overall['trail_ability_score']:.1f} ({overall.get('trail_delta', 0):+.1f})"
+
+    score_tiles = [
+        _kpi_tile("单次能力分", f"{scores['ability_score']:.1f}", ability_sub),
+        _kpi_tile("执行质量分", f"{scores['quality_score']:.1f}", result.get("run_type_label_zh")),
+        _kpi_tile(overall_label, overall_val, overall_sub),
+    ]
+    elements.extend(_kpi_rows(score_tiles, cols=3))
+
+    # --- [Default Visible] 2. Headline 6-KPI Bento Strip (matching Web Detail Header) ---
+    avg_pace_s = metrics.get("avg_pace_s_per_km") or (
+        (float(duration_s) * 1000.0 / float(data["distance_m"]))
+        if duration_s and data.get("distance_m")
+        else None
+    )
+    avg_gap_s = metrics.get("avg_gap_s_per_km")
+    itra_eq = metrics.get("itra_eq_km")
+    if itra_eq is None and elev_m is not None and elev_m >= 50:
+        itra_eq = round(dist_km + float(elev_m) / 100.0, 1)
+    dist_sub = f"ITRA等强 {float(itra_eq):.1f} km" if (is_trail or (elev_m and elev_m >= 100)) and itra_eq else None
+
+    if is_trail and avg_gap_s is not None:
+        pace_label, pace_val, pace_sub = "均 GAP", _fmt_pace(avg_gap_s), f"实测 {_fmt_pace(avg_pace_s)}"
+    else:
+        pace_label = "均配速"
+        pace_val = _fmt_pace(avg_pace_s)
+        pace_sub = f"GAP {_fmt_pace(avg_gap_s)}" if avg_gap_s is not None else None
+
+    hr_val = f"{round(metrics['avg_hr'])} bpm" if metrics.get("avg_hr") is not None else "—"
+    hr_sub = f"最高 {round(metrics['max_hr'])}" if metrics.get("max_hr") is not None else None
+
+    elev_val = f"+{round(elev_m)} m" if elev_m is not None and elev_m > 0 else "0 m"
+    elev_sub = (
+        f"爬坡 VAM {round(metrics['climbing_vam_m_per_h'])} m/h"
+        if metrics.get("climbing_vam_m_per_h") is not None
+        else None
+    )
+
+    ef_val = _fmt_num(metrics.get("efficiency_factor"), 2)
+    dec_val = metrics.get("aerobic_decoupling_pct")
+    if metrics.get("efficiency_factor") is not None:
+        sixth_tile = _kpi_tile(
+            "效率因子 EF",
+            ef_val,
+            f"解耦 {dec_val:.1f}%" if dec_val is not None else None,
+        )
+    elif metrics.get("avg_cadence") is not None:
+        sixth_tile = _kpi_tile(
+            "平均步频",
+            f"{round(metrics['avg_cadence'])} spm",
+            f"NP {round(metrics['normalized_power_w'])}W" if metrics.get("normalized_power_w") else None,
+        )
+    else:
+        sixth_tile = _kpi_tile(
+            "训练负荷",
+            _fmt_num(metrics.get("banister_trimp") or metrics.get("training_load"), 1),
+            None,
+        )
+
+    headline_tiles = [
+        _kpi_tile("距离", f"{dist_km:.2f} km", dist_sub),
+        _kpi_tile(pace_label, pace_val, pace_sub),
+        _kpi_tile("移动时长", _fmt_duration(duration_s), None),
+        _kpi_tile("均心率", hr_val, hr_sub),
+        _kpi_tile("累计爬升", elev_val, elev_sub),
+        sixth_tile,
+    ]
+    elements.extend(_kpi_rows(headline_tiles, cols=3))
+
+    # --- [Default Visible] 3. Per-km Splits Table ---
+    splits_els = _build_splits_section(metrics.get("splits"))
+    if splits_els:
+        elements.append({"tag": "hr"})
+        elements.extend(splits_els)
+
+    elements.append({"tag": "hr"})
+
+    # --- [Collapsible 1] Aerobic Efficiency & HR Zones (with VChart horizontal bar) ---
+    zones_s = metrics.get("hr_zones_s")
+    aerobic_elems = []
+    zone_teaser_bits = []
+    hr_chart = _hr_zones_chart(zones_s=zones_s, title="心率区间 Z1–Z5 占比 (%)")
+    if hr_chart:
+        total_z = sum(float(v or 0.0) for v in zones_s)
+        low_pct = (float(zones_s[0] or 0) + float(zones_s[1] or 0)) * 100.0 / total_z
+        mid_pct = float(zones_s[2] or 0) * 100.0 / total_z
+        high_pct = (float(zones_s[3] or 0) + float(zones_s[4] or 0)) * 100.0 / total_z
+        zone_teaser_bits.append(f"Z1–Z2 {low_pct:.0f}%")
+        aerobic_elems.append(hr_chart)
+        aerobic_elems.append(
+            {
+                "tag": "markdown",
+                "content": (
+                    f"<font color='grey'>有效心率时长 {_fmt_duration(total_z)} · "
+                    f"低强度(Z1–Z2) **{low_pct:.0f}%** · 节奏(Z3) **{mid_pct:.0f}%** · "
+                    f"高强度(Z4–Z5) **{high_pct:.0f}%**</font>"
+                ),
+            }
+        )
+    else:
+        aerobic_elems.append(
+            {"tag": "markdown", "content": "<font color='grey'>本次活动缺少有效心率区间数据（严格保留 NULL）。</font>"}
+        )
+
+    if metrics.get("efficiency_factor") is not None:
+        zone_teaser_bits.append(f"EF {metrics['efficiency_factor']:.2f}")
+    if dec_val is not None:
+        zone_teaser_bits.append(f"解耦 {dec_val:.1f}%")
+    if metrics.get("effective_vdot") or metrics.get("estimated_vdot"):
+        vdot_v = metrics.get("effective_vdot") or metrics.get("estimated_vdot")
+        zone_teaser_bits.append(f"VDOT {float(vdot_v):.1f}")
+
+    aero_tiles = [
+        _kpi_tile("等强配速 GAP", _fmt_pace(avg_gap_s)),
+        _kpi_tile("效率因子 EF", _fmt_num(metrics.get("efficiency_factor"), 2)),
+        _kpi_tile("有氧解耦 Pw:Hr", _fmt_num(dec_val, 1, "%")),
+        _kpi_tile("有效 VDOT", _fmt_num(metrics.get("effective_vdot") or metrics.get("estimated_vdot"), 1)),
+        _kpi_tile("最大心率", _fmt_num(metrics.get("max_hr"), 0, " bpm")),
+        _kpi_tile("心率储备 %HRR", _fmt_num(metrics.get("hr_reserve_pct"), 1, "%")),
+        _kpi_tile("参考锚点分", _fmt_num(metrics.get("reference_anchor"), 1)),
+        _kpi_tile("Banister TRIMP", _fmt_num(metrics.get("banister_trimp") or metrics.get("training_load"), 1)),
+    ]
+    aerobic_elems.extend(_kpi_rows(aero_tiles, cols=2))
+    aero_title = "**❤️ 有氧效率与心率区间**" + (
+        f"  <font color='grey'>{' · '.join(zone_teaser_bits)}</font>" if zone_teaser_bits else ""
+    )
+    elements.append(_collapsible_panel(aero_title, aerobic_elems, expanded=False))
+
+    # --- [Collapsible 2] Power, Running Form, Terrain & Load ---
+    form_tiles = []
+    form_teaser = []
+    if metrics.get("avg_cadence") is not None or metrics.get("avg_stride_length_m") is not None:
+        cad_s = _fmt_num(metrics.get("avg_cadence"), 0, " spm")
+        str_s = _fmt_num(metrics.get("avg_stride_length_m"), 2, " m")
+        form_tiles.append(_kpi_tile("步频 / 步幅", f"{cad_s} / {str_s}"))
+        if metrics.get("avg_cadence") is not None:
+            form_teaser.append(f"步频 {round(metrics['avg_cadence'])}")
+    if metrics.get("gct_ms") is not None:
+        form_tiles.append(_kpi_tile("触地时间 GCT", _fmt_num(metrics.get("gct_ms"), 0, " ms")))
+    if metrics.get("vertical_oscillation_cm") is not None or metrics.get("vertical_ratio_pct") is not None:
+        vo_s = _fmt_num(metrics.get("vertical_oscillation_cm"), 1, "cm")
+        vr_s = _fmt_num(metrics.get("vertical_ratio_pct"), 1, "%")
+        form_tiles.append(_kpi_tile("垂直振幅 / 比", f"{vo_s} / {vr_s}"))
+    if metrics.get("avg_power_w") is not None or metrics.get("normalized_power_w") is not None:
+        p_avg = _fmt_num(metrics.get("avg_power_w"), 0, "W")
+        p_np = _fmt_num(metrics.get("normalized_power_w"), 0, "W")
+        form_tiles.append(_kpi_tile("均功率 / NP", f"{p_avg} / {p_np}"))
+        if metrics.get("normalized_power_w") is not None:
+            form_teaser.append(f"NP {round(metrics['normalized_power_w'])}W")
+    if metrics.get("intensity_factor") is not None or metrics.get("variability_index") is not None:
+        form_tiles.append(
+            _kpi_tile(
+                "强度 IF / 波动 VI",
+                f"{_fmt_num(metrics.get('intensity_factor'), 2)} / {_fmt_num(metrics.get('variability_index'), 2)}",
+            )
+        )
+    if metrics.get("climbing_vam_m_per_h") is not None or metrics.get("descending_vam_m_per_h") is not None:
+        form_tiles.append(
+            _kpi_tile(
+                "爬坡 / 下坡 VAM",
+                f"{_fmt_num(metrics.get('climbing_vam_m_per_h'), 0)} / {_fmt_num(metrics.get('descending_vam_m_per_h'), 0)} m/h",
+            )
+        )
+        if metrics.get("climbing_vam_m_per_h") is not None:
+            form_teaser.append(f"VAM {round(metrics['climbing_vam_m_per_h'])}")
+    if metrics.get("climb_density_m_km") is not None or itra_eq is not None:
+        form_tiles.append(
+            _kpi_tile(
+                "爬升密度 / 等强",
+                f"{_fmt_num(metrics.get('climb_density_m_km'), 1, ' m/km')} / {_fmt_num(itra_eq, 1, 'km')}",
+            )
+        )
+    if metrics.get("pace_cv") is not None or metrics.get("split_ratio") is not None:
+        cv_s = f"{metrics['pace_cv'] * 100:.1f}%" if metrics.get("pace_cv") is not None else "—"
+        form_tiles.append(_kpi_tile("配速 CV / 负劈比", f"{cv_s} / {_fmt_num(metrics.get('split_ratio'), 2)}"))
+    if metrics.get("aerobic_training_effect") is not None or metrics.get("anaerobic_training_effect") is not None:
+        form_tiles.append(
+            _kpi_tile(
+                "有氧 / 无氧 TE",
+                f"{_fmt_num(metrics.get('aerobic_training_effect'), 1)} / {_fmt_num(metrics.get('anaerobic_training_effect'), 1)}",
+            )
+        )
+    if metrics.get("avg_respiration_rate") is not None:
+        form_tiles.append(
+            _kpi_tile(
+                "呼吸率（均/大）",
+                f"{_fmt_num(metrics.get('avg_respiration_rate'), 1)} / {_fmt_num(metrics.get('max_respiration_rate'), 1)}",
+            )
+        )
+    if metrics.get("atl_snapshot") is not None or metrics.get("ctl_snapshot") is not None:
+        form_tiles.append(
+            _kpi_tile(
+                "ATL / CTL / TSB",
+                f"{_fmt_num(metrics.get('atl_snapshot'), 0)} / {_fmt_num(metrics.get('ctl_snapshot'), 0)} / {_fmt_num(metrics.get('tsb_snapshot'), 0)}",
+            )
+        )
+        if metrics.get("tsb_snapshot") is not None:
+            form_teaser.append(f"TSB {float(metrics['tsb_snapshot']):+.0f}")
+
+    terrain = metrics.get("terrain_pace_s_km") or {}
+    has_terrain = any(terrain.get(k) is not None for k in ("uphill", "flat", "downhill"))
+    segments = metrics.get("segments") or []
+
+    if form_tiles or has_terrain or segments:
+        form_elems = []
+        if form_tiles:
+            form_elems.extend(_kpi_rows(form_tiles, cols=2))
+        if has_terrain:
+            form_elems.append({"tag": "markdown", "content": "**三地形均配速（坡度分段）**"})
+            form_elems.extend(
+                _kpi_rows(
+                    [
+                        _kpi_tile("上坡 (>+3%)", _fmt_pace(terrain.get("uphill"))),
+                        _kpi_tile("平路 (±3%)", _fmt_pace(terrain.get("flat"))),
+                        _kpi_tile("下坡 (<-3%)", _fmt_pace(terrain.get("downhill"))),
+                    ],
+                    cols=3,
+                )
+            )
+        if segments:
+            seg_chips = [
+                f"<text_tag color='neutral'>{SEGMENT_LABELS.get(s.get('type'), s.get('type') or '阶段')} {_fmt_duration(s.get('duration_s'))}</text_tag>"
+                for s in segments[:8]
+            ]
+            form_elems.append({"tag": "markdown", "content": "**训练阶段切分**：" + " ".join(seg_chips)})
+        form_title = "**⚡ 功率、跑姿动力学与地形**" + (
+            f"  <font color='grey'>{' · '.join(form_teaser[:3])}</font>" if form_teaser else ""
+        )
+        elements.append(_collapsible_panel(form_title, form_elems, expanded=False))
+
+    # --- [Collapsible 3] Quality Breakdown & 5D Snapshot + Race Predictions ---
+    qb = scores.get("quality_breakdown") or {}
+    road_dims = overall.get("road_five_dimensions")
+    trail_dims = normalize_trail_breakdown(overall.get("trail_breakdown"))
+    show_trail_dims = discipline_profile == "trail_only" or (discipline_profile != "road_only" and is_trail)
+    active_dims = trail_dims if show_trail_dims else road_dims
+    dim_specs = TRAIL_DIM_LABELS if show_trail_dims else ROAD_DIM_LABELS
+    est_map = (
+        overall.get("estimated_trail_times") if show_trail_dims else overall.get("estimated_race_times")
+    )
+
+    if qb or active_dims or est_map:
+        snap_elems = []
+        if qb:
+            qb_bits = [f"{lbl} **{float(qb[k]):.0f}**" for k, lbl in QUALITY_LABELS if qb.get(k) is not None]
+            if qb_bits:
+                snap_elems.append({"tag": "markdown", "content": "**执行质量拆解**：" + " · ".join(qb_bits)})
+        if isinstance(active_dims, dict):
+            dim_bits = [
+                f"{lbl} **{float(active_dims[k]):.0f}**"
+                for k, lbl in dim_specs
+                if active_dims.get(k) is not None
+            ]
+            if dim_bits:
+                snap_label = "越野五维快照" if show_trail_dims else "路跑五维快照"
+                snap_elems.append({"tag": "markdown", "content": f"**{snap_label}**：" + " · ".join(dim_bits)})
+        if isinstance(est_map, dict):
+            pairs = (
+                (("20K/+1k", "20k"), ("30K/+1.5k", "30k"), ("50K/+2.5k", "50k"), ("100K/+5k", "100k"))
+                if show_trail_dims
+                else (("5K", "5k"), ("10K", "10k"), ("半马", "half_marathon"), ("全马", "marathon"))
+            )
+            est_tiles = [_kpi_tile(lbl, str(est_map[k])) for lbl, k in pairs if est_map.get(k)]
+            if est_tiles:
+                snap_elems.extend(_kpi_rows(est_tiles, cols=2))
+        if snap_elems:
+            snap_title = "**📊 执行拆解与能力快照**" + (
+                "  <font color='grey'>五维与完赛预估</font>" if est_map else ""
+            )
+            elements.append(_collapsible_panel(snap_title, snap_elems, expanded=False))
+
+    # --- [Collapsible 4] Coach Review & Suggestions ---
+    coach_lines = [review["summary"]]
+    if overall.get("update_reasoning"):
+        coach_lines.append(f"<font color='grey'>评分依据：{overall['update_reasoning']}</font>")
+    if review.get("highlights"):
+        coach_lines.append(
+            "<text_tag color='green'>亮点</text_tag> " + "；".join(review["highlights"][:3])
+        )
+    if review.get("issues"):
+        coach_lines.append(
+            "<text_tag color='orange'>待改进</text_tag> " + "；".join(review["issues"][:2])
+        )
+    if review.get("next_workout_suggestion"):
+        coach_lines.append("**下次建议**：" + review["next_workout_suggestion"])
+    if review.get("recovery_tip"):
+        coach_lines.append("**恢复提示**：" + review["recovery_tip"])
+    coach_headline = str(review.get("headline") or "训练总结与建议")[:60]
+    elements.append(
+        _collapsible_panel(
+            f"**💬 私教复盘** · {coach_headline}",
+            [{"tag": "markdown", "content": "\n\n".join(coach_lines)[:6000]}],
+            expanded=False,
+        )
+    )
+
+    if base_url:
+        target = f"{base_url}/#/activities/{activity_id}" if activity_id else base_url
+        elements.append(_button_element("查看 FIT 秒级详情与轨迹", target))
+
+    header = {
+        "title": {"tag": "plain_text", "content": title},
+        "template": template,
+    }
+    if subtitle:
+        header["subtitle"] = {"tag": "plain_text", "content": subtitle}
+    if header_tags:
+        header["text_tag_list"] = header_tags[:3]
+
+    return {
+        "schema": "2.0",
+        "config": {"wide_screen_mode": True},
+        "header": header,
+        "body": {"elements": elements},
+    }
+
+
+def _build_periodic_report_card(data, base_url):
+    stats = data.get("stats") or {}
+    report = data.get("report") or {}
+    report_id = data.get("report_id")
+    is_monthly = data.get("report_type") == "monthly"
+    discipline_profile = stats.get("discipline_profile") or "dual"
+    template = "indigo" if is_monthly else ("turquoise" if discipline_profile == "trail_only" else "blue")
+
+    rtype_label = "月度复盘" if is_monthly else "周度复盘"
+    icon = "🗓️" if is_monthly else "📅"
+    raw_title = str(data.get("title") or report.get("headline") or f"Chasqui · {rtype_label}")
+    title = f"{icon} {raw_title}"[:160]
+
+    p_start = stats.get("period_start") or ""
+    p_end = stats.get("period_end") or ""
+    partial_tag = "（截至当前）" if stats.get("is_partial") else ""
+    subtitle = (
+        f"{p_start} 至 {p_end}{partial_tag}" if p_start and p_end else str(data.get("period_key") or "")
+    )
+
+    header_tags = [_text_tag(rtype_label, "indigo" if is_monthly else "blue")]
+    vol_pct = stats.get("volume_change_pct")
+    if vol_pct is not None:
+        vol_color = "orange" if vol_pct > 25 else ("green" if vol_pct > 0 else "neutral")
+        header_tags.append(_text_tag(f"跑量 {vol_pct:+.1f}%", vol_color))
+
+    elements = []
+
+    # --- [Default Visible] 1. Periodic KPI Bento Grid ---
+    dur_h = float(stats.get("total_duration_s") or 0.0) / 3600.0
+    vol_sub = f"环比 {vol_pct:+.1f}%" if vol_pct is not None else (f"累计 {dur_h:.1f} 小时" if dur_h > 0 else None)
+    elev_sub = f"耗时 {dur_h:.1f} h" if dur_h > 0 and vol_pct is not None else None
+
+    end_ab = stats.get("ability_end") or {}
+    r_delta = stats.get("road_delta")
+    t_delta = stats.get("trail_delta")
+    road_sc = end_ab.get("road_ability_score")
+    trail_sc = end_ab.get("trail_ability_score")
+
+    if discipline_profile == "trail_only" and trail_sc is not None:
+        ab_tile = _kpi_tile("越野综合分", f"{trail_sc:.1f}{_fmt_delta_md(t_delta)}")
+    elif discipline_profile == "road_only" and road_sc is not None:
+        ab_tile = _kpi_tile("路跑综合分", f"{road_sc:.1f}{_fmt_delta_md(r_delta)}")
+    elif road_sc is not None and trail_sc is not None:
+        ab_tile = _kpi_tile(
+            "路跑综合分",
+            f"{road_sc:.1f}{_fmt_delta_md(r_delta)}",
+            f"越野综合分 {trail_sc:.1f}" + (f" ({t_delta:+.1f})" if t_delta is not None else ""),
+        )
+    elif trail_sc is not None:
+        ab_tile = _kpi_tile("越野综合分", f"{trail_sc:.1f}{_fmt_delta_md(t_delta)}")
+    elif road_sc is not None:
+        ab_tile = _kpi_tile("路跑综合分", f"{road_sc:.1f}{_fmt_delta_md(r_delta)}")
+    else:
+        ab_tile = _kpi_tile("能力评估", "已归档")
+
+    seiler = stats.get("seiler_80_20")
+    hr_cov = stats.get("hr_coverage_ratio")
+    if seiler:
+        cov_s = f"覆盖 {hr_cov * 100:.0f}%" if hr_cov is not None else None
+        seiler_tile = _kpi_tile("Seiler 80/20", f"低 {seiler['low_pct']:.0f}% / 高 {seiler['high_pct']:.0f}%", cov_s)
+    else:
+        seiler_tile = _kpi_tile("心率分布", "样本不足")
+
+    load_end = stats.get("load_end") or {}
+    if load_end.get("tsb") is not None:
+        load_tile = _kpi_tile(
+            "周期末 TSB",
+            f"{float(load_end['tsb']):+.1f}",
+            f"ATL {load_end.get('atl', 0):.0f} / CTL {load_end.get('ctl', 0):.0f}",
+        )
+    elif stats.get("avg_ef") is not None:
+        load_tile = _kpi_tile(
+            "平均 EF",
+            f"{stats['avg_ef']:.2f}",
+            f"解耦 {stats['avg_decoupling_pct']:.1f}%" if stats.get("avg_decoupling_pct") is not None else None,
+        )
+    else:
+        load_tile = _kpi_tile("有效评分", f"{stats.get('scored_count', stats.get('run_count', 0))} 次")
+
+    kpi_tiles = [
+        _kpi_tile("有效训练", f"{stats.get('run_count', 0)} 次"),
+        _kpi_tile("累计跑量", f"{float(stats.get('total_distance_km') or 0.0):.1f} km", vol_sub),
+        _kpi_tile("累计爬升", f"+{round(stats.get('total_elevation_gain_m') or 0)} m", elev_sub),
+        ab_tile,
+        seiler_tile,
+        load_tile,
+    ]
+    elements.extend(_kpi_rows(kpi_tiles, cols=3))
+
+    # --- [Default Visible] 2. Key Runs Native Table ---
+    key_runs = stats.get("key_runs") or []
+    if key_runs:
+        elements.append({"tag": "hr"})
+        elements.append({"tag": "markdown", "content": f"**重点训练课（Top {len(key_runs)}）**"})
+        run_rows = []
+        for kr in key_runs[:6]:
+            elev_txt = f" / +{round(kr['elevation_gain_m'])}m" if (kr.get("elevation_gain_m") or 0) >= 30 else ""
+            ab_s = f"{kr['ability_score']:.0f}" if kr.get("ability_score") is not None else "—"
+            q_s = f"{kr['quality_score']:.0f}" if kr.get("quality_score") is not None else "—"
+            run_rows.append(
+                {
+                    "date": str(kr.get("date") or "")[5:10] or "—",
+                    "name": str(kr.get("title") or "训练")[:18],
+                    "dist": f"{float(kr.get('distance_km') or 0):.1f}km{elev_txt}",
+                    "score": f"{ab_s} / {q_s}",
+                }
+            )
+        elements.append(
+            {
+                "tag": "table",
+                "page_size": min(10, len(run_rows)),
+                "row_height": "low",
+                "freeze_first_column": True,
+                "header_style": {
+                    "text_align": "left",
+                    "text_size": "normal",
+                    "background_style": "grey",
+                    "bold": True,
+                    "lines": 1,
+                },
+                "columns": [
+                    {"name": "date", "display_name": "日期", "width": "auto", "data_type": "text", "horizontal_align": "left"},
+                    {"name": "name", "display_name": "训练课", "width": "auto", "data_type": "text", "horizontal_align": "left"},
+                    {"name": "dist", "display_name": "距离/爬升", "width": "auto", "data_type": "text", "horizontal_align": "right"},
+                    {"name": "score", "display_name": "能力/质量", "width": "auto", "data_type": "text", "horizontal_align": "right"},
+                ],
+                "rows": run_rows,
+            }
+        )
+
+    elements.append({"tag": "hr"})
+
+    # --- [Collapsible 1] Periodic HR Zones Native VChart Bar ---
+    p_chart = _hr_zones_chart(
+        zones_s=stats.get("hr_zones_s"),
+        zones_pct=stats.get("hr_zones_pct"),
+        title="周期心率区间 Z1–Z5 占比 (%)",
+    )
+    if p_chart:
+        chart_elems = [p_chart]
+        if seiler:
+            cov_txt = f"（心率覆盖 {hr_cov * 100:.0f}%）" if hr_cov is not None else ""
+            chart_elems.append(
+                {
+                    "tag": "markdown",
+                    "content": (
+                        f"<font color='grey'>Z1–Z2 低强度 **{seiler['low_pct']:.1f}%** · "
+                        f"Z3 节奏 **{seiler['mid_pct']:.1f}%** · "
+                        f"Z4–Z5 高强度 **{seiler['high_pct']:.1f}%**{cov_txt}</font>"
+                    ),
+                }
+            )
+        teaser = f"Z1–Z2 {seiler['low_pct']:.0f}% / Z4–Z5 {seiler['high_pct']:.0f}%" if seiler else "Z1–Z5 柱状图"
+        elements.append(
+            _collapsible_panel(
+                f"**❤️ 心率区间与强度分布**  <font color='grey'>{teaser}</font>",
+                chart_elems,
+                expanded=False,
+            )
+        )
+
+    # --- [Collapsible 2] Upcoming Race Goals Live Prediction ---
+    upcoming_goals = stats.get("upcoming_goals") or []
+    if upcoming_goals:
+        goal_lines = []
+        for g in upcoming_goals[:3]:
+            g_name = g.get("name") or "目标赛事"
+            d_left = g.get("days_to_race")
+            pred = g.get("prediction") if isinstance(g.get("prediction"), dict) else None
+            parts = [f"**{g_name}**（倒计时 {d_left} 天）"]
+            if g.get("target"):
+                parts.append(f"目标 `{g['target']}`")
+            if pred and pred.get("estimated_range"):
+                parts.append(f"实时预估 **{pred['estimated_range']}**")
+                if pred.get("target_gap_label_zh"):
+                    parts.append(f"<font color='grey'>{pred['target_gap_label_zh']}</font>")
+            goal_lines.append(" · ".join(parts))
+        elements.append(
+            _collapsible_panel(
+                f"**🎯 备赛目标实时追踪**  <font color='grey'>{upcoming_goals[0].get('name') or '备赛'} 倒计时 {upcoming_goals[0].get('days_to_race')} 天</font>",
+                [{"tag": "markdown", "content": "\n".join(goal_lines)}],
+                expanded=False,
+            )
+        )
+
+    # --- [Collapsible 3] Period Review & Next Focus ---
+    body_lines = []
+    if report.get("summary"):
+        body_lines.append(report["summary"])
+    if report.get("highlights"):
+        body_lines.append("<text_tag color='green'>亮点</text_tag> " + "；".join(report["highlights"][:3]))
+    if report.get("fatigue_and_risk"):
+        body_lines.append("<text_tag color='orange'>负荷与风险</text_tag> " + report["fatigue_and_risk"])
+    if report.get("next_period_focus"):
+        body_lines.append("**下周期重点**：\n" + "\n".join(f"- {item}" for item in report["next_period_focus"][:4]))
+    if body_lines:
+        elements.append(
+            _collapsible_panel(
+                f"**💬 周期复盘总结与下周期重点**  <font color='grey'>{str(report.get('headline') or '')[:32]}</font>",
+                [{"tag": "markdown", "content": "\n\n".join(body_lines)[:6000]}],
+                expanded=False,
+            )
+        )
+
+    if base_url:
+        target = f"{base_url}/#/reports/{report_id}" if report_id else f"{base_url}/#/reports"
+        elements.append(_button_element("查看完整周期复盘", target))
+
+    header = {
+        "title": {"tag": "plain_text", "content": title},
+        "template": template,
+        "text_tag_list": header_tags[:3],
+    }
+    if subtitle:
+        header["subtitle"] = {"tag": "plain_text", "content": subtitle}
+
+    return {
+        "schema": "2.0",
+        "config": {"wide_screen_mode": True},
+        "header": header,
+        "body": {"elements": elements},
+    }
+
+
+def _build_test_preview_card(data, base_url):
+    """Rich Card 2.0 sample preview for verifying tables, VChart bars, and collapsible panels on mobile."""
+    title = str(data.get("title") or "Chasqui · 测试卡")[:160]
+    desc = str(data.get("description") or "飞书投递通道已收到测试消息。")
+    elements = [{"tag": "markdown", "content": desc}]
+
+    if data.get("sample_preview"):
+        elements.extend(
+            _kpi_rows(
+                [
+                    _kpi_tile("单次能力分", "72.4", "样例数据"),
+                    _kpi_tile("执行质量分", "89.0", "有氧节奏跑"),
+                    _kpi_tile("均配速 / 心率", "4:52/km", "151 bpm"),
+                ],
+                cols=3,
+            )
+        )
+        sample_splits = [
+            {"km": 1, "distance_m": 1000, "time_s": 302, "pace_s_km": 302, "avg_gap_s_km": 298, "avg_hr": 142, "avg_cadence": 176},
+            {"km": 2, "distance_m": 1000, "time_s": 286, "pace_s_km": 286, "avg_gap_s_km": 284, "avg_hr": 153, "avg_cadence": 180},
+            {"km": 3, "distance_m": 1000, "time_s": 295, "pace_s_km": 295, "avg_gap_s_km": 292, "avg_hr": 151, "avg_cadence": 178},
+        ]
+        elements.append({"tag": "hr"})
+        elements.extend(_build_splits_section(sample_splits))
+        chart = _hr_zones_chart(zones_s=[240, 1380, 620, 280, 60], title="心率区间 Z1–Z5 占比 (%)")
+        if chart:
+            elements.append(
+                _collapsible_panel(
+                    "**❤️ 有氧效率与心率区间（样例）**  <font color='grey'>点击测试折叠与原生柱状图</font>",
+                    [chart],
+                    expanded=False,
+                )
+            )
+    if base_url:
+        elements.append(_button_element("打开 Chasqui 控制台", base_url))
+
+    return {
+        "schema": "2.0",
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "title": {"tag": "plain_text", "content": title},
+            "subtitle": {"tag": "plain_text", "content": "Card JSON 2.0 渲染验证"},
+            "template": "green",
+            "text_tag_list": [_text_tag("通道正常", "green"), _text_tag("Card 2.0", "blue")],
+        },
+        "body": {"elements": elements},
     }
 
 
 def make_card(kind, data, dashboard=""):
     base_url = _clean_base_url(dashboard)
+
+    if kind == "single_run":
+        return _build_single_run_card(data, base_url)
+
+    if kind == "periodic_report":
+        return _build_periodic_report_card(data, base_url)
+
+    if kind == "test":
+        return _build_test_preview_card(data, base_url)
+
     elements = []
     template = "blue"
     title = str(data.get("title") or "Chasqui · 跑步训练战报")[:160]
 
-    if kind == "single_run":
-        result = data["result"]
-        scores = result["single_scores"]
-        overall = result["overall_scores_update"]
-        review = result["ai_review"]
-        metrics = data.get("metrics") or {}
-        activity_id = data.get("activity_id")
-
-        q_score = float(scores["quality_score"])
-        is_trail = data.get("run_subtype") == "trail_run" or "越野" in str(result.get("run_type_label_zh", ""))
-        discipline_profile = data.get("discipline_profile") or "dual"
-        template = "turquoise" if is_trail else ("green" if q_score >= 85 else ("blue" if q_score >= 70 else "orange"))
-        icon = "⛰️" if is_trail else "🏃"
-        dist_km = data.get("distance_m", 0) / 1000.0
-        elev_m = metrics.get("elevation_gain_m")
-        elev_str = f" · +{round(elev_m)}m" if elev_m and elev_m >= 50 else ""
-        title = f"{icon} {result['run_type_label_zh']} | {dist_km:.2f} km{elev_str}"[:160]
-
-        road_line = f"**路跑综合分**：`{overall['road_ability_score']:.1f}` ({overall['road_delta']:+.1f})"
-        trail_line = f"**越野综合分**：`{overall['trail_ability_score']:.1f}` ({overall['trail_delta']:+.1f})"
-        itra_single = scores.get("itra_score")
-        itra_overall = overall.get("itra_index")
-        left_lines = [
-            f"**单次能力分**：`{scores['ability_score']:.1f}`",
-            f"**执行质量分**：`{scores['quality_score']:.1f}`",
-        ]
-        if is_trail and isinstance(itra_single, dict) and itra_single.get("realized_score") is not None:
-            range_txt = (
-                f"（{itra_single['range_low']}–{itra_single['range_high']}）"
-                if itra_single.get("range_low") is not None and itra_single.get("range_high") is not None
-                else "（估算）"
-            )
-            pot_txt = (
-                f" · 潜力 ~{itra_single['potential_score']}"
-                if itra_single.get("potential_score")
-                else ""
-            )
-            left_lines.append(f"**本场 ITRA**：`{itra_single['realized_score']}`{range_txt}{pot_txt}")
-        if discipline_profile == "road_only" and not is_trail:
-            right_kpi = road_line
-        elif discipline_profile == "trail_only" and is_trail:
-            right_kpi = trail_line
-        elif is_trail:
-            right_kpi = f"{trail_line}\n{road_line}"
-        else:
-            right_kpi = f"{road_line}\n{trail_line}"
-        if is_trail and isinstance(itra_overall, dict) and itra_overall.get("score") is not None:
-            ov_range = (
-                f"（{itra_overall['range_low']}–{itra_overall['range_high']}）"
-                if itra_overall.get("range_low") is not None and itra_overall.get("range_high") is not None
-                else ""
-            )
-            right_kpi += f"\n**综合 ITRA 预估**：`{itra_overall['score']}`{ov_range}"
-
-        elements.append(
-            {
-                "tag": "column_set",
-                "flex_mode": "bisect",
-                "columns": [
-                    {
-                        "tag": "column",
-                        "width": "weighted",
-                        "weight": 1,
-                        "elements": [
-                            {
-                                "tag": "markdown",
-                                "content": "\n".join(left_lines),
-                            }
-                        ],
-                    },
-                    {
-                        "tag": "column",
-                        "width": "weighted",
-                        "weight": 1,
-                        "elements": [
-                            {
-                                "tag": "markdown",
-                                "content": right_kpi,
-                            }
-                        ],
-                    },
-                ],
-            }
-        )
-
-        metric_bits = [
-            f"距离 **{dist_km:.2f} km**",
-            f"耗时 **{_fmt_duration(data.get('duration_s'))}**",
-            f"均配速 **{_fmt_pace(metrics.get('avg_pace_s_per_km'))}**",
-        ]
-        if metrics.get("avg_gap_s_per_km") is not None:
-            metric_bits.append(f"GAP **{_fmt_pace(metrics['avg_gap_s_per_km'])}**")
-        if metrics.get("avg_hr") is not None:
-            hr_part = f"均心率 **{round(metrics['avg_hr'])} bpm**"
-            if metrics.get("max_hr") is not None:
-                hr_part += f"（最高 {round(metrics['max_hr'])}）"
-            metric_bits.append(hr_part)
-        if elev_m is not None and elev_m > 0:
-            metric_bits.append(f"爬升 **+{round(elev_m)} m**")
-        if is_trail or (elev_m is not None and elev_m >= 100):
-            itra_eq = metrics.get("itra_eq_km")
-            if itra_eq is None and elev_m is not None and elev_m >= 50:
-                itra_eq = round(dist_km + elev_m / 100.0, 1)
-            if itra_eq is not None:
-                metric_bits.append(f"ITRA等强 **{float(itra_eq):.1f} km**")
-            if metrics.get("climbing_vam_m_per_h") is not None:
-                metric_bits.append(f"爬坡 VAM **{round(metrics['climbing_vam_m_per_h'])} m/h**")
-        if metrics.get("avg_cadence") is not None:
-            metric_bits.append(f"步频 **{round(metrics['avg_cadence'])} spm**")
-        if metrics.get("normalized_power_w") is not None:
-            pwr_str = f"功率 NP **{round(metrics['normalized_power_w'])} W**"
-            if metrics.get("intensity_factor") is not None:
-                pwr_str += f"（IF {metrics['intensity_factor']:.2f}）"
-            metric_bits.append(pwr_str)
-        if metrics.get("efficiency_factor") is not None:
-            metric_bits.append(f"EF **{metrics['efficiency_factor']:.2f}**")
-        if metrics.get("aerobic_decoupling_pct") is not None:
-            metric_bits.append(f"解耦 **{metrics['aerobic_decoupling_pct']:.1f}%**")
-
-        elements.append({"tag": "hr"})
-        elements.append({"tag": "markdown", "content": " · ".join(metric_bits)})
-
-        if data.get("calibrated"):
-            elements.append({"tag": "markdown", "content": "<font color='grey'>ⓘ 本条记录已自动执行传感器校准清洗</font>"})
-
-        coach_lines = [
-            f"**{review['headline']}**",
-            review["summary"],
-        ]
-        if review.get("highlights"):
-            coach_lines.append("**亮点**：" + "；".join(review["highlights"][:3]))
-        if review.get("issues"):
-            coach_lines.append("**待改进**：" + "；".join(review["issues"][:2]))
-        if review.get("next_workout_suggestion"):
-            coach_lines.append("**下次建议**：" + review["next_workout_suggestion"])
-        if review.get("recovery_tip"):
-            coach_lines.append("**恢复提示**：" + review["recovery_tip"])
-        elements.append({"tag": "hr"})
-        elements.append({"tag": "markdown", "content": "\n".join(coach_lines)[:6000]})
-
-        if base_url:
-            target = f"{base_url}/#/activities/{activity_id}" if activity_id else base_url
-            elements.append(_button_element("查看 FIT 秒级详情", target))
-
-    elif kind == "periodic_report":
-        stats = data.get("stats") or {}
-        discipline_profile = stats.get("discipline_profile") or "dual"
-        template = (
-            "indigo"
-            if data.get("report_type") == "monthly"
-            else ("turquoise" if discipline_profile == "trail_only" else "blue")
-        )
-        report = data.get("report") or {}
-        report_id = data.get("report_id")
-
-        seiler = stats.get("seiler_80_20")
-        hr_cov = stats.get("hr_coverage_ratio")
-        kpi_left = (
-            f"**有效次数**：{stats.get('run_count', 0)} 次\n"
-            f"**累计跑量**：{stats.get('total_distance_km', 0):.1f} km\n"
-            f"**累计爬升**：+{round(stats.get('total_elevation_gain_m', 0))} m"
-        )
-        end_ab = stats.get("ability_end") or {}
-        r_delta = stats.get("road_delta")
-        t_delta = stats.get("trail_delta")
-        kpi_right_lines = []
-        if discipline_profile != "trail_only" and end_ab.get("road_ability_score") is not None:
-            kpi_right_lines.append(
-                f"**路跑综合分**：`{end_ab['road_ability_score']:.1f}`"
-                + (f" ({r_delta:+.1f})" if r_delta is not None else "")
-            )
-        if discipline_profile != "road_only" and end_ab.get("trail_ability_score") is not None:
-            kpi_right_lines.append(
-                f"**越野综合分**：`{end_ab['trail_ability_score']:.1f}`"
-                + (f" ({t_delta:+.1f})" if t_delta is not None else "")
-            )
-        if seiler:
-            cov_s = f"（覆盖 {hr_cov * 100:.0f}%）" if hr_cov is not None else ""
-            kpi_right_lines.append(
-                f"**80/20**：Z1–Z2 {seiler['low_pct']:.0f}% / Z4–Z5 {seiler['high_pct']:.0f}% {cov_s}"
-            )
-        elements.append(
-            {
-                "tag": "column_set",
-                "flex_mode": "bisect",
-                "columns": [
-                    {"tag": "column", "width": "weighted", "weight": 1, "elements": [{"tag": "markdown", "content": kpi_left}]},
-                    {
-                        "tag": "column",
-                        "width": "weighted",
-                        "weight": 1,
-                        "elements": [{"tag": "markdown", "content": "\n".join(kpi_right_lines) or "周期统计已归档"}],
-                    },
-                ],
-            }
-        )
-
-        body_lines = [report.get("summary", "")]
-        if report.get("highlights"):
-            body_lines.append("**亮点**：" + "；".join(report["highlights"][:3]))
-        if report.get("fatigue_and_risk"):
-            body_lines.append("**负荷与风险**：" + report["fatigue_and_risk"])
-        if report.get("next_period_focus"):
-            body_lines.append("**下周期重点**：" + "；".join(report["next_period_focus"][:3]))
-        elements.append({"tag": "hr"})
-        elements.append({"tag": "markdown", "content": "\n".join(line for line in body_lines if line)[:6000]})
-
-        if base_url:
-            target = f"{base_url}/#/reports/{report_id}" if report_id else f"{base_url}/#/reports"
-            elements.append(_button_element("查看完整周期复盘", target))
-
-    elif kind == "status_card":
+    if kind == "status_card":
         template = "blue"
-        elements.append({"tag": "markdown", "content": str(data.get("markdown") or data.get("description") or "")[:6000]})
+        elements.append(
+            {"tag": "markdown", "content": str(data.get("markdown") or data.get("description") or "")[:6000]}
+        )
         if base_url:
             elements.append(_button_element("打开能力总览看板", base_url))
-
     else:
         template = "red" if kind == "ops_alert" else "green"
-        lines = []
         discipline_profile = data.get("discipline_profile") or "dual"
         overall = data.get("overall") or {}
+        summary_tiles = []
         if overall:
-            score_bits = []
-            if discipline_profile != "trail_only":
-                score_bits.append(
-                    f"**路跑综合分** `{overall['road_ability_score']:.1f}` ({overall['road_delta']:+.1f})"
+            if discipline_profile != "trail_only" and overall.get("road_ability_score") is not None:
+                summary_tiles.append(
+                    _kpi_tile("路跑综合分", f"{overall['road_ability_score']:.1f}{_fmt_delta_md(overall.get('road_delta'))}")
                 )
-            if discipline_profile != "road_only":
-                score_bits.append(
-                    f"**越野综合分** `{overall['trail_ability_score']:.1f}` ({overall['trail_delta']:+.1f})"
+            if discipline_profile != "road_only" and overall.get("trail_ability_score") is not None:
+                summary_tiles.append(
+                    _kpi_tile("越野综合分", f"{overall['trail_ability_score']:.1f}{_fmt_delta_md(overall.get('trail_delta'))}")
                 )
-            if score_bits:
-                lines.append(" · ".join(score_bits))
         if "count" in data:
-            lines.append(f"已评分 **{data['count']}** 条跑步记录")
+            summary_tiles.append(_kpi_tile("已评分记录", f"{data['count']} 条"))
+        if summary_tiles:
+            elements.extend(_kpi_rows(summary_tiles, cols=min(3, len(summary_tiles))))
+
+        lines = []
         if data.get("baseline"):
             report = data["baseline"]
-            lines += [f"**{report['headline']}**", report["summary"], *report.get("recommendations", [])]
+            lines += [f"**{report['headline']}**", report["summary"]]
+            if report.get("recommendations"):
+                lines.append("\n".join(f"- {rec}" for rec in report["recommendations"]))
         if data.get("previous"):
             prev = data["previous"]
             prev_bits = []
-            if discipline_profile != "trail_only":
+            if discipline_profile != "trail_only" and prev.get("road_ability_score") is not None:
                 prev_bits.append(f"路跑 {prev['road_ability_score']}")
-            if discipline_profile != "road_only":
+            if discipline_profile != "road_only" and prev.get("trail_ability_score") is not None:
                 prev_bits.append(f"越野 {prev['trail_ability_score']}")
             if prev_bits:
-                lines.append("旧版对比：" + " / ".join(prev_bits))
-        if not lines:
+                lines.append("<font color='grey'>旧版对比：" + " / ".join(prev_bits) + "</font>")
+        if not lines and not summary_tiles:
             lines.append(data.get("description", "请打开本地同步中心查看。"))
-        elements.append({"tag": "markdown", "content": "\n".join(lines)[:6500]})
+        if lines:
+            if summary_tiles:
+                elements.append({"tag": "hr"})
+            elements.append({"tag": "markdown", "content": "\n\n".join(lines)[:6500]})
         if base_url:
             elements.append(_button_element("打开同步中心", f"{base_url}/#/sync"))
 
     return {
         "schema": "2.0",
+        "config": {"wide_screen_mode": True},
         "header": {
             "title": {"tag": "plain_text", "content": title},
             "template": template,

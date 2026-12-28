@@ -1012,8 +1012,8 @@ class Engine:
     @staticmethod
     def _enqueue_single_run_card(conn, identity, run_id, result, disc_profile, channel):
         row = conn.execute(
-            """SELECT title,run_subtype,calibrated_distance_m,moving_duration_s,
-            elevation_gain_m,calibration_log_json FROM activities WHERE activity_id=?""",
+            """SELECT title,run_subtype,start_time_local,data_quality_grade,calibrated_distance_m,
+            moving_duration_s,elevation_gain_m,calibration_log_json FROM activities WHERE activity_id=?""",
             (identity,),
         ).fetchone()
         metrics = conn.execute(
@@ -1031,6 +1031,8 @@ class Engine:
                 "activity_id": identity,
                 "title": row["title"],
                 "run_subtype": row["run_subtype"],
+                "start_time_local": row["start_time_local"],
+                "data_quality_grade": row["data_quality_grade"],
                 "discipline_profile": disc_profile,
                 "result": result,
                 "distance_m": row["calibrated_distance_m"],
