@@ -159,6 +159,8 @@ test("Phase 2 全链路：导入 FIT、能力总览 ECharts（0 CSP 报错）、
   await nav.getByRole("button", { name: "能力总览", exact: true }).click();
   await expect(page.getByText("备赛目标与实时预估")).toBeVisible();
   await expect(page.getByText("2027 崇礼 50K")).toBeVisible();
+  await expect(page.getByText("目标成绩")).toBeVisible();
+  await expect(page.getByText("7h30m")).toBeVisible();
   await expect(page.getByText("当前能力实时预估")).toBeVisible();
   await expect(page.getByText("M 组 · 3 分")).toBeVisible();
   await expect(page.getByText("当前备赛准备度")).toBeVisible();

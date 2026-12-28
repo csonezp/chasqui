@@ -1079,10 +1079,10 @@ export default function Dashboard({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-sm font-bold text-ink break-words">
+                        <p className="text-[15px] font-bold text-ink break-words">
                           {g.name || "未命名赛事"}
                         </p>
-                        <StatusPill tone={g.type === "trail" ? "trail" : "road"}>
+                        <StatusPill tone={g.type === "trail" ? "trail" : "road"} className="text-[11px] px-2 py-0">
                           {g.type === "trail" ? "越野" : "路跑"}
                         </StatusPill>
                         {g.type === "trail" && g.prediction?.itra_category && (
@@ -1091,7 +1091,7 @@ export default function Dashboard({
                           </StatusPill>
                         )}
                       </div>
-                      <p className="mt-1 font-mono text-[11px] text-ink-subtle tabular-nums">
+                      <p className="mt-0.5 font-mono text-[11px] text-ink-subtle tabular-nums">
                         {g.date} · {g.distance_km} km
                         {g.elevation_m > 0 ? ` · +${g.elevation_m} m` : ""}
                         {g.type === "trail" && g.elevation_m > 0
