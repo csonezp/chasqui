@@ -12,6 +12,18 @@ from chasqui.config import PublicError, dump, now
 from chasqui.feishu.cards import make_card
 
 
+def _api_failure(response):
+    details = []
+    message = getattr(response, "msg", None)
+    if message:
+        details.append(str(message)[:600])
+    log_id = response.get_log_id() if hasattr(response, "get_log_id") else None
+    if log_id:
+        details.append("log_id=" + str(log_id))
+    suffix = "：" + "；".join(details) if details else ""
+    return PublicError("飞书拒绝请求，错误码 " + str(response.code) + suffix)
+
+
 class Outbox:
     def __init__(self, store, transport=None):
         self.store, self.transport = store, transport
@@ -147,4 +159,4 @@ class Outbox:
             )
             response = client.im.v1.message.create(request)
         if not response.success():
-            raise PublicError("飞书拒绝请求，错误码 " + str(response.code))
+            raise _api_failure(response)

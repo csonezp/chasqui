@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 from conftest import START, make_fit, seed
@@ -8,6 +9,7 @@ from chasqui.ai.providers import Executor
 from chasqui.ai.schemas import PeriodicReportOutput
 from chasqui.config import PublicError
 from chasqui.feishu.cards import make_card
+from chasqui.feishu.sender import _api_failure
 from chasqui.feishu.ws_listener import Listener
 from chasqui.garmin.dedup import ingest
 from chasqui.reports.aggregator import aggregate_period, resolve_period
@@ -495,6 +497,19 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
     text_sizes = {n.get("text_size") for n in all_nodes if n.get("tag") == "markdown"}
     assert {"heading-2", "heading", "normal", "notation"} <= text_sizes
 
+    # Feishu rejects fixed table widths outside 80–600 px; use auto/percent for compact columns.
+    for node in all_nodes:
+        if node.get("tag") != "table":
+            continue
+        for column in node.get("columns", []):
+            width = column.get("width", "auto")
+            if width.endswith("px"):
+                assert 80 <= int(width[:-2]) <= 600
+            elif width.endswith("%"):
+                assert 1 <= int(width[:-1]) <= 100
+            else:
+                assert width == "auto"
+
     top_elements = card["body"]["elements"]
     # Core KPI column_sets and splits table must be directly visible at top level
     top_tables = [el for el in top_elements if el["tag"] == "table"]
@@ -502,7 +517,7 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
     splits_tbl = top_tables[0]
     assert splits_tbl["freeze_first_column"] is True
     assert splits_tbl["page_size"] == 10
-    assert splits_tbl["columns"][0]["width"] == "74px"
+    assert splits_tbl["columns"][0]["width"] == "auto"
     assert len(splits_tbl["rows"]) == 12
     tbl_dump = json.dumps(splits_tbl, ensure_ascii=False)
     assert ">快<" in tbl_dump and ">慢<" in tbl_dump and ">0.45<" in tbl_dump
@@ -635,3 +650,15 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
     t_panels = [el for el in t_els if el["tag"] == "collapsible_panel"]
     assert len(t_panels) == 1 and t_panels[0]["elements"][0]["tag"] == "chart"
 
+
+
+def test_feishu_api_failure_keeps_card_validation_details():
+    response = SimpleNamespace(
+        code=230099,
+        msg="Failed to create card content, ext=ErrCode: 200912; ErrPath: ROOT -> body -> elements -> [6](tag: table); ErrMsg: column idx:1;",
+        get_log_id=lambda: "20261228195521BE8BC1F2999AAE95336B",
+    )
+    error = _api_failure(response)
+    assert "200912" in str(error)
+    assert "column idx:1" in str(error)
+    assert "log_id=20261228195521BE8BC1F2999AAE95336B" in str(error)

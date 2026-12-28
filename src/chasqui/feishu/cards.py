@@ -357,20 +357,20 @@ def _build_splits_section(splits):
     has_cad = any(r.get("avg_cadence") is not None for r in rows_data)
     has_pwr = any(r.get("avg_power_w") is not None for r in rows_data)
 
-    # Calibrated px widths for 302px Feishu mobile cards:
-    # Frozen first column stays slim (74px) so 4 columns show cleanly without truncation.
+    # Feishu fixed table columns require widths of 80–600 px; more narrow
+    # mobile metrics therefore use content-based auto widths.
     columns = [
         {
             "name": "km",
             "display_name": "分段",
-            "width": "74px",
+            "width": "auto",
             "data_type": "lark_md",
             "horizontal_align": "left",
         },
         {
             "name": "pace",
             "display_name": "配速",
-            "width": "54px",
+            "width": "auto",
             "data_type": "text",
             "horizontal_align": "right",
         },
@@ -380,7 +380,7 @@ def _build_splits_section(splits):
             {
                 "name": "gap",
                 "display_name": "GAP",
-                "width": "54px",
+                "width": "auto",
                 "data_type": "text",
                 "horizontal_align": "right",
             }
@@ -390,7 +390,7 @@ def _build_splits_section(splits):
             {
                 "name": "hr",
                 "display_name": "心率",
-                "width": "46px",
+                "width": "auto",
                 "data_type": "text",
                 "horizontal_align": "right",
             }
@@ -400,7 +400,7 @@ def _build_splits_section(splits):
             {
                 "name": "elev",
                 "display_name": "爬/降",
-                "width": "72px",
+                "width": "auto",
                 "data_type": "text",
                 "horizontal_align": "right",
             }
@@ -410,7 +410,7 @@ def _build_splits_section(splits):
             {
                 "name": "cad",
                 "display_name": "步频",
-                "width": "46px",
+                "width": "auto",
                 "data_type": "text",
                 "horizontal_align": "right",
             }
@@ -420,7 +420,7 @@ def _build_splits_section(splits):
             {
                 "name": "pwr",
                 "display_name": "功率",
-                "width": "52px",
+                "width": "auto",
                 "data_type": "text",
                 "horizontal_align": "right",
             }
@@ -1045,10 +1045,10 @@ def _build_periodic_report_card(data, base_url):
                     "lines": 1,
                 },
                 "columns": [
-                    {"name": "date", "display_name": "日期", "width": "54px", "data_type": "text", "horizontal_align": "left"},
-                    {"name": "name", "display_name": "训练课", "width": "98px", "data_type": "text", "horizontal_align": "left"},
-                    {"name": "dist", "display_name": "距离", "width": "76px", "data_type": "text", "horizontal_align": "right"},
-                    {"name": "score", "display_name": "能/质", "width": "56px", "data_type": "text", "horizontal_align": "right"},
+                    {"name": "date", "display_name": "日期", "width": "16%", "data_type": "text", "horizontal_align": "left"},
+                    {"name": "name", "display_name": "训练课", "width": "32%", "data_type": "text", "horizontal_align": "left"},
+                    {"name": "dist", "display_name": "距离", "width": "26%", "data_type": "text", "horizontal_align": "right"},
+                    {"name": "score", "display_name": "能/质", "width": "26%", "data_type": "text", "horizontal_align": "right"},
                 ],
                 "rows": run_rows,
             }
