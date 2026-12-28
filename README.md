@@ -118,6 +118,29 @@ Chasqui 面向个人本机或受限局域网/Tailscale 使用，**切勿无密�
 
 ---
 
+## 本机每两分钟自动更新
+
+Linux 用户服务可以从 GitHub 的 `main` 拉取更新。每个新提交在独立目录构建并安装后端 wheel、执行 `npm ci` 和前端生产构建、运行后端测试。构建通过后，发布器等待正在执行的任务结束，切换版本、重启服务，再从本机检查 API、首页和静态资源。启动检查失败会切回上一个健康版本。应用版本回退只切换代码和依赖，数据库迁移的备份见上文。
+
+安装需要可用的 Git、uv、Python 3.12+、Node/npm 和 systemd 用户管理器。在仓库根目录执行以下命令，将示例中的数据目录替换为本机实际路径。已有部署应沿用原来的监听地址、允许的主机名及 CLI 环境配置。
+
+```sh
+install -d -m 700 ~/.config/systemd/user ~/.config/chasqui ~/.local/share/chasqui-deploy
+install -m 644 deploy/user/*.service deploy/user/*.timer ~/.config/systemd/user/
+install -m 600 deploy/update.py ~/.local/share/chasqui-deploy/update.py
+# 首次安装时创建，已有配置请直接编辑
+test -e ~/.config/chasqui/local.env || echo "CHASQUI_DATA=$PWD/data" > ~/.config/chasqui/local.env
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable chasqui-local.service
+systemctl --user enable --now chasqui-update.timer
+systemctl --user start chasqui-update.service
+```
+
+更新器默认跟踪 `https://github.com/csonezp/chasqui.git`，可在 `~/.config/chasqui/build.env` 中设置 `CHASQUI_REPO` 或包索引 `UV_DEFAULT_INDEX`。私有仓库需为该用户配置可非交互读取仓库的 Git 凭据。发布目录位于 `~/.local/share/chasqui-deploy/releases/`，`healthy` 指向验证通过的提交，`previous` 指向前一版。用 `systemctl --user list-timers chasqui-update.timer` 查看下次检查时间，用 `journalctl --user -u chasqui-update.service -n 80` 查看拉取、构建和重启记录。
+
+---
+
 ## 飞书长连接支持指令
 
 首次接入可直接复制[完整权限集 JSON](docs/feishu-permissions.json)，再按[机器人回调配置](docs/FEISHU_SETUP.md#3-机器人回调配置)订阅私聊消息事件。只配置「事件配置」，不需要填写回调 URL。用一张测试卡和一条私聊 `帮助` 消息分别验证收发。

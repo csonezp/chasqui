@@ -1,3 +1,4 @@
+import fcntl
 import json
 import logging
 import random
@@ -311,30 +312,38 @@ class TaskManager:
         self.wake.set()
         return result
 
-    def _claim_scoring_task(self, *, ai_only=False):
-        # A refinement inherits its parent’s place, ahead of later syncs and replays.
-        # A single worker owns all scoring, including provisional numeric publications.
-        with self.store.write() as conn:
-            row = conn.execute(
-                """SELECT t.* FROM background_tasks t
-                LEFT JOIN background_tasks parent ON parent.task_id=json_extract(t.params_json,'$.parent_task_id')
-                WHERE t.task_type NOT IN ('weekly_report','monthly_report','retry_report')
-                  AND t.status IN ('queued','paused','interrupted') AND (?=0 OR t.task_type='ai_refine')
-                ORDER BY coalesce(parent.rowid,t.rowid),t.rowid LIMIT 1""",
-                (ai_only,),
-            ).fetchone()
-            if not row or row["status"] != "queued":
+    def _claim_task(self, *, report=False, ai_only=False):
+        # The updater takes the exclusive lock before its idle check and holds it through
+        # restart. A worker either commits its running status first or leaves the job queued.
+        with (self.store.files.root / ".deploy.lock").open("a") as gate:
+            try:
+                fcntl.flock(gate, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
                 return None
-            self.transition(conn, row["task_id"], "running", "开始执行")
-            conn.execute(
-                "UPDATE background_tasks SET started_at=coalesce(started_at,?) WHERE task_id=?",
-                (now(), row["task_id"]),
-            )
-            return dict(row)
+            with self.store.write() as conn:
+                if report:
+                    row = conn.execute("""SELECT * FROM background_tasks
+                        WHERE task_type IN ('weekly_report','monthly_report','retry_report') AND status='queued'
+                        ORDER BY rowid LIMIT 1""").fetchone()
+                else:
+                    # A refinement inherits its parent's place, ahead of later syncs and replays.
+                    row = conn.execute("""SELECT t.* FROM background_tasks t
+                        LEFT JOIN background_tasks parent ON parent.task_id=json_extract(t.params_json,'$.parent_task_id')
+                        WHERE t.task_type NOT IN ('weekly_report','monthly_report','retry_report')
+                          AND t.status IN ('queued','paused','interrupted') AND (?=0 OR t.task_type='ai_refine')
+                        ORDER BY coalesce(parent.rowid,t.rowid),t.rowid LIMIT 1""", (ai_only,)).fetchone()
+                if not row or row["status"] != "queued":
+                    return None
+                self.transition(conn, row["task_id"], "running", "开始生成周期报告" if report else "开始执行")
+                conn.execute(
+                    "UPDATE background_tasks SET started_at=coalesce(started_at,?) WHERE task_id=?",
+                    (now(), row["task_id"]),
+                )
+                return dict(row)
 
     def worker(self):
         while not self.stopping.is_set():
-            row = self._claim_scoring_task()
+            row = self._claim_task()
             if row:
                 self._run_row(row)
             else:
@@ -344,7 +353,7 @@ class TaskManager:
     def drain_ai(self):
         """Run the AI follow-ups in fixture managers which have no worker thread."""
         ran = []
-        while row := self._claim_scoring_task(ai_only=True):
+        while row := self._claim_task(ai_only=True):
             self._run_row(row)
             ran.append(row["task_id"])
         return ran
@@ -352,22 +361,12 @@ class TaskManager:
     def report_worker(self):
         """Dedicated report lane so periodic report generation/failures never block Garmin sync."""
         while not self.stopping.is_set():
-            with self.store.write() as conn:
-                row = conn.execute("""SELECT * FROM background_tasks
-                    WHERE task_type IN ('weekly_report','monthly_report','retry_report')
-                      AND status='queued'
-                    ORDER BY rowid LIMIT 1""").fetchone()
-                if row:
-                    self.transition(conn, row["task_id"], "running", "开始生成周期报告")
-                    conn.execute(
-                        "UPDATE background_tasks SET started_at=coalesce(started_at,?) WHERE task_id=?",
-                        (now(), row["task_id"]),
-                    )
+            row = self._claim_task(report=True)
             if not row:
                 self.report_wake.wait(1)
                 self.report_wake.clear()
                 continue
-            self._run_row(dict(row))
+            self._run_row(row)
 
     def _run_row(self, row):
         ctx = Context(self, row["task_id"])

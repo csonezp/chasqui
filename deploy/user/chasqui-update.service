@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Git main and build a new Chasqui release
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+EnvironmentFile=%h/.config/chasqui/local.env
+EnvironmentFile=-%h/.config/chasqui/build.env
+ExecStart=/usr/bin/python3 %h/.local/share/chasqui-deploy/update.py
+TimeoutStartSec=30min
+UMask=0077

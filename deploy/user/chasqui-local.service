@@ -1,0 +1,16 @@
+[Unit]
+Description=Chasqui local running analysis
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/chasqui-deploy/current/source
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/chasqui/local.env
+ExecStart=%h/.local/share/chasqui-deploy/current/.venv/bin/chasqui serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
