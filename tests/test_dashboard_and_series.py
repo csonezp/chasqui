@@ -10,12 +10,14 @@ from fitdecode.utils import compute_crc
 
 from chasqui.config import Files, dump
 from chasqui.db.repositories import Store
+from chasqui.fit.parser import read_fit
+from chasqui.fit.splits import kilometer_splits
 from chasqui.garmin.dedup import ingest
 from chasqui.server.app import create_app
 
 
-def make_gps_pause_fit(start=START, duration=2400, step=1, distance=8500, pause_at=600, pause_len=40):
-    """Build a 1Hz synthetic FIT with GPS coordinates, cadence, altitude, and an explicit pause gap."""
+def make_gps_pause_fit(start=START, duration=2400, step=1, distance=8500, pause_at=600, pause_len=40, timer_events=False):
+    """Build a GPS activity with a recording gap and optional FIT timer events."""
     raw = bytearray()
 
     def definition(local, message, fields):
@@ -60,10 +62,27 @@ def make_gps_pause_fit(start=START, duration=2400, step=1, distance=8500, pause_
         alt_raw = round((50 + frac * 35 + 500) * 5)
         record(1, "IiiIHBBH", stamp + sec, lat_semi, lon_semi, dist_cm, speed_mm, 146, 86, alt_raw)
 
+    if timer_events:
+        definition(3, 21, [(253, 4, 0x86), (0, 1, 0), (1, 1, 0)])
+        for sec, event_type in [(0, 0), (pause_at, 4), (pause_at + pause_len, 0), (duration, 4)]:
+            record(3, "IBB", stamp + sec, 0, event_type)  # timer start / stop_all
+
     definition(2, 18, [(2, 4, 0x86), (5, 1, 0), (6, 1, 0), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86)])
     record(2, "IBBIII", stamp, 1, 0, duration * 1000, moving_s * 1000, distance * 100)
     header = struct.pack("<BBHI4s", 12, 0x10, 2100, len(raw), b".FIT")
     return bytes(header + raw + struct.pack("<H", compute_crc(header + raw)))
+
+
+def test_sparse_fit_keeps_active_timer_between_stop_and_restart(tmp_path):
+    fit = tmp_path / "sparse.fit"
+    fit.write_bytes(make_gps_pause_fit(duration=360, step=90, distance=1200, pause_at=105, pause_len=120, timer_events=True))
+    parsed = read_fit(fit)
+    points = parsed["samples"]
+    assert [p.get("timer_dt", p["dt"]) for p in points] == [0, 90, 60, 90]
+    assert all(p["dt"] == 0 for p in points)
+    first, tail = kilometer_splits(points, parsed["raw_distance"], parsed["subtype"])
+    assert (first["time_s"], tail["time_s"]) == (200, 40)
+    assert first["time_s"] + tail["time_s"] == parsed["duration"]
 
 
 def test_schema_v2_to_v3_migration_preserves_scores(tmp_path):
@@ -208,6 +227,19 @@ def test_dual_precision_series_pause_gap_track_and_splits(tmp_path):
         assert splits[0]["elevation_gain_m"] is not None
         # Final 0.5km split (< 980m) must be isolated as is_partial == True
         assert splits[-1]["is_partial"] is True
+
+        assert abs(sum(s["time_s"] for s in splits) - (2400 - 40)) < 1e-6
+        # Repair only the old split cache on first detail read, including the timer pause.
+        with store.write() as conn:
+            conn.execute(
+                """UPDATE activity_metrics SET metrics_json=json_remove(
+                    json_set(metrics_json, '$.splits[0].pace_s_km', 100), '$.splits_version')
+                    WHERE activity_id=? AND is_current=1""", (act_id,),
+            )
+        repaired = client.get(f"/api/v1/activities/{act_id}").json()["metrics"]
+        assert repaired == detail["metrics"]
+        saved = store.one("SELECT metrics_json FROM activity_metrics WHERE activity_id=? AND is_current=1", (act_id,))
+        assert json.loads(saved["metrics_json"]) == repaired
 
         # Overview mode is compact (<= 1505 pts)
         ov = client.get(f"/api/v1/activities/{act_id}/series?mode=overview").json()

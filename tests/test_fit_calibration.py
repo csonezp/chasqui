@@ -65,3 +65,36 @@ def test_weighted_metrics_and_load():
         history["second"]["tsb_snapshot"]
         == history["second"]["ctl_snapshot"] - history["second"]["atl_snapshot"]
     )
+
+
+def test_km_splits_keep_active_time_at_repeated_fixes_and_boundaries():
+    from chasqui.fit.splits import kilometer_splits
+
+    def point(distance, dt, grade=0.0, **extra):
+        return {"distance": distance, "dt": dt, "grade": grade, "alt": 100.0, **extra}
+
+    points = [
+        point(0, 0), point(500, 150, 0.10), point(500, 40),
+        point(1000, 150, 0.10), point(1000, 20), point(1000, 0),
+        point(None, 20), point(1250, 0, timer_dt=60), point(1500, 80), point(1500, 10),
+    ]
+    first, tail = kilometer_splits(points, 1500, "road_run")
+    assert first["time_s"] == first["pace_s_km"] == 340
+    assert first["avg_gap_s_km"] == pytest.approx(340 / gap_speed(1, 0.1))
+    assert tail["time_s"] == 190
+    assert tail["avg_gap_s_km"] == tail["pace_s_km"] == 380
+    assert tail["is_partial"]
+    full, = kilometer_splits([point(1000, 330), point(1000, 6)], 1000, "road_run")
+    assert full["time_s"] == 336
+
+
+def test_km_splits_interpolate_missing_distance_and_use_calibrated_treadmill_length():
+    from chasqui.fit.splits import kilometer_splits
+
+    pts = [{"distance": x, "dt": dt} for x, dt in [(0, 0), (900, 270), (None, 30), (1100, 30)]]
+    a, b = kilometer_splits(pts, 1100, "road_run")
+    assert (a["time_s"], b["time_s"]) == (300, 30)
+    assert a["avg_gap_s_km"] is None
+    a, b = kilometer_splits([{"distance": 0, "dt": 0}, {"distance": 1500, "dt": 720}], 2000, "treadmill_run")
+    assert a["distance_m"] == b["distance_m"] == 1000
+    assert a["pace_s_km"] == b["pace_s_km"] == 360

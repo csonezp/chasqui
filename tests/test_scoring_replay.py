@@ -81,3 +81,33 @@ def test_invalid_window_retries_without_partial_curve(store, tmp_path):
     assert [identity for _, identity in fake.calls] == ids * 3
     assert store.one("SELECT count(*) n FROM activity_evaluations")["n"] == 0
     assert store.one("SELECT count(*) n FROM ability_snapshots")["n"] == 0
+
+
+@pytest.mark.parametrize("have_archive", [True, False])
+def test_replay_never_sends_stale_split_paces_to_ai(store, tmp_path, have_archive):
+    activity_id, = seed(store, tmp_path)
+    sql = "SELECT metrics_json FROM activity_metrics WHERE activity_id=? AND is_current=1"
+    original = json.loads(store.one(sql, (activity_id,))["metrics_json"])
+    with store.write() as conn:
+        conn.execute(
+            """UPDATE activity_metrics SET metrics_json=json_remove(
+                 json_set(metrics_json, '$.splits[0].pace_s_km', 111), '$.splits_version')
+               WHERE activity_id=? AND is_current=1""",
+            (activity_id,),
+        )
+        if not have_archive:
+            conn.execute(
+                "UPDATE activities SET full_series_path=NULL, raw_fit_path='raw_fit/missing.fit' WHERE activity_id=?",
+                (activity_id,),
+            )
+    fake, manager, ctx = prepare(store, "single", {"activity_id": activity_id})
+    delegate = fake.call
+    sent = []
+
+    def inspect(name, config, prompt, schema, *, context=None):
+        sent.append(json.loads(prompt)["data"]["metrics"]["splits"])
+        return delegate(name, config, prompt, schema, context=context)
+
+    fake.call = inspect
+    manager.engine.score(ctx, "single", [activity_id], {})
+    assert sent == [original["splits"] if have_archive else []]

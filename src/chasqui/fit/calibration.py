@@ -3,6 +3,7 @@ from collections import deque
 from statistics import StatisticsError, correlation, mean, median
 
 from chasqui.fit.features import features, gap_speed
+from chasqui.fit.splits import SPLITS_VERSION, kilometer_splits
 
 CALIBRATION_VERSION = "2.0"
 
@@ -461,8 +462,6 @@ def calibrate(parsed, summary, profile):
     typical = median([pt["speed"] for pt in points if pt["speed"]] or [0])
     typical_hr = median([pt["hr"] for pt in points if pt["hr"]] or [0])
     lap_index = 0
-    split_buckets = {}
-    previous_distance = 0
 
     for point in points:
         while use_lap_groups and lap_index + 1 < len(laps) and point["time"] > laps[lap_index][1]:
@@ -493,52 +492,6 @@ def calibrate(parsed, summary, profile):
                 {"group": group, "type": phase, "start_s": point["time"] - parsed["start"], "duration_s": 0}
             )
         segments[-1]["duration_s"] += point["dt"]
-        if point["distance"] is not None:
-            current = max(previous_distance, min(distance, point["distance"]))
-            delta = current - previous_distance
-            cursor = previous_distance
-            while cursor < current and delta > 0:
-                bucket = int(cursor // 1000) + 1
-                end = min(current, bucket * 1000)
-                portion = end - cursor
-                record = split_buckets.setdefault(
-                    bucket,
-                    {
-                        "km": bucket,
-                        "distance_m": 0,
-                        "time_s": 0,
-                        "hr_sum": 0,
-                        "hr_s": 0,
-                        "pwr_sum": 0,
-                        "pwr_s": 0,
-                        "gap_sum": 0,
-                        "gap_s": 0,
-                        "spm_sum": 0,
-                        "spm_s": 0,
-                        "rise_m": 0,
-                        "fall_m": 0,
-                    },
-                )
-                seconds_part = point["dt"] * portion / delta
-                ratio_part = portion / delta
-                record["distance_m"] += portion
-                record["time_s"] += seconds_part
-                record["rise_m"] += (point.get("rise") or 0) * ratio_part
-                record["fall_m"] += (point.get("fall") or 0) * ratio_part
-                if point["hr"]:
-                    record["hr_sum"] += seconds_part * point["hr"]
-                    record["hr_s"] += seconds_part
-                if point.get("power") and point["power"] > 20:
-                    record["pwr_sum"] += seconds_part * point["power"]
-                    record["pwr_s"] += seconds_part
-                if point.get("gap"):
-                    record["gap_sum"] += seconds_part * point["gap"]
-                    record["gap_s"] += seconds_part
-                if point.get("spm"):
-                    record["spm_sum"] += seconds_part * point["spm"]
-                    record["spm_s"] += seconds_part
-                cursor = end
-            previous_distance = current
 
     # Drop degenerate sub-10s micro-segments unless it's the only segment
     if len(segments) > 1:
@@ -551,28 +504,7 @@ def calibrate(parsed, summary, profile):
         len(segments),
     )
 
-    splits = []
-    for record in split_buckets.values():
-        weight, weighted_sum = record.pop("hr_s"), record.pop("hr_sum")
-        pwr_weight, pwr_sum = record.pop("pwr_s"), record.pop("pwr_sum")
-        gap_weight, gap_sum = record.pop("gap_s"), record.pop("gap_sum")
-        spm_weight, spm_sum = record.pop("spm_s"), record.pop("spm_sum")
-        rise_m, fall_m = record.pop("rise_m"), record.pop("fall_m")
-        mean_gap = (gap_sum / gap_weight) if gap_weight else None
-        split_entry = {
-            **record,
-            "pace_s_km": record["time_s"] * 1000 / record["distance_m"],
-            "avg_gap_s_km": (1000 / mean_gap) if mean_gap and mean_gap > 0 else None,
-            "avg_hr": weighted_sum / weight if weight else None,
-            "avg_cadence": round(spm_sum / spm_weight, 1) if spm_weight else None,
-            "elevation_gain_m": round(rise_m, 1) if has_alt else None,
-            "elevation_loss_m": round(fall_m, 1) if has_alt else None,
-            "is_partial": record["distance_m"] < 980.0,
-        }
-        if pwr_weight:
-            split_entry["avg_power_w"] = round(pwr_sum / pwr_weight, 1)
-        splits.append(split_entry)
-
+    splits = kilometer_splits(points, distance, actual_type)
     metrics = features(
         points,
         distance,
@@ -586,6 +518,7 @@ def calibrate(parsed, summary, profile):
         subtype=actual_type,
         lap_details=lap_details,
     )
+    metrics["splits_version"] = SPLITS_VERSION
     metrics["workout_steps"] = parsed.get("workout_steps", [])
     hr_ratio = sum(pt["dt"] for pt in points if pt["hr"]) / max(1, duration)
     grade_letter = "A" if hr_ratio >= 0.85 and anchor else "B" if hr_ratio >= 0.5 or anchor else "C"

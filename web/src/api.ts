@@ -890,6 +890,7 @@ export interface ActivityMetrics {
     uphill?: number | null;
   };
   segments?: SegmentItem[];
+  splits_version?: number;
   splits?: SplitItem[];
   missing_fields?: Record<string, string>;
   [key: string]: unknown;

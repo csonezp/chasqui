@@ -27,6 +27,7 @@ from chasqui.config import MASK, PROVIDERS, SECTIONS, Files, Model, ProviderName
 from chasqui.db.repositories import Store, enqueue_card
 from chasqui.feishu.sender import Outbox
 from chasqui.feishu.ws_listener import Listener
+from chasqui.fit.split_cache import refresh_legacy_splits
 from chasqui.garmin.dedup import digest
 from chasqui.garmin.password_auth import PasswordAuth
 from chasqui.garmin.personal_api import PersonalAPI, check_gate
@@ -684,7 +685,7 @@ def create_app(directory=None, web_dir=None):
     @app.get(PREFIX + "/activities/{identity}")
     def detail(identity: str):
         row = store.one(
-            f"""SELECT {ACTIVITY_FIELDS},a.calibration_log_json,a.series_precision,m.metrics_json FROM activities a
+            f"""SELECT {ACTIVITY_FIELDS},a.calibration_log_json,a.series_precision,m.calibration_version,m.metrics_json FROM activities a
             JOIN activity_metrics m ON m.activity_id=a.activity_id AND m.is_current=1 LEFT JOIN activity_evaluations e
             ON e.activity_id=a.activity_id AND e.is_current=1 WHERE a.activity_id=?""",
             (identity,),
@@ -693,6 +694,7 @@ def create_app(directory=None, web_dir=None):
             raise PublicError("活动不存在", 404)
         row["calibration_log"] = json.loads(row.pop("calibration_log_json"))
         row["metrics"] = json.loads(row.pop("metrics_json"))
+        refresh_legacy_splits(store, identity, row.pop("calibration_version"), row["metrics"])
         cal_runs = {
             c["scoring_run_id"]
             for c in store.rows(

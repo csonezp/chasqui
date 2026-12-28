@@ -883,13 +883,16 @@ export default function ActivityDetailDrawer({
               {splits.length > 0 && (
                 <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-card space-y-3">
                   <h3 className="text-xs font-bold text-ink">每公里分段（Splits）</h3>
+                  {(metrics?.splits_version ?? 0) < 2 && (
+                    <p className="text-xs text-ink-muted">这条旧记录缺少可恢复的完整分段，实际配速可能偏快。</p>
+                  )}
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs font-mono tabular-nums">
                       <thead>
                         <tr className="border-b border-slate-100 text-ink-subtle font-sans">
                           <th className="py-1.5 pr-3">分段</th>
                           <th className="py-1.5 pr-3">距离</th>
-                          <th className="py-1.5 pr-3">配速</th>
+                          <th className="py-1.5 pr-3">实际配速</th>
                           <th className="py-1.5 pr-3 w-36">配速对比</th>
                           {splits.some((s) => s.avg_power_w != null) && (
                             <th className="py-1.5 pr-3 text-right">均功率</th>

@@ -23,6 +23,7 @@ from chasqui.config import PublicError, atomic_write, dump, now
 from chasqui.db.repositories import enqueue_card
 from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate
 from chasqui.fit.parser import NotRunning, read_fit
+from chasqui.fit.split_cache import refresh_legacy_splits
 from chasqui.garmin.dedup import digest
 
 ORDER = "start_time_local,start_time_utc,activity_id"
@@ -430,6 +431,9 @@ class Engine:
                 (identity, version),
             )["metrics_json"]
         )
+        if not refresh_legacy_splits(self.store, identity, version, metrics):
+            # Unrecoverable old samples can understate pace; don't use them as coaching evidence.
+            metrics["splits"] = []
         if "workout_steps" not in metrics:
             # Older metric revisions predate workout-step storage. Keep their original calibration.
             try:

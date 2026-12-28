@@ -58,6 +58,34 @@ def _extract_zone_bounds(raw_bounds):
     return None
 
 
+def _reconcile_split_timer(samples, session_timer):
+    """Some exporters omit timer events. Only deduct pauses evidenced by the session timer."""
+    recorded = sum(p.get("timer_dt", p["dt"]) for p in samples)
+    stopped = recorded - session_timer
+    if stopped <= 1:  # record timestamps are whole seconds
+        return
+    # Prefer recording gaps at a fixed distance. Ordinary repeated 1 Hz fixes
+    # are common while running and do not on their own establish a timer pause.
+    previous = 0.0
+    gaps = []
+    for point in samples:
+        span = point.get("timer_dt", point["dt"])
+        if span > 1 and point["distance"] is not None and point["distance"] == previous:
+            gaps.append((span, point))
+        previous = point["distance"]
+    for span, point in sorted(gaps, key=lambda item: item[0], reverse=True):
+        deduction = min(span, stopped)
+        point["timer_dt"] = span - deduction
+        recorded -= deduction
+        stopped -= deduction
+        if stopped <= 0:
+            return
+    # The location of any remaining pause is unknown; keep the timer total and relative split times.
+    fraction = session_timer / recorded
+    for point in samples:
+        point["timer_dt"] = point.get("timer_dt", point["dt"]) * fraction
+
+
 def read_fit(path):
     samples, laps, events, sessions = [], [], [], []
     lap_details = []
@@ -196,6 +224,7 @@ def read_fit(path):
         raise PublicError("FIT 缺少开始时间")
     events.sort()
     active, index, previous = True, 0, start
+    sparse = []
     for point in samples:
         stamp = point["time"]
         cursor, moving = previous, 0
@@ -209,11 +238,22 @@ def read_fit(path):
             elif action.startswith("stop"):
                 active = False
             index += 1
-        point["dt"] = (moving + (max(0, stamp - cursor) if active else 0)) if stamp - previous <= 60 else 0
+        timer_dt = moving + (max(0, stamp - cursor) if active else 0)
+        point["dt"] = timer_dt if stamp - previous <= 60 else 0
+        if stamp - previous > 60:
+            point["timer_dt"] = timer_dt
+            sparse.append(point)
         previous = stamp
         for field in ("lat", "lon"):
             if point[field] is not None:
                 point[field] *= 180 / 2**31
+    if not events:
+        total_timer = sum(item.get("total_timer_time", 0) for item in sessions)
+        if total_timer:
+            _reconcile_split_timer(samples, total_timer)
+        else:
+            for point in sparse:
+                point["timer_dt"] = 0
     session_meta = {
         "device_product": device_product,
         "hr_source": "external_strap" if external_hr else "wrist_optical",

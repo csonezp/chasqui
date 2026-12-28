@@ -128,7 +128,7 @@ export default function ActivityDetail({
       setPendingSubtype(data.run_subtype);
       const trailDefault = data.run_subtype === "trail_run";
       setPaceMode(trailDefault ? "gap" : "pace");
-      setSplitsPaceMode(trailDefault ? "gap" : "pace");
+      setSplitsPaceMode("pace");
       setDimView("auto");
     }
   }, [data?.activity_id, data?.run_subtype]);
@@ -165,7 +165,7 @@ export default function ActivityDetail({
       const useGap = splitsPaceMode === "gap" && hasGap;
       const complete = splits.filter((s) => !s.is_partial && s.distance_m >= 980);
       const valid = complete
-        .map((s) => (useGap ? s.avg_gap_s_km ?? s.pace_s_km : s.pace_s_km))
+        .map((s) => (useGap ? s.avg_gap_s_km : s.pace_s_km))
         .filter((v): v is number => v != null && Number.isFinite(v) && v > 0);
       return {
         fastestPace: valid.length > 1 ? Math.min(...valid) : null,
@@ -1150,7 +1150,8 @@ export default function ActivityDetail({
             <div>
               <h2 className="text-sm font-bold text-ink">每公里分段明细（Splits）</h2>
               <p className="text-xs text-ink-subtle">
-                最快 / 最慢仅在完整公里（≥ 980m）中按{splitsPaceMode === "gap" && hasGapCol ? "等强 GAP " : "实测配速"}统计，尾段单独标注不污染极值
+                实际配速按本段计时和距离计算。GAP 是按坡度估算的平地等效配速，上坡时通常比实际配速快。
+                {(metrics?.splits_version ?? 0) < 2 && " 这条旧记录缺少可恢复的完整分段，实际配速可能偏快。"}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1165,7 +1166,7 @@ export default function ActivityDetail({
                         : "text-ink-muted"
                     }`}
                   >
-                    按配速
+                    按实际配速
                   </button>
                   <button
                     type="button"
@@ -1176,7 +1177,7 @@ export default function ActivityDetail({
                         : "text-ink-muted"
                     }`}
                   >
-                    按 GAP
+                    按平地等效 GAP
                   </button>
                 </div>
               )}
@@ -1191,11 +1192,11 @@ export default function ActivityDetail({
             {splits.map((s) => {
               const isPartial = Boolean(s.is_partial || s.distance_m < 980);
               const cmpPace =
-                splitsPaceMode === "gap" && hasGapCol ? s.avg_gap_s_km ?? s.pace_s_km : s.pace_s_km;
+                splitsPaceMode === "gap" && hasGapCol ? s.avg_gap_s_km : s.pace_s_km;
               const isFastest = !isPartial && fastestPace != null && cmpPace === fastestPace;
               const isSlowest = !isPartial && slowestPace != null && cmpPace === slowestPace;
               const ratio =
-                fastestPace && slowestPace && slowestPace > fastestPace
+                cmpPace != null && fastestPace && slowestPace && slowestPace > fastestPace
                   ? Math.max(
                       22,
                       Math.min(
@@ -1232,7 +1233,7 @@ export default function ActivityDetail({
                     </div>
                     <div className="flex items-baseline gap-2">
                       <strong className="text-sm font-bold text-ink">
-                        {formatPace(cmpPace)}/km
+                        {splitsPaceMode === "gap" && hasGapCol ? "GAP " : "实际 "}{cmpPace != null ? `${formatPace(cmpPace)}/km` : "—"}
                       </strong>
                       {s.avg_hr != null && (
                         <span className="text-xs text-coral font-semibold">
@@ -1242,7 +1243,7 @@ export default function ActivityDetail({
                     </div>
                   </div>
                   <ProgressBar
-                    value={ratio}
+                    value={cmpPace == null ? 0 : ratio}
                     tone={
                       isPartial
                         ? "neutral"
@@ -1281,11 +1282,11 @@ export default function ActivityDetail({
                 <tr className="border-b border-slate-100 text-ink-subtle font-sans">
                   <th className="py-2 pr-3">分段</th>
                   <th className="py-2 pr-3">距离</th>
-                  <th className="py-2 pr-3">配速</th>
+                  <th className="py-2 pr-3">实际配速</th>
                   <th className="py-2 pr-3 w-36">
                     {splitsPaceMode === "gap" && hasGapCol ? "GAP 节奏" : "配速节奏"}
                   </th>
-                  {hasGapCol && <th className="py-2 pr-3">GAP</th>}
+                  {hasGapCol && <th className="py-2 pr-3">平地等效 GAP</th>}
                   <th className="py-2 pr-3 text-right">均心率</th>
                   {hasCadenceCol && <th className="py-2 pr-3 text-right">均步频</th>}
                   {hasElevCol && <th className="py-2 pr-3 text-right">爬升 / 下降</th>}
@@ -1297,12 +1298,12 @@ export default function ActivityDetail({
                   const isPartial = Boolean(s.is_partial || s.distance_m < 980);
                   const cmpPace =
                     splitsPaceMode === "gap" && hasGapCol
-                      ? s.avg_gap_s_km ?? s.pace_s_km
+                      ? s.avg_gap_s_km
                       : s.pace_s_km;
                   const isFastest = !isPartial && fastestPace != null && cmpPace === fastestPace;
                   const isSlowest = !isPartial && slowestPace != null && cmpPace === slowestPace;
                   const ratio =
-                    fastestPace && slowestPace && slowestPace > fastestPace
+                    cmpPace != null && fastestPace && slowestPace && slowestPace > fastestPace
                       ? Math.max(
                           22,
                           Math.min(
@@ -1339,7 +1340,7 @@ export default function ActivityDetail({
                       </td>
                       <td className="py-2 pr-3">
                         <ProgressBar
-                          value={ratio}
+                          value={cmpPace == null ? 0 : ratio}
                           tone={
                             isPartial
                               ? "neutral"
