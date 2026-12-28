@@ -472,9 +472,28 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
         },
         dashboard="http://127.0.0.1:8080",
     )
+    def _walk(node):
+        if isinstance(node, dict):
+            yield node
+            for key in ("elements", "columns"):
+                if isinstance(node.get(key), list):
+                    for child in node[key]:
+                        yield from _walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                yield from _walk(child)
+
     assert card["schema"] == "2.0"
-    assert card["header"]["subtitle"]["content"] == "2026-12-28 07:15 · 奥森 12K 阈值巡航"
+    assert card["header"]["subtitle"]["content"] == "12-28 07:15 · 奥森 12K 阈值巡航"
     assert len(card["header"]["text_tag_list"]) == 3
+    assert card["body"]["padding"] == "12px 12px 14px 12px"
+    assert card["body"]["vertical_spacing"] == "10px"
+
+    all_nodes = list(_walk(card["body"]["elements"]))
+    assert len(all_nodes) <= 180  # safely under Feishu's 200-element cap
+    assert all("padding" not in n for n in all_nodes if n.get("tag") == "column")
+    text_sizes = {n.get("text_size") for n in all_nodes if n.get("tag") == "markdown"}
+    assert {"heading-2", "heading", "normal", "notation"} <= text_sizes
 
     top_elements = card["body"]["elements"]
     # Core KPI column_sets and splits table must be directly visible at top level
@@ -483,9 +502,12 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
     splits_tbl = top_tables[0]
     assert splits_tbl["freeze_first_column"] is True
     assert splits_tbl["page_size"] == 10
+    assert splits_tbl["columns"][0]["width"] == "74px"
     assert len(splits_tbl["rows"]) == 12
     tbl_dump = json.dumps(splits_tbl, ensure_ascii=False)
-    assert "最快" in tbl_dump and "最慢" in tbl_dump and "0.45k" in tbl_dump
+    assert ">快<" in tbl_dump and ">慢<" in tbl_dump and ">0.45<" in tbl_dump
+    full_dump = json.dumps(card, ensure_ascii=False)
+    assert "最快" in full_dump and "最慢" in full_dump
 
     # Secondary physiology, power/form/terrain, snapshot, and coach review must be collapsible panels (collapsed by default)
     panels = [el for el in top_elements if el["tag"] == "collapsible_panel"]
@@ -501,11 +523,12 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
     assert spec["legends"]["visible"] is False
     assert {ax["orient"] for ax in spec["axes"]} == {"left", "bottom"}
     assert len(spec["data"]["values"]) == 5
+    assert spec["data"]["values"][0]["zone"] == "Z1 恢复"  # short Y-axis label so bars stay wide on mobile
 
     # Button uses Card 2.0 open_url behaviors
     btns = [el for el in top_elements if el["tag"] == "button"]
     assert len(btns) == 1 and btns[0]["behaviors"][0]["type"] == "open_url"
-    assert len(json.dumps(card, ensure_ascii=False).encode("utf-8")) < 28_000
+    assert len(full_dump.encode("utf-8")) < 28_000
 
     # 2. Ultra-long 100 km run auto-buckets splits into 5 km rows and stays safely under Feishu's 30 KB limit
     splits_100k = [
