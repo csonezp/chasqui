@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  aiProviders,
+  type AiProviderName,
   api,
   type AuthSession,
   COLLABORATION_MODES,
@@ -114,9 +116,16 @@ function SettingsForm({
       : ""
   );
   const [zonesText, setZonesText] = useState(initial.profile.zones.join(", "));
-  const [ai, setAI] = useState(initial.ai);
-  const [editingProvider, setEditingProvider] = useState<ProviderName>(initial.ai.active);
+  const [ai, setAI] = useState<Settings["ai"]>(() =>
+    initial.ai.active === "local_algo"
+      ? { ...initial.ai, collaboration_mode: "local_only" }
+      : initial.ai
+  );
+  const [editingProvider, setEditingProvider] = useState<AiProviderName>(() =>
+    initial.ai.active === "local_algo" ? "llm_api" : initial.ai.active
+  );
   const [testingAI, setTestingAI] = useState(false);
+  const [testingLocal, setTestingLocal] = useState(false);
   const [refreshingCaps, setRefreshingCaps] = useState(false);
   const queryClient = useQueryClient();
 
@@ -135,13 +144,19 @@ function SettingsForm({
   const capabilities = useData<ProviderCapabilities>(
     capsPath,
     0,
-    tab === "AI" && editingProvider !== "local_algo"
+    tab === "算法"
   );
   const authSession = useData<AuthSession>("/auth/session", 0, tab === "系统");
   const diag = useData<Diagnostics>("/diagnostics", tab === "系统" ? 5000 : 0, tab === "系统");
 
   const currentProviderCfg = ai.providers[editingProvider];
   const currentProbe = probes.data?.find((p) => p.provider === editingProvider);
+  const localAlgoProbe = probes.data?.find((p) => p.provider === "local_algo");
+  const effectiveCollabMode =
+    ai.active === "local_algo" ? "local_only" : ai.collaboration_mode || "algo_anchored";
+  const selectedAiActive: AiProviderName =
+    ai.active === "local_algo" ? editingProvider : ai.active;
+  const localAlgoModel = ai.providers.local_algo?.model || "balanced_v1";
   const currentCaps = capabilities.data;
   const discoveredModels = currentCaps?.models ?? [];
   const matchedModelOption = useMemo(
@@ -169,6 +184,19 @@ function SettingsForm({
     if (currentCaps?.efforts?.length) return currentCaps.efforts;
     return PROVIDER_DEFAULT_EFFORTS[editingProvider];
   }, [matchedModelOption, currentCaps, editingProvider]);
+
+  const patchLocalPreset = (preset: string) => {
+    setAI((prev) => ({
+      ...prev,
+      providers: {
+        ...prev.providers,
+        local_algo: {
+          ...prev.providers.local_algo,
+          model: preset,
+        },
+      },
+    }));
+  };
 
   const patchProvider = <K extends keyof Settings["ai"]["providers"][ProviderName]>(
     key: K,
@@ -238,7 +266,7 @@ function SettingsForm({
   };
 
   async function refreshCapabilities() {
-    if (refreshingCaps || editingProvider === "local_algo") return;
+    if (refreshingCaps) return;
     setRefreshingCaps(true);
     try {
       await command(
@@ -269,7 +297,17 @@ function SettingsForm({
   };
 
   async function saveAI(): Promise<Settings["ai"]> {
-    const saved = await api<Settings["ai"]>("/settings/ai", "PUT", ai);
+    const payload: Settings["ai"] = {
+      ...ai,
+      collaboration_mode: effectiveCollabMode,
+      active:
+        effectiveCollabMode === "local_only"
+          ? ai.active === "local_algo"
+            ? editingProvider
+            : ai.active
+          : selectedAiActive,
+    };
+    const saved = await api<Settings["ai"]>("/settings/ai", "PUT", payload);
     setAI(saved);
     return saved;
   }
@@ -320,7 +358,7 @@ function SettingsForm({
 
   const navTabs = [
     { id: "档案", subtitle: "心率阈值与备赛目标", icon: <UserIcon size={16} /> },
-    { id: "AI", subtitle: "5 引擎热切换与私教风格", icon: <CpuIcon size={16} /> },
+    { id: "算法", subtitle: "本地评分模型与 AI 辅助评价", icon: <CpuIcon size={16} /> },
     { id: "飞书", subtitle: "推卡渠道与长连接指令", icon: <BellIcon size={16} /> },
     { id: "系统", subtitle: "健康状态、存储与诊断", icon: <ServerIcon size={16} /> },
   ];
@@ -748,552 +786,36 @@ function SettingsForm({
           </>
         )}
 
-        {/* TAB 2: AI PROVIDERS */}
-        {tab === "AI" && (
+        {/* TAB 2: ALGORITHM & AI AUXILIARY */}
+        {tab === "算法" && (
           <>
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
-                <h2 className="text-base font-bold text-ink">AI 与本地算法评分引擎</h2>
+                <h2 className="text-base font-bold text-ink">评分算法与 AI 辅助引擎</h2>
                 <p className="mt-0.5 text-xs text-ink-subtle">
-                  支持 4 个 AI Provider 与 1 个内置离线专业运动算法引擎独立保存、随时热切换；AI 通道绝不发送原始 FIT 或秒级 GPS。
+                  算法为主、AI 为辅：本地运动生理算法始终优先完成双五维评分与初版复盘；启用 AI 协同模式时，日常跑步将在后台异步线程完成 AI 评价与打分修正（全量重跑时严格串行推进）。
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
-                <label className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs font-semibold text-ink-muted">
-                  <span>全局生效 Provider</span>
-                  <select
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs font-semibold text-ink focus:border-coral focus:outline-none"
-                    value={ai.active}
-                    onChange={(e) => {
-                      const next = e.target.value as ProviderName;
-                      setAI({ ...ai, active: next });
-                      setEditingProvider(next);
-                    }}
-                  >
-                    {providers.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs font-semibold text-ink-muted">
-                  <span>周期报告专用引擎</span>
-                  <select
-                    aria-label="周期报告专用 Provider"
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs font-semibold text-ink focus:border-coral focus:outline-none"
-                    value={ai.report_provider ?? ""}
-                    onChange={(e) =>
-                      setAI({
-                        ...ai,
-                        report_provider: e.target.value
-                          ? (e.target.value as ProviderName)
-                          : null,
-                      })
-                    }
-                  >
-                    <option value="">跟随全局生效引擎</option>
-                    {providers.map((name) => (
-                      <option key={name} value={name}>
-                        {PROVIDER_META[name].label} ({name})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+              <StatusPill tone={effectiveCollabMode === "local_only" ? "success" : "coral"} dot>
+                {effectiveCollabMode === "local_only"
+                  ? "纯本地算法运行"
+                  : effectiveCollabMode === "algo_score_ai_review"
+                    ? `算法定分 · ${PROVIDER_META[selectedAiActive].label} 评语`
+                    : `算法为主 · ${PROVIDER_META[selectedAiActive].label} 修正`}
+              </StatusPill>
             </div>
 
-            {/* 4-Provider Visual Status Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {providers.map((name) => {
-                const meta = PROVIDER_META[name];
-                const probe = probes.data?.find((p) => p.provider === name);
-                const isActive = ai.active === name;
-                const isEditing = editingProvider === name;
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    onClick={() => setEditingProvider(name)}
-                    className={`rounded-xl border p-3.5 text-left transition ${
-                      isEditing
-                        ? "border-coral bg-coral-soft/45 shadow-card"
-                        : "border-slate-200 bg-white hover:border-slate-300"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-ink">{meta.label}</span>
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                          {meta.badge}
-                        </span>
-                      </div>
-                      {isActive && <StatusPill tone="coral">当前生效</StatusPill>}
-                    </div>
-                    <p className="mt-1 text-xs text-ink-muted">{meta.desc}</p>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                      <StatusPill tone={probe?.available ? "success" : "neutral"} dot>
-                        {probe?.available ? "已安装 / 可执行" : "未探测 / 待配置"}
-                      </StatusPill>
-                      <StatusPill tone={probe?.tested ? "success" : "warning"}>
-                        {probe?.tested
-                          ? `样例通过 · ${probe.latency_s ?? "—"}s`
-                          : "样例未验证"}
-                      </StatusPill>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Editing Config Panel */}
-            <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-ink">
-                    配置 {PROVIDER_META[editingProvider].label}
-                    <span className="ml-2 font-mono text-xs font-normal text-ink-subtle">
-                      ({editingProvider})
-                    </span>
-                  </h3>
-                  {currentProbe?.executable && (
-                    <p className="mt-0.5 font-mono text-[11px] text-ink-subtle">
-                      探测路径：{currentProbe.executable}
-                    </p>
-                  )}
-                </div>
-                {ai.active !== editingProvider && (
-                  <button
-                    type="button"
-                    className="btn-secondary py-1 px-3 text-xs"
-                    onClick={() => setAI({ ...ai, active: editingProvider })}
-                  >
-                    设为全局生效引擎
-                  </button>
-                )}
-              </div>
-
-              {editingProvider === "local_algo" ? (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <label className="block">
-                      <span className="field-label">模型名称（算法偏好预设）</span>
-                      <select
-                        className="field-input text-xs font-medium"
-                        value={currentProviderCfg.model || "balanced_v1"}
-                        onChange={(e) => patchProvider("model", e.target.value)}
-                      >
-                        {LOCAL_ALGO_PRESETS.map((preset) => (
-                          <option key={preset.value} value={preset.value}>
-                            {preset.label} ({preset.value})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3.5 py-2.5 text-xs text-emerald-950">
-                      <p className="font-bold">100% 本地确定性运行 · 零延迟零配额消耗</p>
-                      <p className="mt-1 text-[11px] leading-relaxed text-emerald-900">
-                        无需联网或任何 API Key，全量重评数百条历史记录仅需数秒，且完全遵守防漂移护栏与恢复跑保护机制。
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {LOCAL_ALGO_PRESETS.map((preset) => {
-                      const active = (currentProviderCfg.model || "balanced_v1") === preset.value;
-                      return (
-                        <button
-                          key={preset.value}
-                          type="button"
-                          onClick={() => patchProvider("model", preset.value)}
-                          className={`rounded-xl border p-3 text-left transition ${
-                            active
-                              ? "border-coral bg-coral-soft/50"
-                              : "border-slate-200 bg-white hover:border-slate-300"
-                          }`}
-                        >
-                          <p className="text-xs font-bold text-ink">{preset.label}</p>
-                          <p className="mt-0.5 text-[11px] text-ink-muted leading-relaxed">
-                            {preset.desc}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-2">
-                    <p className="text-xs font-bold text-ink">内建运动科学文献模型</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-ink-muted leading-relaxed">
-                      <p>• <strong className="text-ink">Daniels &amp; Gilbert (1979/2014)</strong>：VO₂ 动力学、VDOT 与逆向 5K/10K/半马/全马完赛区间预测</p>
-                      <p>• <strong className="text-ink">Swain (1997, ACSM) / Firstbeat</strong>：亚极量 %HRR ≈ %VO₂R 修正有效跑力</p>
-                      <p>• <strong className="text-ink">Strava GAP (2017) &amp; ITRA 等强距离</strong>：坡度等强配速（GAP）、爬坡/下坡 VAM 与 20K–100K 越野完赛参考</p>
-                      <p>• <strong className="text-ink">Friel &amp; Coggan</strong>：效率因子 EF、有氧解耦 Pw:Hr、跑步功率 NP / IF / VI / rTSS</p>
-                      <p>• <strong className="text-ink">Banister (1991) &amp; Gabbett (2016)</strong>：指数 TRIMP、ATL/CTL/TSB 与 ACWR 疲劳风险</p>
-                      <p>• <strong className="text-ink">Seiler (2010) &amp; Moore (2016)</strong>：80/20 强度意图识别与步频/触地/垂直步幅比经济性</p>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Discovered Models Selector + Manual Override */}
-                  <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-ink">可用模型与手动覆盖</p>
-                        <p className="text-[11px] text-ink-subtle mt-0.5">
-                          {capabilities.isLoading
-                            ? `正在从本机 ${PROVIDER_META[editingProvider].label} 探测可用模型…`
-                            : discoveredModels.length > 0
-                              ? `已探测 ${discoveredModels.length} 个可用模型${
-                                  currentCaps?.source === "local_catalog"
-                                    ? "（读取自本机 Codex 目录）"
-                                    : currentCaps?.source === "http_api"
-                                      ? "（来自接口 /models）"
-                                      : "（来自本机 CLI）"
-                                }${currentCaps?.cached ? " · 缓存" : ""}`
-                              : editingProvider === "llm_api"
-                                ? "可直接填写模型名，或点击右侧从接口 /models 拉取列表"
-                                : currentCaps?.error || "可直接手填模型名，或点击刷新从本机 CLI 读取"}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn-secondary min-h-[34px] sm:min-h-0 py-1 px-2.5 text-xs shrink-0"
-                        disabled={refreshingCaps || capabilities.isFetching}
-                        onClick={() => void refreshCapabilities()}
-                      >
-                        <RefreshIcon
-                          size={13}
-                          className={refreshingCaps || capabilities.isFetching ? "animate-spin" : ""}
-                        />
-                        {refreshingCaps
-                          ? "读取中…"
-                          : editingProvider === "llm_api"
-                            ? "拉取接口模型"
-                            : "刷新模型列表"}
-                      </button>
-                    </div>
-
-                    {currentCaps?.error && discoveredModels.length === 0 && (
-                      <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-[11px] text-amber-900">
-                        {currentCaps.error}
-                      </p>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {discoveredModels.length > 0 && (
-                        <label className="block">
-                          <span className="field-label">从已探测模型中选择</span>
-                          <select
-                            aria-label="从已探测模型中选择"
-                            className="field-input font-mono text-base sm:text-xs"
-                            value={
-                              currentProviderCfg.model === ""
-                                ? ""
-                                : matchedModelOption
-                                  ? currentProviderCfg.model
-                                  : "__custom__"
-                            }
-                            onChange={(e) => {
-                              if (e.target.value !== "__custom__") {
-                                selectDiscoveredModel(e.target.value);
-                              }
-                            }}
-                          >
-                            <option value="">
-                              {currentCaps?.default_model
-                                ? `使用 CLI 默认（${currentCaps.default_model}）`
-                                : "使用 CLI / 接口默认模型"}
-                            </option>
-                            {currentProviderCfg.model && !matchedModelOption && (
-                              <option value="__custom__">
-                                自定义：{currentProviderCfg.model}
-                              </option>
-                            )}
-                            {discoveredModels.map((item) => {
-                              const suffix =
-                                item.label !== item.id ? ` (${item.id})` : "";
-                              const ctx = item.context_window
-                                ? ` · ${Math.round(item.context_window / 1000)}K`
-                                : "";
-                              return (
-                                <option key={item.id} value={item.id}>
-                                  {item.label}
-                                  {suffix}
-                                  {ctx}
-                                </option>
-                              );
-                            })}
-                          </select>
-                        </label>
-                      )}
-
-                      <label className={`block ${discoveredModels.length === 0 ? "sm:col-span-2" : ""}`}>
-                        <span className="field-label">
-                          模型名称
-                          {discoveredModels.length > 0 && (
-                            <span className="ml-1 font-normal text-ink-subtle">（支持手动微调）</span>
-                          )}
-                        </span>
-                        <input
-                          className="field-input font-mono text-base sm:text-xs"
-                          value={currentProviderCfg.model}
-                          placeholder={
-                            editingProvider === "llm_api"
-                              ? "例如 gpt-4.1-mini / deepseek-chat"
-                              : currentCaps?.default_model
-                                ? `留空使用默认：${currentCaps.default_model}`
-                                : "留空使用 CLI 默认模型"
-                          }
-                          onChange={(e) => patchProvider("model", e.target.value)}
-                        />
-                      </label>
-                    </div>
-
-                    {matchedModelOption && (matchedModelOption.description || matchedModelOption.context_window) && (
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
-                        {matchedModelOption.context_window && (
-                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-ink">
-                            上下文 {Math.round(matchedModelOption.context_window / 1000)}K
-                          </span>
-                        )}
-                        {matchedModelOption.default_effort && (
-                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-ink">
-                            默认档位 {matchedModelOption.default_effort}
-                          </span>
-                        )}
-                        {matchedModelOption.description && (
-                          <span className="truncate">{matchedModelOption.description}</span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* First-class Thinking / Reasoning Effort Picker */}
-                  {availableEfforts.length > 0 && (
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="text-xs font-bold text-ink">思考强度（Reasoning Effort）</span>
-                          <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                            {editingProvider === "antigravity"
-                              ? "--effort"
-                              : editingProvider === "llm_api"
-                                ? "reasoning_effort"
-                                : "-c model_reasoning_effort"}
-                          </span>
-                        </div>
-                        {(matchedModelOption?.default_effort || currentCaps?.default_effort) && (
-                          <span className="font-mono text-[11px] text-ink-subtle">
-                            当前默认：{matchedModelOption?.default_effort || currentCaps?.default_effort}
-                          </span>
-                        )}
-                      </div>
-
-                      <div
-                        role="radiogroup"
-                        aria-label="思考强度"
-                        className="flex flex-wrap gap-1.5"
-                      >
-                        {(["", ...availableEfforts] as ReasoningEffort[]).map((level) => {
-                          const selected = effectiveEffort === level;
-                          const meta = REASONING_EFFORT_META[level];
-                          return (
-                            <button
-                              key={level || "default"}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              onClick={() => setReasoningEffort(level)}
-                              className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 sm:py-1.5 text-xs transition active:scale-[0.98] ${
-                                selected
-                                  ? "border-coral bg-coral-soft font-bold text-coral shadow-card"
-                                  : "border-slate-200 bg-slate-50/60 font-medium text-ink-muted hover:border-slate-300 hover:bg-white hover:text-ink"
-                              }`}
-                            >
-                              <span>{meta.short}</span>
-                              {level && (
-                                <span className="font-mono text-[10px] opacity-75">{level}</span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <p className="text-[11px] leading-relaxed text-ink-subtle">
-                        {(effectiveEffort && matchedModelOption?.effort_descriptions?.[effectiveEffort]) ||
-                          REASONING_EFFORT_META[effectiveEffort]?.desc}
-                        {editingProvider === "antigravity" &&
-                          matchedModelOption?.default_effort &&
-                          !effectiveEffort &&
-                          `（当前所选模型名称已内置 ${matchedModelOption.default_effort} 档位，保持「默认」即可或点选上方档位显式覆盖）`}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {editingProvider === "llm_api" ? (
-                      <>
-                        <label className="block">
-                          <span className="field-label">兼容 API Base URL</span>
-                          <input
-                            className="field-input font-mono text-base sm:text-xs"
-                            value={currentProviderCfg.base_url}
-                            onChange={(e) => patchProvider("base_url", e.target.value)}
-                          />
-                          <span className="mt-1.5 flex flex-wrap gap-1">
-                            {API_PRESETS.map((preset) => (
-                              <button
-                                key={preset.label}
-                                type="button"
-                                onClick={() => patchProvider("base_url", preset.url)}
-                                className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10px] text-ink-muted hover:border-coral hover:text-coral"
-                              >
-                                {preset.label}
-                              </button>
-                            ))}
-                          </span>
-                        </label>
-                        <div>
-                          <label htmlFor="llm-api-key" className="field-label">
-                            API Key（本机脱敏保存）
-                          </label>
-                          <PasswordInput
-                            id="llm-api-key"
-                            value={currentProviderCfg.api_key}
-                            onChange={(v) => patchProvider("api_key", v)}
-                            placeholder="sk-..."
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <label className="block">
-                        <span className="field-label">CLI 可执行路径（留空自动探测 PATH）</span>
-                        <input
-                          className="field-input font-mono text-base sm:text-xs"
-                          placeholder={currentProbe?.executable || "由服务端 PATH 自动探测"}
-                          value={currentProviderCfg.executable}
-                          onChange={(e) => patchProvider("executable", e.target.value)}
-                        />
-                      </label>
-                    )}
-
-                    {editingProvider === "traecli" && (
-                      <label className="block">
-                        <span className="field-label">CLI Profile（可选 -p 参数）</span>
-                        <input
-                          className="field-input font-mono text-base sm:text-xs"
-                          value={currentProviderCfg.profile}
-                          placeholder="留空忽略用户配置"
-                          onChange={(e) => patchProvider("profile", e.target.value)}
-                        />
-                        {Boolean(currentCaps?.profiles?.length) && (
-                          <span className="mt-1.5 flex flex-wrap gap-1">
-                            {currentCaps!.profiles.map((prof) => (
-                              <button
-                                key={prof}
-                                type="button"
-                                onClick={() => patchProvider("profile", prof)}
-                                className="rounded-md bg-white border border-slate-200 px-2 py-0.5 font-mono text-[10px] text-ink-muted hover:border-coral hover:text-coral"
-                              >
-                                {prof}
-                              </button>
-                            ))}
-                          </span>
-                        )}
-                      </label>
-                    )}
-
-                    {(editingProvider === "traecli" || editingProvider === "codex") && (
-                      <label className="block">
-                        <span className="field-label">终端输出颜色（可选）</span>
-                        <select
-                          className="field-input font-mono text-base sm:text-xs"
-                          value={(currentProviderCfg.extra_args || []).join(" ")}
-                          onChange={(e) =>
-                            patchProvider(
-                              "extra_args",
-                              e.target.value ? e.target.value.split(" ") : []
-                            )
-                          }
-                        >
-                          <option value="">使用默认值</option>
-                          {["--color never", "--color auto"].map((flag) => (
-                            <option key={flag} value={flag}>
-                              {flag}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                    <label className="block">
-                      <span className="field-label">超时（秒）</span>
-                      <input
-                        type="number"
-                        min={5}
-                        max={1200}
-                        className="field-input font-mono tabular-nums"
-                        value={currentProviderCfg.timeout_s}
-                        onChange={(e) => patchProvider("timeout_s", Number(e.target.value))}
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="field-label">串行冷却（秒）</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={0}
-                        max={120}
-                        className="field-input font-mono tabular-nums"
-                        value={currentProviderCfg.cooldown_s}
-                        onChange={(e) => patchProvider("cooldown_s", Number(e.target.value))}
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="field-label">最大重试（0–2）</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={2}
-                        className="field-input font-mono tabular-nums"
-                        value={currentProviderCfg.retries}
-                        onChange={(e) => patchProvider("retries", Number(e.target.value))}
-                      />
-                    </label>
-                    {editingProvider === "llm_api" && (
-                      <label className="block">
-                        <span className="field-label">温度（Temperature）</span>
-                        <input
-                          type="number"
-                          step="0.1"
-                          min={0}
-                          max={2}
-                          className="field-input font-mono tabular-nums"
-                          value={currentProviderCfg.temperature}
-                          onChange={(e) => patchProvider("temperature", Number(e.target.value))}
-                        />
-                      </label>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-
-            {/* Algorithm & AI Scoring Collaboration Mode */}
+            {/* Block 1: Algorithm-First Collaboration Mode */}
             <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-bold text-ink">算法与 AI 评分协同方式</h3>
+                  <h3 className="text-sm font-bold text-ink">算法与 AI 协同模式</h3>
                   <p className="mt-0.5 text-xs text-ink-subtle">
-                    使用 LLM API 或本地 CLI 引擎时生效。评分依据本次训练和你的课表，结合配速事实表及近 5 次同类型活动；历史 AI 建议仅供参考。
+                    前两种模式均采用「本地先出初版 + 异步线程 AI 评价与修正」，记录展示「AI 评价中」状态并在完成后自动更新；全量/区间重评保持串行。
                   </p>
                 </div>
                 <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                  基线预设：{ai.providers.local_algo?.model || "balanced_v1"}
+                  主算法：{localAlgoModel}
                 </span>
               </div>
 
@@ -1303,14 +825,23 @@ function SettingsForm({
                 className="grid grid-cols-1 md:grid-cols-3 gap-2.5"
               >
                 {COLLABORATION_MODES.map((mode) => {
-                  const selected = (ai.collaboration_mode || "algo_anchored") === mode.value;
+                  const selected = effectiveCollabMode === mode.value;
                   return (
                     <button
                       key={mode.value}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      onClick={() => setAI({ ...ai, collaboration_mode: mode.value })}
+                      onClick={() =>
+                        setAI((prev) => ({
+                          ...prev,
+                          collaboration_mode: mode.value,
+                          active:
+                            mode.value !== "local_only" && prev.active === "local_algo"
+                              ? editingProvider
+                              : prev.active,
+                        }))
+                      }
                       className={`rounded-xl border p-3.5 text-left transition flex flex-col justify-between ${
                         selected
                           ? "border-coral bg-coral-soft/50 shadow-card"
@@ -1332,27 +863,69 @@ function SettingsForm({
                   );
                 })}
               </div>
+            </div>
 
-              {ai.active === "local_algo" && (
-                <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-ink-subtle">
-                  提示：当前全局生效引擎为「本地专业算法引擎」，所有分数与评语均由本地离线算法直接产出；切换至任意 AI 引擎时，上方协同方式将自动生效。
-                </p>
-              )}
-
-              {/* Unified ITRA Score Model Selector (applies to local_algo + AI anchored/review baselines) */}
-              <div className="pt-3 border-t border-slate-100 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <label htmlFor="itra-score-model" className="text-xs font-bold text-ink">
-                      越野跑 ITRA 表现分估算模型（单场 + 综合统一生效）
-                    </label>
-                    <p className="text-[11px] text-ink-subtle mt-0.5">
-                      作用于本地算法与 AI 协同基线；盲估区间已显式反映 ITRA 赛后地形/人群修正系数 K_c 与 GPS 误差。
-                    </p>
+            {/* Block 2: Primary Local Sports-Science Algorithm Engine */}
+            <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-ink">本地专业算法引擎（主引擎）</h3>
+                    <StatusPill tone="success" dot>
+                      始终生效 · 零延迟
+                    </StatusPill>
                   </div>
+                  <p className="mt-0.5 text-xs text-ink-subtle">
+                    所有模式均由本地运动生理算法率先生成确定性五维分数、完赛预估与 ITRA 表现分基线。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary py-1 px-3 text-xs"
+                  disabled={testingLocal}
+                  onClick={async () => {
+                    setTestingLocal(true);
+                    try {
+                      await command("本地算法样例校验通过", async () => {
+                        await saveAI();
+                        await api("/ai/providers/test", "POST", { provider: "local_algo" });
+                      });
+                    } finally {
+                      setTestingLocal(false);
+                    }
+                  }}
+                >
+                  <CheckCircleIcon size={13} />
+                  {testingLocal
+                    ? "校验中…"
+                    : localAlgoProbe?.tested
+                      ? `验证本地算法 · ${localAlgoProbe.latency_s ?? "0"}s`
+                      : "验证本地算法"}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label className="block">
+                  <span className="field-label">本地算法权重预设</span>
+                  <select
+                    aria-label="本地算法权重预设"
+                    className="field-input text-xs font-medium"
+                    value={localAlgoModel}
+                    onChange={(e) => patchLocalPreset(e.target.value)}
+                  >
+                    {LOCAL_ALGO_PRESETS.map((preset) => (
+                      <option key={preset.value} value={preset.value}>
+                        {preset.label} ({preset.value})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="field-label">越野跑 ITRA 表现分估算模型（单场 + 综合统一生效）</span>
                   <select
                     id="itra-score-model"
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                    className="field-input text-xs font-medium"
                     value={ai.itra_score_model ?? "wr_v2"}
                     onChange={(e) =>
                       setAI({ ...ai, itra_score_model: e.target.value as ItraScoreModel })
@@ -1364,22 +937,548 @@ function SettingsForm({
                       </option>
                     ))}
                   </select>
+                </label>
+              </div>
+
+              <p className="text-[11px] leading-relaxed text-ink-muted -mt-1">
+                {
+                  (
+                    ITRA_SCORE_MODELS.find(
+                      (item) => item.value === (ai.itra_score_model ?? "wr_v2")
+                    ) ?? ITRA_SCORE_MODELS[0]
+                  ).desc
+                }
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {LOCAL_ALGO_PRESETS.map((preset) => {
+                  const active = localAlgoModel === preset.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => patchLocalPreset(preset.value)}
+                      className={`rounded-xl border p-3 text-left transition ${
+                        active
+                          ? "border-coral bg-coral-soft/50"
+                          : "border-slate-200 bg-white hover:border-slate-300"
+                      }`}
+                    >
+                      <p className="text-xs font-bold text-ink">{preset.label}</p>
+                      <p className="mt-0.5 text-[11px] text-ink-muted leading-relaxed">
+                        {preset.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <details className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs">
+                <summary className="cursor-pointer font-bold text-ink">
+                  查看内建运动科学文献模型（Daniels VDOT / Critical Speed / Strava GAP / ITRA / Banister）
+                </summary>
+                <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-ink-muted leading-relaxed">
+                  <p>• <strong className="text-ink">Daniels &amp; Gilbert (1979/2014)</strong>：VO₂ 动力学、VDOT 与逆向 5K/10K/半马/全马完赛区间预测</p>
+                  <p>• <strong className="text-ink">Swain (1997, ACSM) / Firstbeat</strong>：亚极量 %HRR ≈ %VO₂R 修正有效跑力</p>
+                  <p>• <strong className="text-ink">Strava GAP (2017) &amp; ITRA 等强距离</strong>：坡度等强配速（GAP）、爬坡/下坡 VAM 与 20K–100K 越野完赛参考</p>
+                  <p>• <strong className="text-ink">Friel &amp; Coggan</strong>：效率因子 EF、有氧解耦 Pw:Hr、跑步功率 NP / IF / VI / rTSS</p>
+                  <p>• <strong className="text-ink">Banister (1991) &amp; Gabbett (2016)</strong>：指数 TRIMP、ATL/CTL/TSB 与 ACWR 疲劳风险</p>
+                  <p>• <strong className="text-ink">Seiler (2010) &amp; Moore (2016)</strong>：80/20 强度意图识别与步频/触地/垂直步幅比经济性</p>
                 </div>
-                <p className="text-[11px] leading-relaxed text-ink-muted">
-                  {
-                    (
-                      ITRA_SCORE_MODELS.find(
-                        (item) => item.value === (ai.itra_score_model ?? "wr_v2")
-                      ) ?? ITRA_SCORE_MODELS[0]
-                    ).desc
-                  }
+              </details>
+            </div>
+
+            {/* Block 3: Auxiliary AI Review & Refinement Engine */}
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-ink">AI 辅助评价引擎（辅引擎）</h3>
+                    <StatusPill tone={effectiveCollabMode === "local_only" ? "neutral" : "info"}>
+                      {effectiveCollabMode === "local_only" ? "纯本地模式下待命" : "异步协同启用中"}
+                    </StatusPill>
+                  </div>
+                  <p className="mt-0.5 text-xs text-ink-subtle">
+                    支持 4 个 AI Provider 独立保存、随时切换；仅在本地算法出分后异步调用（或用于周期复盘），绝不发送原始 FIT 或秒级 GPS。
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
+                  <label className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs font-semibold text-ink-muted">
+                    <span>辅助 AI Provider</span>
+                    <select
+                      aria-label="辅助 AI Provider"
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                      value={selectedAiActive}
+                      onChange={(e) => {
+                        const next = e.target.value as AiProviderName;
+                        setAI({ ...ai, active: next });
+                        setEditingProvider(next);
+                      }}
+                    >
+                      {aiProviders.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs font-semibold text-ink-muted">
+                    <span>周期报告专用引擎</span>
+                    <select
+                      aria-label="周期报告专用 Provider"
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs font-semibold text-ink focus:border-coral focus:outline-none"
+                      value={ai.report_provider ?? ""}
+                      onChange={(e) =>
+                        setAI({
+                          ...ai,
+                          report_provider: e.target.value
+                            ? (e.target.value as ProviderName)
+                            : null,
+                        })
+                      }
+                    >
+                      <option value="">跟随当前算法/协同模式</option>
+                      {providers.map((name) => (
+                        <option key={name} value={name}>
+                          {PROVIDER_META[name].label} ({name})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {effectiveCollabMode === "local_only" && (
+                <p className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-ink-muted">
+                  提示：当前为「纯本地算法」模式，单次跑步评分与复盘不会调用下方 AI Provider；下方配置将保留，切换回前两种 AI 协同模式或为周期报告单独指定 AI 时即刻生效。
                 </p>
+              )}
+
+              {/* 4-AI-Provider Visual Status Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {aiProviders.map((name) => {
+                  const meta = PROVIDER_META[name];
+                  const probe = probes.data?.find((p) => p.provider === name);
+                  const isActive = selectedAiActive === name;
+                  const isEditing = editingProvider === name;
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      onClick={() => setEditingProvider(name)}
+                      className={`rounded-xl border p-3.5 text-left transition ${
+                        isEditing
+                          ? "border-coral bg-coral-soft/45 shadow-card"
+                          : "border-slate-200 bg-white hover:border-slate-300"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-ink">{meta.label}</span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                            {meta.badge}
+                          </span>
+                        </div>
+                        {isActive && (
+                          <StatusPill tone={effectiveCollabMode === "local_only" ? "neutral" : "coral"}>
+                            {effectiveCollabMode === "local_only" ? "已选辅引擎" : "当前辅引擎"}
+                          </StatusPill>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-ink-muted">{meta.desc}</p>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <StatusPill tone={probe?.available ? "success" : "neutral"} dot>
+                          {probe?.available ? "已安装 / 可执行" : "未探测 / 待配置"}
+                        </StatusPill>
+                        <StatusPill tone={probe?.tested ? "success" : "warning"}>
+                          {probe?.tested
+                            ? `样例通过 · ${probe.latency_s ?? "—"}s`
+                            : "样例未验证"}
+                        </StatusPill>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Editing AI Provider Config Panel */}
+              <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-ink">
+                      配置 {PROVIDER_META[editingProvider].label}
+                      <span className="ml-2 font-mono text-xs font-normal text-ink-subtle">
+                        ({editingProvider})
+                      </span>
+                    </h4>
+                    {currentProbe?.executable && (
+                      <p className="mt-0.5 font-mono text-[11px] text-ink-subtle">
+                        探测路径：{currentProbe.executable}
+                      </p>
+                    )}
+                  </div>
+                  {selectedAiActive !== editingProvider && (
+                    <button
+                      type="button"
+                      className="btn-secondary py-1 px-3 text-xs"
+                      onClick={() => setAI({ ...ai, active: editingProvider })}
+                    >
+                      设为辅助 AI 引擎
+                    </button>
+                  )}
+                </div>
+
+                {/* Discovered Models Selector + Manual Override */}
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-ink">可用模型与手动覆盖</p>
+                      <p className="text-[11px] text-ink-subtle mt-0.5">
+                        {capabilities.isLoading
+                          ? `正在从本机 ${PROVIDER_META[editingProvider].label} 探测可用模型…`
+                          : discoveredModels.length > 0
+                            ? `已探测 ${discoveredModels.length} 个可用模型${
+                                currentCaps?.source === "local_catalog"
+                                  ? "（读取自本机 Codex 目录）"
+                                  : currentCaps?.source === "http_api"
+                                    ? "（来自接口 /models）"
+                                    : "（来自本机 CLI）"
+                              }${currentCaps?.cached ? " · 缓存" : ""}`
+                            : editingProvider === "llm_api"
+                              ? "可直接填写模型名，或点击右侧从接口 /models 拉取列表"
+                              : currentCaps?.error || "可直接手填模型名，或点击刷新从本机 CLI 读取"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary min-h-[34px] sm:min-h-0 py-1 px-2.5 text-xs shrink-0"
+                      disabled={refreshingCaps || capabilities.isFetching}
+                      onClick={() => void refreshCapabilities()}
+                    >
+                      <RefreshIcon
+                        size={13}
+                        className={refreshingCaps || capabilities.isFetching ? "animate-spin" : ""}
+                      />
+                      {refreshingCaps
+                        ? "读取中…"
+                        : editingProvider === "llm_api"
+                          ? "拉取接口模型"
+                          : "刷新模型列表"}
+                    </button>
+                  </div>
+
+                  {currentCaps?.error && discoveredModels.length === 0 && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-[11px] text-amber-900">
+                      {currentCaps.error}
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {discoveredModels.length > 0 && (
+                      <label className="block">
+                        <span className="field-label">从已探测模型中选择</span>
+                        <select
+                          aria-label="从已探测模型中选择"
+                          className="field-input font-mono text-base sm:text-xs"
+                          value={
+                            currentProviderCfg.model === ""
+                              ? ""
+                              : matchedModelOption
+                                ? currentProviderCfg.model
+                                : "__custom__"
+                          }
+                          onChange={(e) => {
+                            if (e.target.value !== "__custom__") {
+                              selectDiscoveredModel(e.target.value);
+                            }
+                          }}
+                        >
+                          <option value="">
+                            {currentCaps?.default_model
+                              ? `使用 CLI 默认（${currentCaps.default_model}）`
+                              : "使用 CLI / 接口默认模型"}
+                          </option>
+                          {currentProviderCfg.model && !matchedModelOption && (
+                            <option value="__custom__">
+                              自定义：{currentProviderCfg.model}
+                            </option>
+                          )}
+                          {discoveredModels.map((item) => {
+                            const suffix =
+                              item.label !== item.id ? ` (${item.id})` : "";
+                            const ctx = item.context_window
+                              ? ` · ${Math.round(item.context_window / 1000)}K`
+                              : "";
+                            return (
+                              <option key={item.id} value={item.id}>
+                                {item.label}
+                                {suffix}
+                                {ctx}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </label>
+                    )}
+
+                    <label className={`block ${discoveredModels.length === 0 ? "sm:col-span-2" : ""}`}>
+                      <span className="field-label">
+                        模型名称
+                        {discoveredModels.length > 0 && (
+                          <span className="ml-1 font-normal text-ink-subtle">（支持手动微调）</span>
+                        )}
+                      </span>
+                      <input
+                        className="field-input font-mono text-base sm:text-xs"
+                        value={currentProviderCfg.model}
+                        placeholder={
+                          editingProvider === "llm_api"
+                            ? "例如 gpt-4.1-mini / deepseek-chat"
+                            : currentCaps?.default_model
+                              ? `留空使用默认：${currentCaps.default_model}`
+                              : "留空使用 CLI 默认模型"
+                        }
+                        onChange={(e) => patchProvider("model", e.target.value)}
+                      />
+                    </label>
+                  </div>
+
+                  {matchedModelOption && (matchedModelOption.description || matchedModelOption.context_window) && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                      {matchedModelOption.context_window && (
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-ink">
+                          上下文 {Math.round(matchedModelOption.context_window / 1000)}K
+                        </span>
+                      )}
+                      {matchedModelOption.default_effort && (
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-ink">
+                          默认档位 {matchedModelOption.default_effort}
+                        </span>
+                      )}
+                      {matchedModelOption.description && (
+                        <span className="truncate">{matchedModelOption.description}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* First-class Thinking / Reasoning Effort Picker */}
+                {availableEfforts.length > 0 && (
+                  <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-bold text-ink">思考强度（Reasoning Effort）</span>
+                        <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                          {editingProvider === "antigravity"
+                            ? "--effort"
+                            : editingProvider === "llm_api"
+                              ? "reasoning_effort"
+                              : "-c model_reasoning_effort"}
+                        </span>
+                      </div>
+                      {(matchedModelOption?.default_effort || currentCaps?.default_effort) && (
+                        <span className="font-mono text-[11px] text-ink-subtle">
+                          当前默认：{matchedModelOption?.default_effort || currentCaps?.default_effort}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label="思考强度"
+                      className="flex flex-wrap gap-1.5"
+                    >
+                      {(["", ...availableEfforts] as ReasoningEffort[]).map((level) => {
+                        const selected = effectiveEffort === level;
+                        const meta = REASONING_EFFORT_META[level];
+                        return (
+                          <button
+                            key={level || "default"}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => setReasoningEffort(level)}
+                            className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 sm:py-1.5 text-xs transition active:scale-[0.98] ${
+                              selected
+                                ? "border-coral bg-coral-soft font-bold text-coral shadow-card"
+                                : "border-slate-200 bg-slate-50/60 font-medium text-ink-muted hover:border-slate-300 hover:bg-white hover:text-ink"
+                            }`}
+                          >
+                            <span>{meta.short}</span>
+                            {level && (
+                              <span className="font-mono text-[10px] opacity-75">{level}</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-ink-subtle">
+                      {(effectiveEffort && matchedModelOption?.effort_descriptions?.[effectiveEffort]) ||
+                        REASONING_EFFORT_META[effectiveEffort]?.desc}
+                      {editingProvider === "antigravity" &&
+                        matchedModelOption?.default_effort &&
+                        !effectiveEffort &&
+                        `（当前所选模型名称已内置 ${matchedModelOption.default_effort} 档位，保持「默认」即可或点选上方档位显式覆盖）`}
+                    </p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {editingProvider === "llm_api" ? (
+                    <>
+                      <label className="block">
+                        <span className="field-label">兼容 API Base URL</span>
+                        <input
+                          className="field-input font-mono text-base sm:text-xs"
+                          value={currentProviderCfg.base_url}
+                          onChange={(e) => patchProvider("base_url", e.target.value)}
+                        />
+                        <span className="mt-1.5 flex flex-wrap gap-1">
+                          {API_PRESETS.map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => patchProvider("base_url", preset.url)}
+                              className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10px] text-ink-muted hover:border-coral hover:text-coral"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </span>
+                      </label>
+                      <div>
+                        <label htmlFor="llm-api-key" className="field-label">
+                          API Key（本机脱敏保存）
+                        </label>
+                        <PasswordInput
+                          id="llm-api-key"
+                          value={currentProviderCfg.api_key}
+                          onChange={(v) => patchProvider("api_key", v)}
+                          placeholder="sk-..."
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <label className="block">
+                      <span className="field-label">CLI 可执行路径（留空自动探测 PATH）</span>
+                      <input
+                        className="field-input font-mono text-base sm:text-xs"
+                        placeholder={currentProbe?.executable || "由服务端 PATH 自动探测"}
+                        value={currentProviderCfg.executable}
+                        onChange={(e) => patchProvider("executable", e.target.value)}
+                      />
+                    </label>
+                  )}
+
+                  {editingProvider === "traecli" && (
+                    <label className="block">
+                      <span className="field-label">CLI Profile（可选 -p 参数）</span>
+                      <input
+                        className="field-input font-mono text-base sm:text-xs"
+                        value={currentProviderCfg.profile}
+                        placeholder="留空忽略用户配置"
+                        onChange={(e) => patchProvider("profile", e.target.value)}
+                      />
+                      {Boolean(currentCaps?.profiles?.length) && (
+                        <span className="mt-1.5 flex flex-wrap gap-1">
+                          {currentCaps!.profiles.map((prof) => (
+                            <button
+                              key={prof}
+                              type="button"
+                              onClick={() => patchProvider("profile", prof)}
+                              className="rounded-md bg-white border border-slate-200 px-2 py-0.5 font-mono text-[10px] text-ink-muted hover:border-coral hover:text-coral"
+                            >
+                              {prof}
+                            </button>
+                          ))}
+                        </span>
+                      )}
+                    </label>
+                  )}
+
+                  {(editingProvider === "traecli" || editingProvider === "codex") && (
+                    <label className="block">
+                      <span className="field-label">终端输出颜色（可选）</span>
+                      <select
+                        className="field-input font-mono text-base sm:text-xs"
+                        value={(currentProviderCfg.extra_args || []).join(" ")}
+                        onChange={(e) =>
+                          patchProvider(
+                            "extra_args",
+                            e.target.value ? e.target.value.split(" ") : []
+                          )
+                        }
+                      >
+                        <option value="">使用默认值</option>
+                        {["--color never", "--color auto"].map((flag) => (
+                          <option key={flag} value={flag}>
+                            {flag}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                  <label className="block">
+                    <span className="field-label">超时（秒）</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={1200}
+                      className="field-input font-mono tabular-nums"
+                      value={currentProviderCfg.timeout_s}
+                      onChange={(e) => patchProvider("timeout_s", Number(e.target.value))}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="field-label">串行冷却（秒）</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      max={120}
+                      className="field-input font-mono tabular-nums"
+                      value={currentProviderCfg.cooldown_s}
+                      onChange={(e) => patchProvider("cooldown_s", Number(e.target.value))}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="field-label">最大重试（0–2）</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2}
+                      className="field-input font-mono tabular-nums"
+                      value={currentProviderCfg.retries}
+                      onChange={(e) => patchProvider("retries", Number(e.target.value))}
+                    />
+                  </label>
+                  {editingProvider === "llm_api" && (
+                    <label className="block">
+                      <span className="field-label">温度（Temperature）</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0}
+                        max={2}
+                        className="field-input font-mono tabular-nums"
+                        value={currentProviderCfg.temperature}
+                        onChange={(e) => patchProvider("temperature", Number(e.target.value))}
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
             </div>
 
             {/* Coach Persona & Prompt */}
             <div className="space-y-3">
-              <p className="text-sm font-bold text-ink">私教人设与自定义提示词</p>
+              <p className="text-sm font-bold text-ink">AI 私教人设与附加评价指令</p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {COACH_PERSONAS.map((persona) => (
                   <button
@@ -1400,7 +1499,7 @@ function SettingsForm({
                 ))}
               </div>
               <label className="block">
-                <span className="field-label">附加自定义评分指令（可选）</span>
+                <span className="field-label">附加自定义评价指令（可选）</span>
                 <textarea
                   rows={3}
                   className="field-input"
@@ -1436,7 +1535,7 @@ function SettingsForm({
                 className="btn-primary w-full sm:w-auto"
                 disabled={testingAI}
                 onClick={() =>
-                  command("AI 配置已保存；新任务立即生效", async () => {
+                  command("算法与引擎配置已保存；新任务立即生效", async () => {
                     await saveAI();
                   })
                 }

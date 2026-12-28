@@ -81,10 +81,12 @@ export function statusTone(status: string): Tone {
     case "queued":
     case "sending":
     case "connecting":
+    case "ai_evaluating":
       return "info";
     case "paused":
     case "interrupted":
     case "pending_ai":
+    case "ai_failed":
     case "pending":
     case "uncertain":
     case "reconnecting":

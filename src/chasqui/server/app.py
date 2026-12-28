@@ -23,7 +23,18 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from chasqui.ai.call_log import call_context
 from chasqui.ai.providers import Executor
 from chasqui.ai.schemas import SingleEvaluationOutput
-from chasqui.config import MASK, PROVIDERS, SECTIONS, Files, Model, ProviderName, PublicError, dump, now
+from chasqui.config import (
+    MASK,
+    PROVIDERS,
+    SECTIONS,
+    Files,
+    Model,
+    ProviderName,
+    PublicError,
+    dump,
+    effective_scoring_mode,
+    now,
+)
 from chasqui.db.repositories import Store, enqueue_card
 from chasqui.feishu.sender import Outbox
 from chasqui.feishu.ws_listener import Listener
@@ -305,11 +316,14 @@ def create_app(directory=None, web_dir=None):
                FROM activities WHERE status NOT IN ('ignored_short','conflict','error')"""
         )
         road_n, trail_n = int(counts["road_n"] or 0), int(counts["trail_n"] or 0)
+        ai_cfg = store.settings("ai")
         return {
             "health": health(),
             "garmin": auth_status(),
             "feishu_ws": listener.status(),
-            "provider": store.settings("ai")["active"],
+            "provider": ai_cfg["active"],
+            "collaboration_mode": effective_scoring_mode(ai_cfg),
+            "local_algo_model": (ai_cfg["providers"].get("local_algo") or {}).get("model") or "balanced_v1",
             "auth_enabled": auth.is_enabled(),
             "discipline_profile": resolve_discipline_profile(road_n, trail_n),
             "road_activity_count": road_n,
@@ -597,7 +611,8 @@ def create_app(directory=None, web_dir=None):
     @app.post(PREFIX + "/replays/retry-pending", status_code=202)
     def retry():
         first = store.one("""SELECT task_id FROM background_tasks WHERE status='paused'
-            AND current_message LIKE '评分未通过%' ORDER BY rowid LIMIT 1""")
+            AND (current_message LIKE '评分未通过%' OR current_message LIKE 'AI 评价未通过%')
+            ORDER BY rowid LIMIT 1""")
         return manager.control(first["task_id"], "resume") if first else manager.submit("retry_pending")
 
     @app.get(PREFIX + "/tasks")
@@ -809,6 +824,34 @@ def create_app(directory=None, web_dir=None):
         return manager.submit(
             "range_replay" if body.cascade else "single",
             {"activity_id": identity, **body.model_dump(mode="json")},
+        )
+
+    @app.post(PREFIX + "/activities/{identity}/retry-ai", status_code=202)
+    def retry_activity_ai(identity: str):
+        item = detail(identity)
+        if item["status"] in {"ignored_short", "conflict", "error"}:
+            raise PublicError("该活动当前状态不支持 AI 评价", 409)
+        ai_cfg = store.settings("ai")
+        eff_mode = effective_scoring_mode(ai_cfg)
+        if eff_mode == "local_only":
+            raise PublicError("当前为纯本地算法模式，请先在「系统设置 → 算法」切换到 AI 协同模式", 409)
+        current = store.one(
+            "SELECT scoring_run_id FROM activity_evaluations WHERE activity_id=? AND is_current=1",
+            (identity,),
+        )
+        if not current:
+            return manager.submit("single", {"activity_id": identity})
+        with store.write() as conn:
+            conn.execute("UPDATE activities SET status='ai_evaluating' WHERE activity_id=?", (identity,))
+        return manager.submit(
+            "ai_refine",
+            {
+                "activity_ids": [identity],
+                "base_run_ids": {identity: current["scoring_run_id"]},
+                "source_mode": "single",
+                "provider": ai_cfg["active"],
+                "collaboration_mode": eff_mode,
+            },
         )
 
     @app.patch(PREFIX + "/activities/{identity}/subtype", status_code=202)

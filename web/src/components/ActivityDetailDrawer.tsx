@@ -18,6 +18,7 @@ import {
   ROAD_DIM_KEYS,
   ROAD_DIM_LABELS,
   SEGMENT_TYPE_LABELS,
+  STATES,
   SUBTYPE_HINT_LABELS,
   SUBTYPE_LABELS,
   TRAIL_DIM_KEYS,
@@ -37,6 +38,7 @@ import {
   ConfirmModal,
   ProgressBar,
   StatusPill,
+  statusTone,
   subtypeTone,
   type Tone,
   useBodyScrollLock,
@@ -75,7 +77,7 @@ export default function ActivityDetailDrawer({
   command: Command;
   onOpenFullPage?: (activityId: string) => void;
 }) {
-  const { data, isLoading } = useData<ActivityDetail>(`/activities/${id}`, 4500);
+  const { data, isLoading } = useData<ActivityDetail>(`/activities/${id}`, 2500);
   const [drawerTab, setDrawerTab] = useState<"review" | "metrics" | "calibration">("review");
   const [dimView, setDimView] = useState<"auto" | "road" | "trail">("auto");
   const [revision, setRevision] = useState("");
@@ -169,6 +171,15 @@ export default function ActivityDetailDrawer({
                     <StatusPill tone={gradeTone(data.data_quality_grade)}>
                       数据质量 {data.data_quality_grade}
                     </StatusPill>
+                    {(data.status === "ai_evaluating" || data.status === "ai_failed") && (
+                      <StatusPill
+                        tone={statusTone(data.status)}
+                        dot
+                        pulse={data.status === "ai_evaluating"}
+                      >
+                        {STATES[data.status] ?? data.status}
+                      </StatusPill>
+                    )}
                   </>
                 )}
               </div>
@@ -229,7 +240,7 @@ export default function ActivityDetailDrawer({
               <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
                 {(
                   [
-                    ["review", "AI 评分与私教复盘"],
+                    ["review", "评分与复盘"],
                     ["metrics", "客观生理与分段"],
                     ["calibration", `FIT 校准 (${data.calibration_log.filter((s) => s.applied).length}/6)`],
                   ] as const
@@ -278,6 +289,33 @@ export default function ActivityDetailDrawer({
           ) : drawerTab === "review" ? (
             evaluation ? (
               <>
+                {data.status === "ai_evaluating" && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/85 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-blue-950">
+                    <span className="flex items-center gap-2">
+                      <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse-dot shrink-0" />
+                      <span>
+                        <strong>AI 评价中</strong> · 当前展示本地算法初版，完成后自动更新分数与评语
+                      </span>
+                    </span>
+                  </div>
+                )}
+                {data.status === "ai_failed" && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/85 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                    <span>AI 异步评价失败，当前保留本地算法完整评分</span>
+                    <button
+                      type="button"
+                      className="btn-coral py-1 px-2.5 text-xs"
+                      onClick={() =>
+                        command("已提交 AI 异步评价重试任务", () =>
+                          api(`/activities/${id}/retry-ai`, "POST")
+                        )
+                      }
+                    >
+                      重试 AI 评价
+                    </button>
+                  </div>
+                )}
+
                 {/* Dual Score Hero Cards */}
                 <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-card space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -576,7 +614,9 @@ export default function ActivityDetailDrawer({
                 <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-card space-y-3.5">
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-coral">
-                      AI COACH REVIEW · 私教复盘
+                      {version?.ai_provider === "local_algo"
+                        ? "LOCAL ALGORITHM REVIEW · 本地算法复盘"
+                        : "AI COACH REVIEW · AI 辅助私教复盘"}
                     </p>
                     <h3 className="mt-1 text-base font-bold text-ink">
                       {evaluation.ai_review.headline}

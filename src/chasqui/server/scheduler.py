@@ -79,11 +79,23 @@ class Scheduler:
 
     def compensate(self):
         first = self.store.one("""SELECT task_id,status,current_message FROM background_tasks
-            WHERE task_type NOT IN ('weekly_report','monthly_report','retry_report')
+            WHERE task_type NOT IN ('weekly_report','monthly_report','retry_report','ai_refine')
               AND status IN ('paused','queued','running','interrupted') ORDER BY rowid LIMIT 1""")
         if first:
             if first["status"] == "paused" and first["current_message"].startswith("评分未通过"):
                 self.manager.control(first["task_id"], "resume")
             return
-        if self.store.one("SELECT 1 FROM activities WHERE status='pending_ai' LIMIT 1"):
+        paused_ai = self.store.one("""SELECT task_id,current_message FROM background_tasks
+            WHERE task_type='ai_refine' AND status='paused'
+              AND (current_message LIKE 'AI 评价未通过%' OR current_message LIKE '评分未通过%')
+            ORDER BY rowid LIMIT 1""")
+        if paused_ai:
+            self.manager.control(paused_ai["task_id"], "resume")
+            return
+        active_ai = self.store.one(
+            "SELECT 1 FROM background_tasks WHERE task_type='ai_refine' AND status IN ('queued','running') LIMIT 1"
+        )
+        if active_ai:
+            return
+        if self.store.one("SELECT 1 FROM activities WHERE status IN ('pending_ai','ai_failed') LIMIT 1"):
             self.manager.submit("retry_pending")

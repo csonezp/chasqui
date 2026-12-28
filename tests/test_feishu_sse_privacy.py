@@ -81,11 +81,20 @@ def test_web_zip_to_baseline_sse_and_privacy(tmp_path):
                 break
             time.sleep(0.05)
         assert task["status"] == "completed", task
+        # Wait for the spawned async ai_refine task to finish updating score & baseline
+        for _ in range(120):
+            all_tasks = client.get("/api/v1/tasks").json()
+            ai_tasks = [t for t in all_tasks if t["task_type"] == "ai_refine"]
+            if ai_tasks and all(t["status"] not in ("queued", "running") for t in ai_tasks):
+                break
+            time.sleep(0.05)
+        assert ai_tasks and ai_tasks[0]["status"] == "completed", ai_tasks
         bootstrap = client.get("/api/v1/bootstrap").json()
         assert bootstrap["activity_count"] == 1 and bootstrap["latest"]["road_ability_score"] == 60
         assert bootstrap["baseline"]["headline"] == "基线"
         activity = client.get("/api/v1/activities").json()[0]
         assert activity["calibrated_distance_m"] == 10200 and activity["single_quality_score"] == 85
+        assert activity["status"] == "ready"
         full = client.get(f"/api/v1/tasks/{identity}/events").text
         numbers = [int(line[4:]) for line in full.splitlines() if line.startswith("id: ")]
         assert numbers == sorted(set(numbers)) and len(numbers) > 2

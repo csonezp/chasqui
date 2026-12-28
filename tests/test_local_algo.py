@@ -865,12 +865,12 @@ def test_itra_performance_index_single_overall_guardrails_and_card():
     assert checked["single_scores"]["itra_score"]["realized_score"] == base_dict["single_scores"]["itra_score"]["realized_score"]
     assert checked["overall_scores_update"]["itra_index"]["score"] == base_dict["overall_scores_update"]["itra_index"]["score"]
 
-    # Invalid range bounds in pure_ai mode must raise ValueError
+    # Invalid range bounds must raise ValueError when not anchored to a baseline
     bad_range = json.loads(dump(base_dict))
     bad_range["overall_scores_update"]["itra_index"]["range_low"] = 900
     bad_range["overall_scores_update"]["itra_index"]["score"] = 500
     with pytest.raises(ValueError, match="ITRA"):
-        guard(SingleEvaluationOutput.model_validate(bad_range), None, 1, collaboration_mode="pure_ai", road_count=0)
+        guard(SingleEvaluationOutput.model_validate(bad_range), None, 1, road_count=0)
 
     # Legacy JSON without ITRA fields validates cleanly
     legacy = json.loads(dump(base_dict))

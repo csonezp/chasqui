@@ -5,7 +5,7 @@ import {
   type AuthSession,
   type Boot,
   type Command,
-  PROVIDER_META,
+  formatActiveEngineLabel,
   type ProviderProbe,
   setAuthRequiredHandler,
   type Settings,
@@ -126,9 +126,7 @@ export default function App() {
   const pausedCount = (tasks.data ?? []).filter((t) =>
     ["paused", "interrupted"].includes(t.status)
   ).length;
-  const activeProviderLabel = boot.data?.provider
-    ? PROVIDER_META[boot.data.provider].label
-    : "—";
+  const activeProviderLabel = formatActiveEngineLabel(boot.data);
 
   const activeNavId = route.page === "活动详情" ? "跑步记录" : route.page;
   const isMobileSubPage = !isRootTabRoute(route);

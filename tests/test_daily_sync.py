@@ -80,8 +80,23 @@ def test_daily_sync_only_processes_unseen_runs_in_trigger_window(store, tmp_path
         "title": "原始记录", "status": "pending_ai"}
     assert store.one("SELECT garmin_activity_id,status FROM activities WHERE activity_id=?", (unlabelled,)) == {
         "garmin_activity_id": "101", "status": "pending_ai"}
-    scored = store.rows("SELECT a.garmin_activity_id FROM activity_evaluations e JOIN activities a USING(activity_id)")
+    # Phase 1: local algorithm immediately publishes scores and marks new runs as ai_evaluating
+    local_scored = store.rows(
+        "SELECT a.garmin_activity_id, a.status, e.ai_provider FROM activity_evaluations e "
+        "JOIN activities a USING(activity_id) WHERE e.is_current=1"
+    )
+    assert {s["garmin_activity_id"] for s in local_scored} == {"200", "201"}
+    assert all(s["status"] == "ai_evaluating" and s["ai_provider"] == "local_algo" for s in local_scored)
+    assert len(executor.calls) == 0
+
+    # Phase 2: async AI worker refines the two runs serially and transitions them to ready
+    assert len(manager.drain_ai()) == 1
+    scored = store.rows(
+        "SELECT a.garmin_activity_id, a.status, e.ai_provider FROM activity_evaluations e "
+        "JOIN activities a USING(activity_id) WHERE e.is_current=1"
+    )
     assert {s["garmin_activity_id"] for s in scored} == {"200", "201"} and len(scored) == 2
+    assert all(s["status"] == "ready" and s["ai_provider"] == "llm_api" for s in scored)
     assert len(executor.calls) == 2
 
     calls.clear()
@@ -130,6 +145,7 @@ def test_interrupted_new_insert_is_scored_by_original_task(store, monkeypatch):
     checkpoint = json.loads(row["cursor_json"])
     assert checkpoint["page_index"] == 1 and len(checkpoint["ids"]) == 1
     manager.execute(ctx, row)
+    manager.drain_ai()
     assert not calls and [identity for _, identity in executor.calls] == checkpoint["ids"]
 
 

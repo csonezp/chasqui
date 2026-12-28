@@ -285,6 +285,8 @@ export interface Boot {
   };
   garmin: Auth;
   provider: ProviderName;
+  collaboration_mode?: CollaborationMode;
+  local_algo_model?: string;
   auth_enabled?: boolean;
   feishu_ws: string;
   last_sync: string | null;
@@ -294,6 +296,20 @@ export interface Boot {
   trail_activity_count?: number;
   latest: Overall | null;
   baseline: BaselineReport | null;
+}
+
+export function formatActiveEngineLabel(boot?: Boot): string {
+  if (!boot) return "—";
+  const mode =
+    boot.collaboration_mode ?? (boot.provider === "local_algo" ? "local_only" : "algo_anchored");
+  if (mode === "local_only" || boot.provider === "local_algo") {
+    return "纯本地算法";
+  }
+  const aiLabel = PROVIDER_META[boot.provider]?.label ?? boot.provider;
+  if (mode === "algo_score_ai_review") {
+    return `算法定分 · ${aiLabel}`;
+  }
+  return `算法为主 · ${aiLabel}`;
 }
 
 export interface EvolutionPoint {
@@ -564,6 +580,14 @@ export interface NotificationItem {
   sent_at?: string | null;
 }
 
+export const aiProviders = [
+  "antigravity",
+  "traecli",
+  "codex",
+  "llm_api",
+] as const;
+export type AiProviderName = (typeof aiProviders)[number];
+
 export const providers = [
   "antigravity",
   "traecli",
@@ -573,7 +597,7 @@ export const providers = [
 ] as const;
 export type ProviderName = (typeof providers)[number];
 
-export type CollaborationMode = "algo_anchored" | "algo_score_ai_review" | "pure_ai";
+export type CollaborationMode = "algo_anchored" | "algo_score_ai_review" | "local_only";
 
 export const COLLABORATION_MODES: {
   value: CollaborationMode;
@@ -583,29 +607,30 @@ export const COLLABORATION_MODES: {
 }[] = [
   {
     value: "algo_anchored",
-    title: "本地算法基线协同",
+    title: "本地算法为主 + AI 修正评价",
     badge: "默认推荐",
-    desc: "先用本地生理算法算出完整基线（VDOT/五维/完赛区间）作为参考注入 AI，并由代码护栏约束有界微调幅度；兼顾稳固标尺与 AI 语境理解。",
+    desc: "本地生理算法先秒级出分并展示初版复盘，随后后台异步由 AI 结合语境撰写私教评价并在代码护栏内修正打分（全量重跑时严格串行推进）。",
   },
   {
     value: "algo_score_ai_review",
     title: "纯本地打分 + AI 评语",
     badge: "零漂移 · 省 Token",
-    desc: "所有数值分数、五维曲线与完赛预测 100% 锁定本地确定性算法，换模型曲线绝不跳变；AI 专注撰写高质量私教复盘、跨次进步洞察与下步建议。",
+    desc: "全部数值分数、五维曲线与完赛预测 100% 锁定本地确定性算法；本地先出初版，随后后台异步由 AI 补充深度私教评语（全量重跑时串行推进）。",
   },
   {
-    value: "pure_ai",
-    title: "纯 AI 自主评估",
-    badge: "自由对比",
-    desc: "由大模型结合本次训练数据、配速事实表和近 5 次同类型活动自主评分与复盘，适合多版本并排对照。",
+    value: "local_only",
+    title: "纯本地算法",
+    badge: "离线零成本",
+    desc: "100% 由本地运动生理算法即时产出最终分数与复盘，零延迟、零配额消耗，不调用任何外部 AI。",
   },
 ];
 
 export const SCORING_VERSION_LABELS: Record<string, string> = {
-  "1.0+algo_anchored": "基线协同",
+  "1.0+algo_anchored": "算法+AI修正",
   "1.0+algo_score_ai_review": "算法定分+AI评语",
-  "1.0+pure_ai": "纯AI自主",
-  "1.0+local_algo": "纯本地算法",
+  "1.0+local_algo": "本地算法",
+  "1.0+local_only": "纯本地算法",
+  "1.0+pure_ai": "纯AI自主（历史）",
 };
 
 export const LOCAL_ALGO_PRESETS = [
@@ -964,6 +989,8 @@ export const STATES: Record<string, string> = {
   failed: "失败",
   cancelled: "已取消",
   pending_ai: "待评分",
+  ai_evaluating: "AI 评价中",
+  ai_failed: "AI 评价失败",
   ready: "已就绪",
   stats_ready: "统计就绪",
   interpretation_failed: "解读失败",
@@ -983,6 +1010,7 @@ export const TASK_TYPE_LABELS: Record<string, string> = {
   full_replay: "全量串行重评",
   range_replay: "区间串行重评",
   single: "单条重评",
+  ai_refine: "AI 异步评价与修正",
   retry_pending: "补偿失败项",
   weekly_report: "生成训练周报",
   monthly_report: "生成训练月报",

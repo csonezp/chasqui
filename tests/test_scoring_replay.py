@@ -58,6 +58,7 @@ def test_window_and_only_one(store, tmp_path):
     row = store.one("SELECT * FROM background_tasks WHERE task_id=?", (ctx.task_id,))
     fake.calls.clear()
     manager.execute(ctx, row)
+    manager.drain_ai()
     assert fake.calls == [("llm_api", ids[2])]
     latest = store.one("SELECT * FROM scoring_runs ORDER BY rowid DESC")
     assert json.loads(latest["frozen_activity_ids_json"]) == [ids[2]]
@@ -110,4 +111,5 @@ def test_replay_never_sends_stale_split_paces_to_ai(store, tmp_path, have_archiv
 
     fake.call = inspect
     manager.engine.score(ctx, "single", [activity_id], {})
+    manager.drain_ai()
     assert sent == [original["splits"] if have_archive else []]

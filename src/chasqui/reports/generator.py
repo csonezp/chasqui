@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from chasqui.ai.call_log import call_context
 from chasqui.ai.schemas import PeriodicReportOutput, scores_for_prompt
-from chasqui.config import PublicError, dump, now
+from chasqui.config import PublicError, dump, effective_report_provider, now
 from chasqui.db.repositories import enqueue_card
 from chasqui.reports.aggregator import aggregate_period, resolve_period
 
@@ -50,7 +50,7 @@ class ReportService:
         stats = aggregate_period(self.store, period)
 
         ai = self.store.settings("ai")
-        provider_name = ai.get("report_provider") or ai["active"]
+        provider_name = effective_report_provider(ai)
         provider_cfg = ai["providers"][provider_name]
         model_name = provider_cfg.get("model") or ""
 
@@ -126,7 +126,11 @@ class ReportService:
         stats = json.loads(row["summary_metrics_json"])
         ai = self.store.settings("ai")
         # Strictly preserve locked provider from the report row (do not silently switch!)
-        provider_name = row["ai_provider"] if row["ai_provider"] in ai["providers"] else (ai.get("report_provider") or ai["active"])
+        provider_name = (
+            row["ai_provider"]
+            if row["ai_provider"] in ai["providers"]
+            else effective_report_provider(ai)
+        )
         return self._interpret(ctx, report_id, stats, ai, provider_name, notify=notify)
 
     def _interpret(self, ctx, report_id: str, stats: dict, ai: dict, provider_name: str, notify: bool) -> dict:

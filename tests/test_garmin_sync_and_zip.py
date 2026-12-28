@@ -200,6 +200,7 @@ def test_full_then_incremental_only_one_list_call_and_changed_summary(store):
         message = manager.execute(Context(manager, identity), row)
         with store.write() as conn:
             manager.transition(conn, identity, "completed", message)
+        manager.drain_ai()
 
     run("full_sync")
     assert store.one("SELECT count(*) n FROM notification_outbox WHERE card_type='backfill_summary'")["n"] == 1

@@ -84,7 +84,7 @@ export default function ActivityDetail({
   backLabel?: string;
   onBack: () => void;
 }) {
-  const detail = useData<ActivityDetailModel>(`/activities/${id}`, 5000);
+  const detail = useData<ActivityDetailModel>(`/activities/${id}`, 2500);
   const track = useData<ActivityTrack>(`/activities/${id}/track`, 0);
 
   // Dual-precision series state (overview -> zoom range 1Hz)
@@ -255,7 +255,11 @@ export default function ActivityDetail({
             <StatusPill tone={gradeTone(data.data_quality_grade)}>
               数据质量 {data.data_quality_grade}
             </StatusPill>
-            <StatusPill tone={statusTone(data.status)} dot>
+            <StatusPill
+              tone={statusTone(data.status)}
+              dot
+              pulse={data.status === "ai_evaluating"}
+            >
               {STATES[data.status] ?? data.status}
             </StatusPill>
           </div>
@@ -545,17 +549,17 @@ export default function ActivityDetail({
         )}
       </section>
 
-      {/* Band 3: AI Review + Optional Side-by-Side Version Comparison */}
+      {/* Band 3: Scoring & Review + Optional Side-by-Side Version Comparison */}
       <section className="surface-card p-4 sm:p-5 space-y-4 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
           <div className="flex items-center gap-2 min-w-0">
             <SparklesIcon size={17} className="text-coral shrink-0" />
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-ink">AI 双轨评分与私教复盘</h2>
+              <h2 className="text-sm font-bold text-ink">双轨评分与复盘</h2>
               <p className="text-xs text-ink-subtle">
                 {versions.length > 1
-                  ? `本活动共归档 ${versions.length} 个已发布评分版本，支持并排对比引擎差异`
-                  : "单次能力表现分与训练执行质量分双轨独立评估"}
+                  ? `本活动共归档 ${versions.length} 个已发布评分版本（含本地算法与 AI 评价版本），支持并排对比`
+                  : "本地算法主导双轨评分，AI 辅助补充私教复盘与语境修正"}
               </p>
             </div>
           </div>
@@ -599,6 +603,49 @@ export default function ActivityDetail({
             </div>
           )}
         </div>
+
+        {data.status === "ai_evaluating" && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-pulse-dot shrink-0" />
+              <div className="min-w-0">
+                <p className="font-bold">AI 评价中 · 当前展示本地算法初版评分与复盘</p>
+                <p className="mt-0.5 text-[11px] text-blue-800">
+                  后台异步线程正在结合训练语境进行 AI 评价与打分修正，完成后将自动更新此页面，无需刷新。
+                </p>
+              </div>
+            </div>
+            <StatusPill tone="info" dot pulse>
+              AI 评价中
+            </StatusPill>
+          </div>
+        )}
+
+        {data.status === "ai_failed" && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircleIcon size={16} className="text-amber-600 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-bold">AI 异步评价未完成，已保留本地算法完整评分与复盘</p>
+                <p className="mt-0.5 text-[11px] text-amber-900">
+                  请检查「系统设置 → 算法」中的 AI Provider 配置或配额后点击右侧重试 AI 评价。
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn-coral py-1.5 px-3 text-xs shrink-0"
+              onClick={() =>
+                command("已提交 AI 异步评价重试任务", () =>
+                  api(`/activities/${id}/retry-ai`, "POST")
+                )
+              }
+            >
+              <RefreshIcon size={13} />
+              重试 AI 评价
+            </button>
+          </div>
+        )}
 
         {!evaluation ? (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 py-8 text-center">

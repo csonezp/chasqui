@@ -12,8 +12,26 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 MASK = "••••••••"
 PROVIDERS = ("antigravity", "traecli", "codex", "llm_api", "local_algo")
+AI_PROVIDERS = ("antigravity", "traecli", "codex", "llm_api")
 ProviderName = Literal["antigravity", "traecli", "codex", "llm_api", "local_algo"]
-CollaborationMode = Literal["algo_anchored", "algo_score_ai_review", "pure_ai"]
+CollaborationMode = Literal["algo_anchored", "algo_score_ai_review", "local_only"]
+
+
+def effective_scoring_mode(ai: dict) -> str:
+    """Resolve effective scoring collaboration mode (algorithm-first, AI-assisted)."""
+    mode = ai.get("collaboration_mode") or "algo_anchored"
+    if mode in {"local_only", "pure_ai"} or ai.get("active") == "local_algo":
+        return "local_only"
+    return mode
+
+
+def effective_report_provider(ai: dict) -> str:
+    """Resolve periodic report provider while respecting pure-local mode."""
+    if ai.get("report_provider"):
+        return ai["report_provider"]
+    if effective_scoring_mode(ai) == "local_only":
+        return "local_algo"
+    return ai["active"]
 LOCAL_ALGO_MODELS = {"", "balanced_v1", "endurance_focus", "speed_focus", "trail_focus"}
 REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]

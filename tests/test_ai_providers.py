@@ -88,17 +88,24 @@ def test_window_retry_and_baseline_record_actual_io(store, tmp_path):
     manager = TaskManager(store, None, None, engine)
     task_id = manager.submit("zip")["task_id"]
     engine.score(Context(manager, task_id), "zip", ids, {"granularity": "window_batch", "window_size": 5})
-    index = [json.loads(line) for line in (store.files.root / "logs/ai.jsonl").read_text().splitlines()]
+    ai_tasks = manager.drain_ai()
+    assert len(ai_tasks) == 1
+    ai_task_id = ai_tasks[0]
+    index = [
+        entry
+        for line in (store.files.root / "logs/ai.jsonl").read_text().splitlines()
+        if (entry := json.loads(line))["provider"] != "local_algo"
+    ]
     assert [(x["attempt"], x["status"]) for x in index] == [
         (1, "invalid_output"), (2, "invalid_output"), (3, "valid"), (1, "valid"),
     ]
     assert len({x["call_id"] for x in index}) == 4
-    run = store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (task_id,))["scoring_run_id"]
+    run = store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (ai_task_id,))["scoring_run_id"]
     for n, entry in enumerate(index):
         directory = store.files.llm_log_dir(entry)
         request = json.loads((directory / "request.json").read_bytes())
         assert request["request"] == sent[n] and (directory / "response.raw").read_bytes() == replies[n]
-        assert request["activity_ids"] == ids and request["task_id"] == task_id and request["scoring_run_id"] == run
+        assert request["activity_ids"] == ids and request["task_id"] == ai_task_id and request["scoring_run_id"] == run
         assert request["purpose"] == ("baseline" if n == 3 else "zip")
         assert json.loads((directory / "validation.json").read_bytes())["status"] == entry["status"]
         assert all(p.stat().st_mode & 0o777 == 0o600 for p in directory.iterdir())

@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import pytest
 from conftest import FakeExecutor, evaluation, make_fit, seed
@@ -12,7 +14,7 @@ from chasqui.ai.schemas import (
     WindowBatchReviewOnlyOutput,
     WindowReviewItem,
 )
-from chasqui.config import dump
+from chasqui.config import dump, effective_report_provider, effective_scoring_mode
 from chasqui.garmin.dedup import ingest
 from chasqui.scoring.engine import Engine, NeedsAI
 from chasqui.server.app import create_app
@@ -174,7 +176,9 @@ def test_only_locked_review_can_see_advice_published_before_start(store, tmp_pat
     def score_one(identity):
         task_id = manager.submit("single")["task_id"]
         manager.engine.score(Context(manager, task_id), "single", [identity], {})
-        return store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (task_id,))["scoring_run_id"]
+        ai_tasks = manager.drain_ai()
+        assert len(ai_tasks) == 1
+        return store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (ai_tasks[0],))["scoring_run_id"]
 
     previous = score_one(ids[0])
     store.update("ai", {"collaboration_mode": "algo_score_ai_review"})
@@ -206,6 +210,7 @@ def test_fit_workout_targets_reach_scoring_input(store, tmp_path, legacy_metrics
     manager = TaskManager(store, None, None, Engine(store, spy))
     tid = manager.submit("single")["task_id"]
     manager.engine.score(Context(manager, tid), "single", [identity], {})
+    manager.drain_ai()
     metrics = spy.prompts[-1]["data"]["metrics"]
     assert metrics["workout_name"] == "Threshold"
     step, = metrics["workout_steps"]
@@ -231,6 +236,7 @@ def test_scoring_prompt_includes_target_and_measured_paces(store, tmp_path):
     manager = TaskManager(store, None, None, Engine(store, spy))
     tid = manager.submit("single")["task_id"]
     manager.engine.score(Context(manager, tid), "single", [identity], {})
+    manager.drain_ai()
     sent = spy.prompts[-1]["data"]["metrics"]
     target, unknown_unit, heart_rate = sent["workout_steps"]
     assert (target["target_pace_fast_fmt"], target["target_pace_slow_fmt"]) == ("4:25/km", "4:46/km")
@@ -240,23 +246,218 @@ def test_scoring_prompt_includes_target_and_measured_paces(store, tmp_path):
     assert sent["mmp_gap_pace_fmt"] == {"600": "4:27/km"}
 
 
-def test_pure_ai_omits_algo_baseline_and_settings_api_persists_mode(tmp_path):
+def test_local_only_replaces_pure_ai_and_legacy_db_migrates_cleanly(tmp_path):
     app = create_app(tmp_path / "data")
     store = app.state.store
     with TestClient(app, base_url="http://127.0.0.1") as client:
         # Default is algo_anchored
         assert client.get("/api/v1/settings").json()["ai"]["collaboration_mode"] == "algo_anchored"
-        # Invalid mode rejected
+        # Invalid and removed pure_ai modes rejected on write
         assert client.put("/api/v1/settings/ai", json={"collaboration_mode": "unknown"}).status_code == 422
-        # Valid update persists
-        assert client.put("/api/v1/settings/ai", json={"collaboration_mode": "pure_ai"}).status_code == 200
-        assert client.get("/api/v1/settings").json()["ai"]["collaboration_mode"] == "pure_ai"
+        assert client.put("/api/v1/settings/ai", json={"collaboration_mode": "pure_ai"}).status_code == 422
+        # Valid local_only persists while preserving auxiliary AI provider
+        assert client.put("/api/v1/settings/ai", json={"collaboration_mode": "local_only"}).status_code == 200
+        ai_pub = client.get("/api/v1/settings").json()["ai"]
+        assert ai_pub["collaboration_mode"] == "local_only"
+        assert ai_pub["active"] == "llm_api"
+        assert effective_scoring_mode(ai_pub) == "local_only"
+        assert effective_report_provider(ai_pub) == "local_algo"
+        assert client.get("/api/v1/bootstrap").json()["collaboration_mode"] == "local_only"
 
-    seed(store, tmp_path, 1)
+        # Legacy DB with stored collaboration_mode="pure_ai" transparently normalizes to local_only
+        raw_ai = store.settings("ai")
+        raw_ai["collaboration_mode"] = "pure_ai"
+        store.put("ai", raw_ai)
+        assert store.settings("ai")["collaboration_mode"] == "local_only"
+        assert client.put("/api/v1/settings/ai", json={"coach": "硬核数据极客"}).status_code == 200
+
+    # Pure local mode runs immediately without spawning ai_refine or calling external AI
+    act_id, = seed(store, tmp_path, 1)
     insp = InspectingExecutor()
     manager = TaskManager(store, None, None, Engine(store, insp))
-    tid = manager.submit("full_replay")["task_id"]
-    manager.engine.score(Context(manager, tid), "full_replay", None, {})
-    assert "algo_baseline" not in insp.prompts[0]["data"]
-    assert "precomputed_facts" in insp.prompts[0]["data"]
+    tid = manager.submit("single")["task_id"]
+    outcome = manager.engine.score(Context(manager, tid), "single", [act_id], {})
+    assert outcome["deferred_ai"] is False
+    assert store.rows("SELECT * FROM background_tasks WHERE task_type='ai_refine'") == []
+    assert store.one("SELECT status FROM activities WHERE activity_id=?", (act_id,))["status"] == "ready"
+    assert len(insp.prompts) == 1  # Executed local_algo via executor directly in pure local mode
     assert FakeExecutor is not None
+
+
+@pytest.mark.parametrize("collab_mode", ["algo_anchored", "algo_score_ai_review"])
+def test_local_first_then_async_ai_refines_scores_and_review(store, tmp_path, collab_mode):
+    ids = seed(store, tmp_path, 2)
+    store.update("ai", {"collaboration_mode": collab_mode})
+    spy = InspectingExecutor()
+    manager = TaskManager(store, None, None, Engine(store, spy))
+
+    # Stage 1: incremental sync runs local algorithm first & publishes immediately with ai_evaluating
+    tid = manager.submit("incremental")["task_id"]
+    outcome = manager.engine.score(Context(manager, tid), "incremental", ids, {})
+    assert outcome["deferred_ai"] is True
+    assert spy.prompts == []  # Zero synchronous AI calls during local-first pass
+
+    local_rows = store.rows(
+        """SELECT a.activity_id, a.status, e.ai_provider, e.single_ability_score, e.output_json
+           FROM activities a JOIN activity_evaluations e ON e.activity_id=a.activity_id AND e.is_current=1
+           ORDER BY a.start_time_local ASC"""
+    )
+    assert len(local_rows) == 2
+    assert all(r["status"] == "ai_evaluating" and r["ai_provider"] == "local_algo" for r in local_rows)
+    local_scores = {r["activity_id"]: r["single_ability_score"] for r in local_rows}
+
+    # Stage 2: async AI thread processes queued ai_refine serially and updates scores & review
+    ran = manager.drain_ai()
+    assert len(ran) == 1
+    assert len(spy.prompts) == 2
+
+    refined_rows = store.rows(
+        """SELECT a.activity_id, a.status, e.ai_provider, e.scoring_version, e.single_ability_score, e.output_json
+           FROM activities a JOIN activity_evaluations e ON e.activity_id=a.activity_id AND e.is_current=1
+           ORDER BY a.start_time_local ASC"""
+    )
+    assert all(r["status"] == "ready" and r["ai_provider"] == "llm_api" for r in refined_rows)
+    assert all(r["scoring_version"] == f"1.0+{collab_mode}" for r in refined_rows)
+
+    for row in refined_rows:
+        out = json.loads(row["output_json"])
+        if collab_mode == "algo_anchored":
+            # InspectingExecutor adjusts ability_score by +1.0 from local baseline
+            assert out["ai_review"]["headline"] == "基线协同微调点评"
+            assert round(row["single_ability_score"] - local_scores[row["activity_id"]], 1) == 1.0
+        else:
+            # algo_score_ai_review locks numerical score exactly to local_algo and replaces commentary
+            assert out["ai_review"]["headline"] == "AI 专职私教点评（单条）"
+            assert row["single_ability_score"] == local_scores[row["activity_id"]]
+
+    # Both local v1 and AI-refined v2 are archived per activity for version comparison
+    version_count = store.one(
+        "SELECT count(*) n FROM activity_evaluations WHERE activity_id=?", (ids[0],)
+    )["n"]
+    assert version_count == 2
+
+
+def test_async_ai_failure_preserves_local_scores_retry_and_cancel(tmp_path):
+    app = create_app(tmp_path / "data")
+    store = app.state.store
+    store.update("ai", {"providers": {"llm_api": {"model": "test", "retries": 0, "cooldown_s": 0}}})
+    act_id, = seed(store, tmp_path, 1)
+
+    bad_exec = InspectingExecutor(hallucinate=True)
+    app.state.manager.engine.executor = bad_exec
+
+    # Drive manually without background worker first to assert deterministic failure/retry transitions
+    manager = app.state.manager
+    tid = manager.submit("single", {"activity_id": act_id})["task_id"]
+    manager.execute(Context(manager, tid), store.one("SELECT * FROM background_tasks WHERE task_id=?", (tid,)))
+    assert store.one("SELECT status FROM activities WHERE activity_id=?", (act_id,))["status"] == "ai_evaluating"
+    local_eval = store.one(
+        "SELECT ai_provider, single_ability_score FROM activity_evaluations WHERE activity_id=? AND is_current=1",
+        (act_id,),
+    )
+    assert local_eval["ai_provider"] == "local_algo"
+
+    # Async AI fails -> local score stays published, status transitions to ai_failed, task pauses
+    ai_tasks = manager.drain_ai()
+    assert len(ai_tasks) == 1
+    assert store.one("SELECT status FROM background_tasks WHERE task_id=?", (ai_tasks[0],))["status"] == "paused"
+    assert store.one("SELECT status FROM activities WHERE activity_id=?", (act_id,))["status"] == "ai_failed"
+    still_local = store.one(
+        "SELECT ai_provider, single_ability_score FROM activity_evaluations WHERE activity_id=? AND is_current=1",
+        (act_id,),
+    )
+    assert still_local == local_eval
+
+    # Cancelling paused ai_refine resets ai_failed back to ready (never orphaned in ai_evaluating)
+    manager.control(ai_tasks[0], "cancel")
+    assert store.one("SELECT status FROM activities WHERE activity_id=?", (act_id,))["status"] == "ready"
+
+    # Switch to healthy AI executor and call retry-ai endpoint -> updates cleanly to ready + AI version
+    app.state.manager.engine.executor = InspectingExecutor(hallucinate=False)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        resp = client.post(f"/api/v1/activities/{act_id}/retry-ai")
+        assert resp.status_code == 202
+        retry_task_id = resp.json()["task_id"]
+        for _ in range(120):
+            st = client.get(f"/api/v1/tasks/{retry_task_id}").json()
+            if st["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.05)
+        assert st["status"] == "completed"
+        detail = client.get(f"/api/v1/activities/{act_id}").json()
+        assert detail["status"] == "ready"
+        assert detail["versions"][0]["ai_provider"] == "llm_api"
+        assert detail["versions"][0]["evaluation"]["ai_review"]["headline"] == "基线协同微调点评"
+
+
+def test_live_async_ai_thread_shows_ai_evaluating_then_updates_in_place(tmp_path):
+    app = create_app(tmp_path / "data")
+    store = app.state.store
+    store.update("ai", {"providers": {"llm_api": {"model": "test", "retries": 0, "cooldown_s": 0}}})
+    act_id, = seed(store, tmp_path, 1)
+
+    entered = threading.Event()
+    release = threading.Event()
+    delegate = InspectingExecutor(hallucinate=False)
+
+    class GatedExecutor:
+        def call(self, name, config, prompt, schema, *, context=None):
+            entered.set()
+            assert release.wait(timeout=10)
+            return delegate.call(name, config, prompt, schema, context=context)
+
+    app.state.manager.engine.executor = GatedExecutor()
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        recalc_id = client.post(f"/api/v1/activities/{act_id}/recalc", json={}).json()["task_id"]
+        # Main single task finishes immediately via local_algo while AI is blocked at gate
+        for _ in range(120):
+            st = client.get(f"/api/v1/tasks/{recalc_id}").json()
+            if st["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.03)
+        assert st["status"] == "completed"
+        assert entered.wait(timeout=5)
+
+        # While async AI thread is running, API already returns local scores AND status == "ai_evaluating"
+        mid = client.get(f"/api/v1/activities/{act_id}").json()
+        assert mid["status"] == "ai_evaluating"
+        assert len(mid["versions"]) == 1
+        assert mid["versions"][0]["ai_provider"] == "local_algo"
+        local_score = mid["single_ability_score"]
+
+        # Unblock async AI thread -> transitions to ready and updates score & review
+        release.set()
+        for _ in range(120):
+            after = client.get(f"/api/v1/activities/{act_id}").json()
+            if after["status"] == "ready":
+                break
+            time.sleep(0.05)
+        assert after["status"] == "ready"
+        assert len(after["versions"]) == 2
+        assert after["versions"][0]["ai_provider"] == "llm_api"
+        assert round(after["single_ability_score"] - local_score, 1) == 1.0
+        assert after["versions"][0]["evaluation"]["ai_review"]["headline"] == "基线协同微调点评"
+
+
+def test_full_replay_stays_serial_and_cancels_superseded_ai_refine(store, tmp_path):
+    ids = seed(store, tmp_path, 2)
+    spy = InspectingExecutor(hallucinate=False)
+    manager = TaskManager(store, None, None, Engine(store, spy))
+
+    # First submit incremental (creates queued ai_refine without running it yet)
+    inc_id = manager.submit("incremental")["task_id"]
+    manager.engine.score(Context(manager, inc_id), "incremental", ids, {})
+    queued_ai = store.one("SELECT task_id, status FROM background_tasks WHERE task_type='ai_refine'")
+    assert queued_ai["status"] == "queued"
+
+    # Now run full_replay: must run serially without spawning ai_refine and cancel superseded ai_refine
+    rep_id = manager.submit("full_replay")["task_id"]
+    outcome = manager.engine.score(Context(manager, rep_id), "full_replay", None, {})
+    assert outcome["deferred_ai"] is False
+    assert len(spy.prompts) == 2
+    assert store.one("SELECT status FROM background_tasks WHERE task_id=?", (queued_ai["task_id"],))["status"] == "cancelled"
+    assert all(
+        row["status"] == "ready"
+        for row in store.rows("SELECT status FROM activities")
+    )

@@ -82,19 +82,19 @@ test("移动端优先：PWA 清单、底部导航栏、无横向溢出、Overlay
   // 6. Switch to Settings -> sub-tab URL sync, reasoning effort selection & reload preservation
   await mobileNav.getByRole("button", { name: "系统设置", exact: true }).click();
   await expect(page).toHaveURL(/#\/settings$/);
-  await page.getByRole("button", { name: "AI", exact: true }).click();
-  await expect(page).toHaveURL(/#\/settings\/ai$/);
+  await page.getByRole("button", { name: "算法", exact: true }).click();
+  await expect(page).toHaveURL(/#\/settings\/algorithm$/);
   const effortGroup = page.getByRole("radiogroup", { name: "思考强度" });
   await expect(effortGroup).toBeVisible();
   const highEffort = effortGroup.getByRole("radio", { name: /高 high/ });
   await highEffort.click();
   await expect(highEffort).toBeChecked();
   await page.getByRole("button", { name: "保存引擎配置" }).click();
-  await expect(page.getByRole("status")).toContainText("AI 配置已保存");
-  await assertNoHorizontalOverflow(page, "mobile settings AI 390px");
+  await expect(page.getByRole("status")).toContainText("算法与引擎配置已保存");
+  await assertNoHorizontalOverflow(page, "mobile settings 算法 390px");
   await page.reload();
-  await expect(page).toHaveURL(/#\/settings\/ai$/);
-  await expect(page.getByText("算法与 AI 评分协同方式")).toBeVisible();
+  await expect(page).toHaveURL(/#\/settings\/algorithm$/);
+  await expect(page.getByText("算法与 AI 协同模式")).toBeVisible();
   await expect(page.getByRole("radiogroup", { name: "思考强度" }).getByRole("radio", { name: /高 high/ })).toBeChecked();
 
   // 7. Single Back from sibling tab returns directly to Home (#/) instead of replaying all tabs!
@@ -132,7 +132,7 @@ test("移动端全链路：直达详情与返回栈、筛选保留、飞书深�
 
   // 1. Configure mock HTTP model & import synthetic ZIP on mobile
   await mobileNav.getByRole("button", { name: "系统设置", exact: true }).click();
-  await page.getByRole("button", { name: "AI", exact: true }).click();
+  await page.getByRole("button", { name: "算法", exact: true }).click();
   await page.getByLabel("模型名称").fill("mobile-fixture");
   await page.getByLabel("兼容 API Base URL").fill("http://127.0.0.1:18743/v1");
   await page.getByRole("button", { name: "保存并测试样例" }).click();

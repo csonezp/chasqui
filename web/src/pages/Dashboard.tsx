@@ -542,7 +542,7 @@ export default function Dashboard({
   const queryPath = compareRunId
     ? `/dashboard?range=${range}&compare_run_id=${encodeURIComponent(compareRunId)}`
     : `/dashboard?range=${range}`;
-  const dashboard = useData<DashboardOverview>(queryPath, 8000);
+  const dashboard = useData<DashboardOverview>(queryPath, 5000);
 
   const data = dashboard.data;
   const activeProbe = probes?.find((p) => p.provider === boot?.provider);
@@ -558,19 +558,21 @@ export default function Dashboard({
   }
 
   if (!hasActivities) {
+    const isPureLocal =
+      boot?.collaboration_mode === "local_only" || boot?.provider === "local_algo";
     const steps = [
       {
         num: "01",
-        title: "选择评分引擎（支持离线算法）",
-        desc: activeProbe?.tested
-          ? `${PROVIDER_META[boot!.provider].label} 已通过样例校验，随时可用`
-          : boot?.provider === "local_algo"
-            ? "已选中零成本本地专业算法引擎，无需 API Key 即可开跑"
-            : "支持本地专业算法（离线零成本）、本地 CLI 或标准 LLM API",
-        done: Boolean(activeProbe?.tested || boot?.provider === "local_algo"),
-        actionLabel: "配置评分引擎",
+        title: "确认评分算法与 AI 辅助（开箱即用）",
+        desc: isPureLocal
+          ? "已启用纯本地运动生理算法引擎，零凭据、零延迟即可全链路运行"
+          : activeProbe?.tested
+            ? `本地算法主引擎已就绪；辅助 AI（${PROVIDER_META[boot!.provider].label}）已通过样例校验`
+            : "本地算法主引擎开箱即用，可按需配置本地 CLI 或 LLM API 用于异步评价与打分修正",
+        done: Boolean(isPureLocal || activeProbe?.tested),
+        actionLabel: "配置算法与 AI",
         icon: <CpuIcon size={18} />,
-        onClick: () => onNavigateSettings("AI"),
+        onClick: () => onNavigateSettings("算法"),
       },
       {
         num: "02",
@@ -621,10 +623,10 @@ export default function Dashboard({
                 <button
                   type="button"
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-sm font-medium text-white transition hover:bg-white/15"
-                  onClick={() => onNavigateSettings("AI")}
+                  onClick={() => onNavigateSettings("算法")}
                 >
                   <CpuIcon size={15} />
-                  查看评分引擎设置
+                  查看算法与 AI 设置
                 </button>
               </div>
             </div>
@@ -1172,20 +1174,31 @@ export default function Dashboard({
                   </div>
 
                   <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                    {item.single_ability_score != null ? (
-                      <div className="flex items-center gap-1.5 font-mono tabular-nums">
-                        <StatusPill tone={item.run_subtype === "trail_run" ? "trail" : "road"}>
-                          能力 {item.single_ability_score.toFixed(1)}
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
+                      {(item.status === "ai_evaluating" || item.status === "ai_failed") && (
+                        <StatusPill
+                          tone={statusTone(item.status)}
+                          dot
+                          pulse={item.status === "ai_evaluating"}
+                        >
+                          {STATES[item.status] ?? item.status}
                         </StatusPill>
-                        <StatusPill tone="success">
-                          执行 {item.single_quality_score?.toFixed(1) ?? "—"}
+                      )}
+                      {item.single_ability_score != null ? (
+                        <>
+                          <StatusPill tone={item.run_subtype === "trail_run" ? "trail" : "road"}>
+                            能力 {item.single_ability_score.toFixed(1)}
+                          </StatusPill>
+                          <StatusPill tone="success">
+                            执行 {item.single_quality_score?.toFixed(1) ?? "—"}
+                          </StatusPill>
+                        </>
+                      ) : item.status !== "ai_evaluating" && item.status !== "ai_failed" ? (
+                        <StatusPill tone={statusTone(item.status)} dot>
+                          {STATES[item.status] ?? item.status}
                         </StatusPill>
-                      </div>
-                    ) : (
-                      <StatusPill tone={statusTone(item.status)} dot>
-                        {STATES[item.status] ?? item.status}
-                      </StatusPill>
-                    )}
+                      ) : null}
+                    </div>
                     <ChevronRightIcon
                       size={16}
                       className="sm:hidden text-slate-300 group-hover:text-coral transition"

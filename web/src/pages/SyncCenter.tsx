@@ -4,13 +4,13 @@ import {
   type Boot,
   CARD_TYPE_LABELS,
   type Command,
+  formatActiveEngineLabel,
   formatBytes,
   formatCountdown,
   formatDateTime,
   formatTimeOnly,
   type NotificationItem,
   prefix,
-  PROVIDER_META,
   type Settings,
   STATES,
   type Task,
@@ -223,7 +223,7 @@ export default function SyncCenter({
     return true;
   });
 
-  const activeProviderLabel = boot?.provider ? PROVIDER_META[boot.provider].label : "—";
+  const activeProviderLabel = formatActiveEngineLabel(boot);
   const runningTasksCount = (tasks.data ?? []).filter((t) => ACTIVE_TASK_STATES.has(t.status)).length;
   const issueTasksCount = (tasks.data ?? []).filter((t) => RESUMABLE_TASK_STATES.has(t.status)).length;
   const liveBannerTask = (tasks.data ?? []).find(
@@ -1137,7 +1137,7 @@ export default function SyncCenter({
           </div>
 
           <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-ink-muted leading-relaxed">
-            启动后自动冻结当前引擎（<strong className="text-ink">{activeProviderLabel}</strong>）、档案、Prompt 与活动时间顺序；若中途单条评分失败将立即停在断点，绝不跳过污染后续总分。
+            全量与区间重评始终严格<strong className="text-ink">串行逐条推进</strong>（等上一条产出结果后再处理下一条，避免并发污染长期因果曲线）；启动后自动冻结当前模式（<strong className="text-ink">{activeProviderLabel}</strong>）、档案与活动顺序，中途单条失败将停在断点。日常增量同步与单条重评则优先由本地算法即时出分，再异步进行 AI 评价与修正。
           </div>
 
           {/* Granularity radio cards */}
@@ -1237,10 +1237,10 @@ export default function SyncCenter({
                 type="button"
                 className="btn-secondary"
                 onClick={() =>
-                  queueTask("/replays/retry-pending", undefined, "待评分补偿任务已提交")
+                  queueTask("/replays/retry-pending", undefined, "待评分 / AI 失败补偿任务已提交")
                 }
               >
-                补偿失败项（pending_ai）
+                补偿待评分 / AI 失败项
               </button>
             </div>
 

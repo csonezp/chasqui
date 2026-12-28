@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-export type SettingsTabId = "档案" | "AI" | "飞书" | "系统";
+export type SettingsTabId = "档案" | "算法" | "飞书" | "系统";
 
 export type RouteState =
   | { page: "能力总览"; hash: "#/" }
@@ -26,14 +26,16 @@ export interface ChasquiHistoryState {
 
 const SETTINGS_SLUG_TO_TAB: Record<string, SettingsTabId> = {
   profile: "档案",
-  ai: "AI",
+  algorithm: "算法",
+  algo: "算法",
+  ai: "算法",
   feishu: "飞书",
   system: "系统",
 };
 
 const SETTINGS_TAB_TO_HASH: Record<SettingsTabId, string> = {
   档案: "#/settings",
-  AI: "#/settings/ai",
+  算法: "#/settings/algorithm",
   飞书: "#/settings/feishu",
   系统: "#/settings/system",
 };

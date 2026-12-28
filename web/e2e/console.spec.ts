@@ -43,14 +43,17 @@ test("本机控制台：冷启动首页引导、保存档案、刷新、空状�
   await page.reload();
   await expect(page.getByLabel("最大心率", { exact: true })).toHaveValue("184");
 
-  await page.getByRole("button", { name: "AI", exact: true }).click();
-  await expect(page.getByLabel("全局生效 Provider").locator("option")).toHaveCount(5);
+  await page.getByRole("button", { name: "算法", exact: true }).click();
+  await expect(page.getByLabel("辅助 AI Provider").locator("option")).toHaveCount(4);
   await expect(page.getByLabel("周期报告专用 Provider")).toBeVisible();
-  const anchoredRadio = page.getByRole("radio", { name: /本地算法基线协同/ });
+  const anchoredRadio = page.getByRole("radio", { name: /本地算法为主 \+ AI 修正评价/ });
   const scoreOnlyRadio = page.getByRole("radio", { name: /纯本地打分 \+ AI 评语/ });
+  const localOnlyRadio = page.getByRole("radio", { name: /纯本地算法/ });
   await expect(anchoredRadio).toBeChecked();
   await scoreOnlyRadio.click();
   await expect(scoreOnlyRadio).toBeChecked();
+  await localOnlyRadio.click();
+  await expect(localOnlyRadio).toBeChecked();
   await anchoredRadio.click();
   await expect(anchoredRadio).toBeChecked();
 
@@ -104,7 +107,7 @@ test("Phase 2 全链路：导入 FIT、能力总览 ECharts（0 CSP 报错）、
   // 1. Configure mock HTTP model & test sample
   await page.goto("/");
   await nav.getByRole("button", { name: "系统设置", exact: true }).click();
-  await page.getByRole("button", { name: "AI", exact: true }).click();
+  await page.getByRole("button", { name: "算法", exact: true }).click();
   await page.getByLabel("模型名称").fill("browser-fixture");
   await page.getByLabel("兼容 API Base URL").fill("http://127.0.0.1:18743/v1");
   await page.getByRole("button", { name: "保存并测试样例" }).click();

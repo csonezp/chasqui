@@ -122,7 +122,7 @@ export default function Activities({
     filters.offset,
   ]);
 
-  const result = usePagedData<ActivitySummary[]>(queryPath, 5000);
+  const result = usePagedData<ActivitySummary[]>(queryPath, 3000);
   const rows = result.data?.data ?? [];
   const totalCount = result.data?.totalCount ?? rows.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
@@ -362,7 +362,7 @@ export default function Activities({
               onChange={(e) => patchFilters({ status: e.target.value })}
             >
               <option value="">全部状态</option>
-              {["ready", "pending_ai", "conflict", "ignored_short"].map((key) => (
+              {["ready", "ai_evaluating", "ai_failed", "pending_ai", "conflict", "ignored_short"].map((key) => (
                 <option key={key} value={key}>
                   {STATES[key]}
                 </option>
@@ -553,6 +553,15 @@ export default function Activities({
                           <span className="rounded-md bg-trail-soft border border-trail-border/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-trail tabular-nums">
                             ITRA 估算 {row.itra_realized_score}
                           </span>
+                        )}
+                        {(row.status === "ai_evaluating" || row.status === "ai_failed") && (
+                          <StatusPill
+                            tone={statusTone(row.status)}
+                            dot
+                            pulse={row.status === "ai_evaluating"}
+                          >
+                            {STATES[row.status] ?? row.status}
+                          </StatusPill>
                         )}
                         <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
                           {formatDateTime(row.start_time_local)}
@@ -782,7 +791,11 @@ export default function Activities({
                               处理冲突
                             </button>
                           ) : (
-                            <StatusPill tone={statusTone(row.status)} dot>
+                            <StatusPill
+                              tone={statusTone(row.status)}
+                              dot
+                              pulse={row.status === "ai_evaluating"}
+                            >
                               {STATES[row.status] ?? row.status}
                             </StatusPill>
                           )}
@@ -895,7 +908,7 @@ export default function Activities({
                 onChange={(e) => patchFilters({ status: e.target.value })}
               >
                 <option value="">全部状态</option>
-                {["ready", "pending_ai", "conflict", "ignored_short"].map((key) => (
+                {["ready", "ai_evaluating", "ai_failed", "pending_ai", "conflict", "ignored_short"].map((key) => (
                   <option key={key} value={key}>
                     {STATES[key]}
                   </option>

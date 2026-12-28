@@ -88,6 +88,8 @@ class Store:
         defaults = SECTIONS[section]().model_dump(mode="json")
         saved = self.get(section)
         values = merge(defaults, saved) if isinstance(saved, dict) else defaults
+        if section == "ai" and values.get("collaboration_mode") == "pure_ai":
+            values["collaboration_mode"] = "local_only"
         if public:
             for obj, key in self.secret_fields(section, values):
                 obj[key] = MASK if obj.get(key) else ""

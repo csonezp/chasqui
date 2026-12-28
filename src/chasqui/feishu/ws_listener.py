@@ -56,7 +56,7 @@ class Listener:
             elif command not in {"帮助", "help"}:
                 active = conn.execute(
                     """SELECT 1 FROM background_tasks
-                       WHERE task_type NOT IN ('weekly_report','monthly_report','retry_report')
+                       WHERE task_type NOT IN ('weekly_report','monthly_report','retry_report','ai_refine')
                          AND status IN ('running','queued','paused','interrupted') LIMIT 1"""
                 ).fetchone()
                 elapsed = time.time() - self.store.get("feishu_last_sync", 0)
@@ -84,7 +84,7 @@ class Listener:
             enqueue_card(
                 conn, "reply:" + message_id, "reply", "app_bot", {"message_id": message_id, "text": reply}
             )
-        self.manager.wake.set()
+        self.manager._wake_all()
 
     def _format_status(self, conn) -> str:
         snap = conn.execute(
