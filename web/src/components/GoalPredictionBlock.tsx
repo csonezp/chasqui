@@ -1,28 +1,23 @@
 import { type GoalPrediction } from "../api";
-import { ProgressBar, StatusPill, type Tone } from "./UiPrimitives";
+import { ProgressBar, type Tone } from "./UiPrimitives";
 
-function targetTone(status: GoalPrediction["target_status"]): Tone {
-  switch (status) {
-    case "achievable":
-    case "on_track":
-      return "success";
-    case "stretch":
-      return "info";
-    case "challenging":
-      return "warning";
-    case "ambitious":
-      return "danger";
-    default:
-      return "neutral";
-  }
-}
+const TARGET_BADGE_STYLES: Record<
+  NonNullable<GoalPrediction["target_status"]>,
+  string
+> = {
+  achievable: "bg-emerald-50/70 text-emerald-700 border-emerald-200/70",
+  on_track: "bg-teal-50/70 text-teal-700 border-teal-200/70",
+  stretch: "bg-sky-50/75 text-sky-700 border-sky-200/75",
+  challenging: "bg-amber-50/75 text-amber-700 border-amber-200/75",
+  ambitious: "bg-rose-50/75 text-rose-700 border-rose-200/75",
+};
 
 function readinessTone(level: GoalPrediction["readiness_level"]): Tone {
   switch (level) {
     case "high":
-      return "success";
+      return "trail";
     case "moderate":
-      return "info";
+      return "road";
     default:
       return "warning";
   }
@@ -43,23 +38,36 @@ export function GoalPredictionBlock({
   const hasTarget = trimmedTarget.length > 0;
   const isTrail = prediction?.type === "trail";
   const hasItra = Boolean(isTrail && prediction?.expected_itra_score != null);
+  const statusStyle = prediction?.target_status
+    ? TARGET_BADGE_STYLES[prediction.target_status]
+    : "bg-slate-100/80 text-slate-600 border-slate-200/80";
+
+  if (!prediction && !hasTarget) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-200/90 bg-white/80 px-3 py-2 text-[11px] text-ink-subtle">
+        {!hasAbility
+          ? "完成首次跑步评分后，系统将按当前能力实时测算完赛预估。"
+          : "填写有效赛事距离（≥ 1 km）后自动实时测算完赛区间与准备度。"}
+      </div>
+    );
+  }
 
   return (
-    <div className={compact ? "space-y-2" : "space-y-2.5"}>
-      {/* 1. Primary Hero: Race Target & Feasibility Verdict */}
+    <div
+      className={`rounded-xl border border-slate-200/80 bg-white ${
+        compact ? "p-2.5 space-y-2" : "p-3.5 space-y-2.5"
+      }`}
+    >
+      {/* 1. Primary Hero: Race Target on clean white surface + soft semantic verdict tag */}
       {hasTarget && (
-        <div
-          className={`rounded-xl border border-coral-border bg-coral-soft ${
-            compact ? "px-3 py-2" : "px-3.5 py-2.5"
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
+        <div>
+          <div className="flex flex-wrap items-start justify-between gap-x-2.5 gap-y-1">
             <div className="min-w-0">
-              <span className="block text-[11px] font-semibold text-coral">
+              <span className="block text-[11px] font-medium text-ink-subtle">
                 目标成绩
               </span>
               <span
-                className={`block font-mono font-extrabold tracking-tight tabular-nums text-ink leading-tight break-all ${
+                className={`mt-0.5 block font-mono font-extrabold tracking-tight tabular-nums text-ink leading-tight break-all ${
                   compact ? "text-lg" : "text-xl"
                 }`}
               >
@@ -67,49 +75,47 @@ export function GoalPredictionBlock({
               </span>
             </div>
             {prediction?.target_status_label_zh && (
-              <StatusPill
-                tone={targetTone(prediction.target_status)}
-                className="shrink-0"
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${statusStyle}`}
               >
                 {prediction.target_status_label_zh}
-              </StatusPill>
+              </span>
             )}
           </div>
           {prediction?.target_gap_label_zh && (
-            <p className="mt-1 text-xs font-semibold text-ink-muted">
+            <p className="mt-1 text-xs text-ink-muted">
               {prediction.target_gap_label_zh}
             </p>
           )}
         </div>
       )}
 
-      {/* 2. Supporting Live Prediction + Readiness (or cold-start fallback) */}
+      {/* 2. Live Prediction + Readiness (or cold-start hint below target) */}
       {!prediction ? (
-        <div className="rounded-lg border border-dashed border-slate-200/90 bg-white/70 px-3 py-2 text-[11px] text-ink-subtle">
+        <div className="border-t border-slate-100 pt-2 text-[11px] text-ink-subtle">
           {!hasAbility
             ? "完成首次跑步评分后，系统将按当前能力实时测算完赛预估。"
             : "填写有效赛事距离（≥ 1 km）后自动实时测算完赛区间与准备度。"}
         </div>
       ) : (
-        <div
-          className={`rounded-xl border border-slate-200/80 bg-white/95 ${
-            compact ? "p-2.5 space-y-2" : "p-3 space-y-2.5"
-          }`}
-        >
-          {/* Live Predicted Finish Range + Pace (+ ITRA for trail) */}
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1.5">
+        <>
+          <div
+            className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1.5 ${
+              hasTarget ? "border-t border-slate-100 pt-2.5" : ""
+            }`}
+          >
             <div className="min-w-0">
               <span className="block text-[11px] font-medium text-ink-subtle">
                 当前能力实时预估
               </span>
               <span
-                className={`font-mono font-bold tabular-nums text-ink ${
+                className={`font-mono tabular-nums text-ink ${
                   hasTarget
                     ? compact
-                      ? "text-sm"
-                      : "text-[15px]"
+                      ? "text-sm font-bold"
+                      : "text-[15px] font-bold"
                     : compact
-                      ? "text-base"
+                      ? "text-base font-extrabold"
                       : "text-lg font-extrabold"
                 }`}
               >
@@ -152,7 +158,7 @@ export function GoalPredictionBlock({
               {prediction.readiness_note}
             </p>
           </div>
-        </div>
+        </>
       )}
     </div>
   );
