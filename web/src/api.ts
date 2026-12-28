@@ -991,6 +991,7 @@ export const STATES: Record<string, string> = {
   pending_ai: "待评分",
   ai_evaluating: "AI 评价中",
   ai_failed: "AI 评价失败",
+  review_missing: "本地定稿 · 缺 AI 评语",
   ready: "已就绪",
   stats_ready: "统计就绪",
   interpretation_failed: "解读失败",

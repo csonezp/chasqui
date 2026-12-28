@@ -34,6 +34,10 @@ class NeedsAI(PublicError):
     pass
 
 
+class LocalOnlyNow(NeedsAI):
+    pass
+
+
 def load_history(rows):
     acute = chronic = daily = 0
     previous = None
@@ -298,7 +302,7 @@ class Engine:
             json_extract(m.metrics_json,'$.aerobic_decoupling_pct') aerobic_decoupling_pct,
             json_extract(m.metrics_json,'$.best_mmp_vdot') best_mmp_vdot,
             json_extract(m.metrics_json,'$.mmp_gap_speed_m_s') mmp_gap_speed_m_s,
-            e.output_json previous_output FROM activities a JOIN activity_metrics m USING(activity_id)
+            e.scoring_run_id current_run_id, e.output_json previous_output FROM activities a JOIN activity_metrics m USING(activity_id)
             LEFT JOIN activity_evaluations e ON e.activity_id=a.activity_id AND e.is_current=1
             WHERE m.is_current=1 AND a.status NOT IN ('ignored_short','conflict','error') ORDER BY {ORDER}""")
         frozen = []
@@ -317,6 +321,7 @@ class Engine:
                     "elevation_gain_m",
                     "elevation_loss_m",
                     "calibration_version",
+                    "current_run_id",
                     "raw_fit_path",
                     "summary_json",
                     "training_load",
@@ -347,10 +352,14 @@ class Engine:
         async_ai_target=None,
         override_provider=None,
         override_collab_mode=None,
+        baseline_config=None,
     ):
         eff_mode = override_collab_mode or effective_scoring_mode(ai)
         local_model = (ai["providers"].get("local_algo") or {}).get("model") or "balanced_v1"
         itra_score_model = ai.get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL
+        if baseline_config:
+            local_model = baseline_config.get("local_algo_model", local_model)
+            itra_score_model = baseline_config.get("itra_score_model", itra_score_model)
         itra_version = {"legacy": "itra_v1", "wr_v2": "itra_v2"}.get(itra_score_model, itra_score_model)
         if force_local or eff_mode == "local_only":
             provider = "local_algo"
@@ -371,7 +380,15 @@ class Engine:
             "prompt": ai["prompt"],
             "recalibrate": params.get("recalibrate_fit", False),
             "prompt_hash": digest(
-                [BASE_PROMPT, ai["prompt"], ai["coach"], collab_mode, local_model, DEFAULT_PHYSIOLOGY_VARIANT, itra_version]
+                [
+                    BASE_PROMPT,
+                    ai["prompt"],
+                    ai["coach"],
+                    collab_mode,
+                    local_model,
+                    DEFAULT_PHYSIOLOGY_VARIANT,
+                    itra_version,
+                ]
             ),
             "version": CALIBRATION_VERSION,
             "window_size": params.get("window_size", 5),
@@ -381,27 +398,88 @@ class Engine:
         return config
 
     def freeze(self, ctx, mode, ids, params):
-        old = self.store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (ctx.task_id,))
-        if old["scoring_run_id"]:
+        old = self.store.one(
+            """SELECT r.* FROM background_tasks t JOIN scoring_runs r USING(scoring_run_id)
+                               WHERE t.task_id=?""",
+            (ctx.task_id,),
+        )
+        refine = mode == "ai_refine"
+        # Prior releases stored no frozen history for refinements and published each item separately.
+        # Already published items no longer match their base; finish only the still-current ones.
+        if old and not (
+            refine and old["frozen_inputs_json"] == "[]" and old["frozen_activity_ids_json"] != "[]"
+        ):
             return old["scoring_run_id"]
         frozen = self._load_history_rows()
         wanted = set(ids or [])
+        selected = [row["activity_id"] for row in frozen if ids is None or row["activity_id"] in wanted]
         ai, profile = self.store.settings("ai"), self.store.settings("profile")
         eff_mode = effective_scoring_mode(ai)
-        will_async_ai = mode not in SERIAL_REPLAY_MODES and eff_mode in {"algo_anchored", "algo_score_ai_review"}
-        async_ai_target = (
-            {"provider": ai["active"], "collaboration_mode": eff_mode} if will_async_ai else None
-        )
-        config = self._build_config(
-            ai,
-            profile,
-            params,
-            force_local=(eff_mode == "local_only" or will_async_ai),
-            async_ai_target=async_ai_target,
-        )
+        if refine:
+            bases = params["base_run_ids"]
+            selected = [
+                r["activity_id"]
+                for r in frozen
+                if r["activity_id"] in wanted and r["current_run_id"] == bases.get(r["activity_id"])
+            ]
+            if not selected:
+                return None
+            parent = self.store.one(
+                "SELECT frozen_config_json FROM scoring_runs WHERE scoring_run_id=?", (bases[selected[0]],)
+            )
+            parent_config = json.loads(parent["frozen_config_json"])
+            parent_profile = parent_config.get("profile") or profile
+            profile = {
+                **parent_profile,
+                "share_profile": parent_profile["share_profile"] and profile["share_profile"],
+            }
+            collab = params.get("collaboration_mode") or eff_mode
+            # A pre-upgrade numeric job can be behind already-final successors. Only attach
+            # text to those old base versions; numeric historical edits use the suffix replay.
+            covered = set(selected)
+            start = next(i for i, row in enumerate(frozen) if row["activity_id"] == selected[0])
+            if any(row["previous_output"] and row["activity_id"] not in covered for row in frozen[start:]):
+                collab = "algo_score_ai_review"
+            config = self._build_config(
+                ai,
+                profile,
+                params,
+                override_provider=params.get("provider"),
+                override_collab_mode=collab,
+                baseline_config=parent_config,
+            )
+            config.update(base_run_ids=bases, source_mode=params.get("source_mode", "single"))
+        else:
+            # Numerical changes invalidate the subsequent published trajectory. Rebuild that suffix
+            # atomically without recalibrating or re-notifying the additional activities.
+            affected = []
+            if ids is not None and selected:
+                after_first = False
+                for row in frozen:
+                    aid = row["activity_id"]
+                    after_first = after_first or aid in wanted
+                    if after_first and aid not in wanted and row["previous_output"]:
+                        affected.append(aid)
+                if affected:
+                    covered = wanted.union(affected)
+                    selected = [row["activity_id"] for row in frozen if row["activity_id"] in covered]
+            will_async = mode not in SERIAL_REPLAY_MODES and not affected and eff_mode != "local_only"
+            target = {"provider": ai["active"], "collaboration_mode": eff_mode} if will_async else None
+            config = self._build_config(
+                ai,
+                profile,
+                params,
+                force_local=(eff_mode == "local_only" or will_async),
+                async_ai_target=target,
+            )
+            if affected:
+                config["cascade_ids"] = affected
         if frozen and frozen[-1]["previous_output"]:
             config["previous_latest"] = frozen[-1]["previous_output"]["overall_scores_update"]
-        selected = [row["activity_id"] for row in frozen if ids is None or row["activity_id"] in wanted]
+        granularity = params.get("granularity", "per_item")
+        if config["collaboration_mode"] == "algo_anchored":
+            # The next numeric anchor depends on the previous actual AI-adjusted output.
+            granularity = "per_item"
         run_id = uuid4().hex
         with self.store.write() as conn:
             conn.execute(
@@ -410,7 +488,7 @@ class Engine:
                 (
                     run_id,
                     mode,
-                    params.get("granularity", "per_item"),
+                    granularity,
                     dump(selected),
                     dump(config),
                     dump(frozen),
@@ -490,12 +568,36 @@ class Engine:
         hint = ""
         provider = config["provider_config"]
         if config["provider"] == "local_algo":
-            provider = {**provider, "itra_score_model": config.get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL}
-        for attempt in range(provider["retries"] + 1):
+            provider = {
+                **provider,
+                "itra_score_model": config.get("itra_score_model") or DEFAULT_ITRA_SCORE_MODEL,
+            }
+        external = config["provider"] != "local_algo"
+        call_key = f"{run_id}:{mode}:{activity_ids[0]}"
+        used = 0
+        if external:
+            checkpoint = self.store.one(
+                "SELECT cursor_json FROM background_tasks WHERE task_id=?", (ctx.task_id,)
+            )
+            budget = json.loads(checkpoint["cursor_json"]).get("ai_attempt", {})
+            if budget.get("key") == call_key:
+                used = budget["used"]
+        for attempt in range(used, provider["retries"] + 1):
             ctx.check()
+            if external:
+                if effective_scoring_mode(self.store.settings("ai")) == "local_only":
+                    raise LocalOnlyNow("已切换为纯本地算法")
+                # Reserve before dispatch. A process restart cannot replenish the automatic budget.
+                with self.store.write() as conn:
+                    conn.execute(
+                        """UPDATE background_tasks SET cursor_json=json_set(cursor_json,'$.ai_attempt',json(?))
+                                    WHERE task_id=?""",
+                        (dump({"key": call_key, "used": attempt + 1}), ctx.task_id),
+                    )
             started = time.monotonic()
-            context = call_context(mode, task_id=ctx.task_id, scoring_run_id=run_id,
-                                   activity_ids=activity_ids, attempt=attempt + 1)
+            context = call_context(
+                mode, task_id=ctx.task_id, scoring_run_id=run_id, activity_ids=activity_ids, attempt=attempt + 1
+            )
             prompt_json = dump(
                 {
                     "coach": config["coach"],
@@ -515,22 +617,37 @@ class Engine:
                         schema,
                         context=context,
                     )
+                if external and effective_scoring_mode(self.store.settings("ai")) == "local_only":
+                    raise LocalOnlyNow("已切换为纯本地算法")
                 checked = validate(result)
-                self.store.files.ai_audit(config["provider"], "valid", time.monotonic() - started, attempt + 1,
-                                          context=context)
+                self.store.files.ai_audit(
+                    config["provider"], "valid", time.monotonic() - started, attempt + 1, context=context
+                )
                 return checked
+            except LocalOnlyNow:
+                raise
             except (ValueError, ValidationError) as exc:
                 hint = (
                     "检查 JSON 字段：" + ", ".join(".".join(map(str, err["loc"])) for err in exc.errors()[:8])
                     if isinstance(exc, ValidationError)
                     else f"请修正评分护栏校验错误：{exc}"
                 )
-                self.store.files.ai_audit(config["provider"], "invalid_output", time.monotonic() - started,
-                                          attempt + 1, context=context, detail=hint)
+                self.store.files.ai_audit(
+                    config["provider"],
+                    "invalid_output",
+                    time.monotonic() - started,
+                    attempt + 1,
+                    context=context,
+                    detail=hint,
+                )
             except Exception as exc:
                 self.store.files.ai_audit(
-                    config["provider"], "provider_error", time.monotonic() - started, attempt + 1,
-                    context=context, detail=type(exc).__name__,
+                    config["provider"],
+                    "provider_error",
+                    time.monotonic() - started,
+                    attempt + 1,
+                    context=context,
+                    detail=type(exc).__name__,
                 )
                 hint = "请按指定 Schema 返回完整 JSON"
             if attempt < provider["retries"]:
@@ -552,13 +669,14 @@ class Engine:
                     "reference_weight": "very_low", "scoring_weight": 0, "user_confirmed": False}
         return None
 
-    def _prepare_chunk_inputs(self, run_id, chunk, history, positions, loads, config, review_only):
+    def _prepare_chunk_inputs(self, run_id, chunk, history, positions, loads, config, review_only, locked=None):
         inputs = []
         for identity in chunk:
             pos = positions[identity]
             item = history[pos]
-            metrics = self.metrics(run_id, item, config)
-            if config["recalibrate"]:
+            item_config = {**config, "recalibrate": False} if identity in config.get("cascade_ids", ()) else config
+            metrics = self.metrics(run_id, item, item_config)
+            if item_config["recalibrate"]:
                 item["training_load"] = metrics["training_load"]
                 item["hr_reserve_pct"] = metrics.get("hr_reserve_pct")
                 item["best_mmp_vdot"] = metrics.get("best_mmp_vdot")
@@ -786,8 +904,11 @@ class Engine:
                 base_pkt = {**pkt}
                 if pkt.get("carry_from") and carried_prior is not None:
                     base_pkt["prior"] = carried_prior
-                base_res = score_local(dump({"data": base_pkt}), local_cfg, SingleEvaluationOutput)
-                base_dict = base_res.model_dump(by_alias=True)
+                if locked is not None:
+                    base_dict = locked[pkt["activity_id"]]
+                else:
+                    base_res = score_local(dump({"data": base_pkt}), local_cfg, SingleEvaluationOutput)
+                    base_dict = base_res.model_dump(by_alias=True)
                 algo_baselines[idx] = base_dict
                 carried_prior = base_dict["overall_scores_update"]
                 pkt["algo_baseline"] = _baseline_brief(
@@ -814,6 +935,7 @@ class Engine:
         batch_size,
         guard_weights,
         guard_trail_weights,
+        preserve_scores=False,
     ):
         def validate(output):
             if review_only:
@@ -827,6 +949,9 @@ class Engine:
                 for index, (_, review_obj) in enumerate(rev_pairs):
                     base_copy = json.loads(dump(algo_baselines[index]))
                     base_copy["ai_review"] = review_obj.model_dump()
+                    if preserve_scores:
+                        guarded.append(base_copy)
+                        continue
                     previous = (
                         guarded[-1]["overall_scores_update"]
                         if inputs[index].get("carry_from")
@@ -911,9 +1036,7 @@ class Engine:
                 "distance_m": row["calibrated_distance_m"],
                 "duration_s": row["moving_duration_s"],
                 "metrics": json.loads(metrics[0]),
-                "calibrated": any(
-                    step["applied"] for step in json.loads(row["calibration_log_json"])[:3]
-                ),
+                "calibrated": any(step["applied"] for step in json.loads(row["calibration_log_json"])[:3]),
             },
             identity,
         )
@@ -946,15 +1069,25 @@ class Engine:
 
     def score(self, ctx, mode, ids, params):
         run_id = self.freeze(ctx, mode, ids, params)
+        if run_id is None:
+            return {"deferred_ai": False}
         run = self.store.one("SELECT * FROM scoring_runs WHERE scoring_run_id=?", (run_id,))
         if run["status"] == "published":
             return {"deferred_ai": False}
         config = json.loads(run["frozen_config_json"])
         defer_ai = bool(config.get("async_ai_target"))
-        review_only = config["provider"] != "local_algo" and config.get("collaboration_mode") == "algo_score_ai_review"
+        review_only = (
+            config["provider"] != "local_algo" and config.get("collaboration_mode") == "algo_score_ai_review"
+        )
         selected = json.loads(run["frozen_activity_ids_json"])
         history = json.loads(run["frozen_inputs_json"])
         positions = {item["activity_id"]: idx for idx, item in enumerate(history)}
+        source_mode = config.get("source_mode", mode)
+        locked = (
+            {aid: history[positions[aid]]["previous_output"] for aid in selected}
+            if mode == "ai_refine" and review_only
+            else None
+        )
         staged = {
             row["activity_id"]: json.loads(row["output_json"])
             for row in self.store.rows(
@@ -972,7 +1105,11 @@ class Engine:
             ):
                 history[positions[row["activity_id"]]]["training_load"] = row["training_load"]
         loads = load_history(history)
-        batch_size = config["window_size"] if run["granularity"] == "window_batch" else 1
+        batch_size = (
+            config["window_size"]
+            if run["granularity"] == "window_batch" and config.get("collaboration_mode") != "algo_anchored"
+            else 1
+        )
         remaining = [identity for identity in selected if identity not in staged]
         ctx.event("scoring", f"已评分 {len(staged)}/{len(selected)}", len(staged), len(selected))
         collab_mode = config.get("collaboration_mode", "algo_anchored")
@@ -980,7 +1117,7 @@ class Engine:
             ctx.check()
             chunk = remaining[start : start + batch_size]
             inputs, algo_baselines, loads, guard_weights, guard_trail_weights = self._prepare_chunk_inputs(
-                run_id, chunk, history, positions, loads, config, review_only
+                run_id, chunk, history, positions, loads, config, review_only, locked
             )
             validate = self._build_validator(
                 chunk,
@@ -991,6 +1128,7 @@ class Engine:
                 batch_size,
                 guard_weights,
                 guard_trail_weights,
+                preserve_scores=locked is not None,
             )
 
             if review_only:
@@ -998,23 +1136,50 @@ class Engine:
             else:
                 target_schema = SingleEvaluationOutput if batch_size == 1 else WindowBatchEvaluationOutput
 
+            provider = config["provider"]
+            model = config["provider_config"]["model"]
+            scoring_ver = f"1.0+{collab_mode}"
             try:
+                if chunk[0] in params.get("legacy_exhausted_ids", ()):
+                    raise NeedsAI("旧版本已用尽自动重试次数")
                 results = self.ask(
                     config,
                     inputs[0] if batch_size == 1 else {"ordered_activities": inputs, "carry_forward": True},
                     target_schema,
                     validate,
                     ctx,
-                    mode=mode,
+                    mode=source_mode,
                     run_id=run_id,
                     activity_ids=chunk,
                     direct_local=defer_ai,
                 )
             except NeedsAI:
-                with self.store.write() as conn:
-                    conn.execute("UPDATE activities SET status='pending_ai' WHERE activity_id=?", (chunk[0],))
-                raise
-            scoring_ver = f"1.0+{collab_mode}" if collab_mode else "1.0"
+                if any(base is None for base in algo_baselines):
+                    raise
+                if source_mode == "manual_review":
+                    # A failed request for text must not supersede its existing published evaluation.
+                    with self.store.write() as conn:
+                        ctx.manager._restore_ai_status(conn, params, "review_missing", excluding=ctx.task_id)
+                    return {"deferred_ai": False, "missing_reviews": 1}
+                provider, model, scoring_ver = "local_algo", config["local_algo_model"], "1.0+local_algo"
+                results = []
+                for index, base in enumerate(algo_baselines):
+                    if locked is None:
+                        prior = (
+                            results[-1]["overall_scores_update"]
+                            if inputs[index].get("carry_from")
+                            else inputs[index]["prior"]
+                        )
+                        base = guard(
+                            base,
+                            prior,
+                            inputs[index]["trail_count_90d"],
+                            road_count=inputs[index]["road_count_90d"],
+                            road_weights=guard_weights,
+                            trail_weights=guard_trail_weights,
+                        )
+                    results.append(base)
+                ctx.event("local_final", "AI 评价未完成，使用本地分数继续评分", len(staged), len(selected))
             with self.store.write() as conn:
                 for identity, result in zip(chunk, results):
                     overall, scores = result["overall_scores_update"], result["single_scores"]
@@ -1023,8 +1188,8 @@ class Engine:
                         (
                             run_id,
                             identity,
-                            config["provider"],
-                            config["provider_config"]["model"],
+                            provider,
+                            model,
                             scoring_ver,
                             config["prompt_hash"],
                             scores["ability_score"],
@@ -1053,64 +1218,63 @@ class Engine:
             if start + batch_size < len(remaining) and config["provider_config"]["cooldown_s"] > 0:
                 ctx.sleep(config["provider_config"]["cooldown_s"])
         baseline = None
-        if selected and mode in {"full_sync", "zip"}:
+        if selected and source_mode in {"full_sync", "zip"}:
             last = staged[selected[-1]]["overall_scores_update"]
             has_road = any(entry["run_subtype"] != "trail_run" for entry in history)
             has_trail = any(entry["run_subtype"] == "trail_run" for entry in history)
             disc_profile = "dual" if (has_road and has_trail) else ("trail_only" if has_trail else "road_only")
-            baseline = self.ask(
-                config,
-                {
-                    "task": "历史初始化基线报告",
-                    "count": len(selected),
-                    "discipline_profile": disc_profile,
-                    "latest": scores_for_prompt(last),
-                    "from": history[positions[selected[0]]]["start_time_local"],
-                    "to": history[positions[selected[-1]]]["start_time_local"],
-                },
-                BaselineReportOutput,
-                lambda output: output.model_dump(),
-                ctx,
-                mode="baseline",
-                run_id=run_id,
-                activity_ids=selected,
-                direct_local=defer_ai,
-            )
+            packet = {
+                "task": "历史初始化基线报告",
+                "count": len(selected),
+                "discipline_profile": disc_profile,
+                "latest": scores_for_prompt(last),
+                "from": history[positions[selected[0]]]["start_time_local"],
+                "to": history[positions[selected[-1]]]["start_time_local"],
+            }
+            try:
+                baseline = self.ask(
+                    config,
+                    packet,
+                    BaselineReportOutput,
+                    lambda output: output.model_dump(),
+                    ctx,
+                    mode="baseline",
+                    run_id=run_id,
+                    activity_ids=selected,
+                    direct_local=defer_ai,
+                )
+            except NeedsAI:
+                if config["provider"] == "local_algo":
+                    raise
+                baseline = score_local(
+                    dump({"data": packet}), {"model": config["local_algo_model"]}, BaselineReportOutput
+                ).model_dump()
         ctx.check()
-        self.publish(
-            ctx,
-            run_id,
-            mode,
-            selected,
-            staged,
-            baseline,
-            params,
-            config.get("previous_latest"),
-            defer_ai=defer_ai,
-        )
-        if defer_ai and selected:
-            ai_target = config["async_ai_target"]
-            ctx.manager.submit(
-                "ai_refine",
-                {
-                    "activity_ids": selected,
-                    "base_run_ids": {aid: run_id for aid in selected},
-                    "base_baseline_run_id": run_id if baseline else None,
-                    "source_mode": mode,
-                    "provider": ai_target["provider"],
-                    "collaboration_mode": ai_target["collaboration_mode"],
-                    "granularity": params.get("granularity", "per_item"),
-                    "window_size": config.get("window_size", 5),
-                    "silent": params.get("silent", []),
-                    "previous_latest": config.get("previous_latest"),
-                },
-            )
-        return {"deferred_ai": bool(defer_ai and selected)}
+        missing_reviews = self.publish(ctx, run_id, source_mode, selected, staged, baseline, params, config)
+        return {"deferred_ai": bool(defer_ai and selected), "missing_reviews": missing_reviews}
 
-    def publish(self, ctx, run_id, mode, selected, staged, baseline, params, previous, *, defer_ai=False):
+    def publish(self, ctx, run_id, mode, selected, staged, baseline, params, config):
+        target = config.get("async_ai_target")
+        bases = config.get("base_run_ids", {})
+        previous = params.get("previous_latest", config.get("previous_latest"))
+        silent = set(params.get("silent", ())).union(config.get("cascade_ids", ()))
+        allow_ai = effective_scoring_mode(self.store.settings("ai")) != "local_only"
         channel = self.store.settings("feishu")["mode"]
-        target_status = "ai_evaluating" if defer_ai else "ready"
+        missing_reviews = 0
+        target_status = "ai_evaluating" if target else "ready"
         with self.store.write() as conn:
+            if bases:
+                # Do not overwrite a newer version when recovering an older staged task.
+                stale = [
+                    aid
+                    for aid in selected
+                    if not conn.execute(
+                        "SELECT 1 FROM activity_evaluations WHERE activity_id=? AND scoring_run_id=? AND is_current=1",
+                        (aid, bases[aid]),
+                    ).fetchone()
+                ]
+                if stale:
+                    raise PublicError("评分基线已被更新，请从新的已发布版本重新评分", 409)
             for table in ("activity_evaluations", "ability_snapshots"):
                 conn.execute(
                     f"""UPDATE {table} SET is_current=0 WHERE is_current=1 AND activity_id IN
@@ -1149,12 +1313,41 @@ class Engine:
                 "UPDATE scoring_runs SET status='published',published_at=?,baseline_json=? WHERE scoring_run_id=?",
                 (now(), dump(baseline) if baseline else None, run_id),
             )
-            if not defer_ai and mode in SERIAL_REPLAY_MODES:
+            if config["provider"] != "local_algo" and allow_ai:
+                missing_reviews = conn.execute(
+                    """UPDATE activities SET status='review_missing' WHERE activity_id IN
+                    (SELECT activity_id FROM activity_evaluations WHERE scoring_run_id=? AND ai_provider='local_algo')""",
+                    (run_id,),
+                ).rowcount
+            if target and selected:
+                ctx.manager.insert(
+                    conn,
+                    "ai_refine",
+                    {
+                        **target,
+                        "activity_ids": selected,
+                        "base_run_ids": dict.fromkeys(selected, run_id),
+                        "parent_task_id": ctx.task_id,
+                        "source_mode": mode,
+                        "previous_latest": previous,
+                        "base_baseline_run_id": run_id if baseline else None,
+                        "silent": sorted(silent),
+                        "granularity": params.get("granularity", "per_item"),
+                        "window_size": config["window_size"],
+                    },
+                    uuid4().hex,
+                )
+            if not target and mode in SERIAL_REPLAY_MODES:
                 self._cancel_superseded_ai_tasks(conn, selected)
-            if selected and not defer_ai:
+            if selected and not target:
                 latest = staged[selected[-1]]["overall_scores_update"]
                 disc_profile = self._discipline_profile(conn)
                 if mode in {"zip", "full_sync", "full_replay", "range_replay"}:
+                    if baseline and params.get("base_baseline_run_id"):
+                        conn.execute(
+                            "UPDATE scoring_runs SET baseline_json=NULL WHERE scoring_run_id=?",
+                            (params["base_baseline_run_id"],),
+                        )
                     kind = "backfill_summary" if mode in {"zip", "full_sync"} else "recalc_summary"
                     enqueue_card(
                         conn,
@@ -1170,304 +1363,18 @@ class Engine:
                             "previous": previous,
                         },
                     )
-                elif mode in {"incremental", "retry_pending"}:
+                elif mode in {"incremental", "retry_pending"} or params.get("notify_single"):
                     for identity in selected:
-                        if identity in params.get("silent", []):
+                        if identity in silent:
                             continue
                         self._enqueue_single_run_card(
-                            conn, identity, run_id, staged[identity], disc_profile, channel
+                            conn,
+                            identity,
+                            params.get("notification_base") or bases.get(identity, run_id),
+                            staged[identity],
+                            disc_profile,
+                            channel,
                         )
         if selected:
             persist_loads(self.store)
-
-    def refine_with_ai(self, ctx, params):
-        """Asynchronous AI commentary & score refinement pass running serially in background AI lane."""
-        old = self.store.one("SELECT scoring_run_id FROM background_tasks WHERE task_id=?", (ctx.task_id,))
-        if old["scoring_run_id"]:
-            run_id = old["scoring_run_id"]
-            run = self.store.one("SELECT * FROM scoring_runs WHERE scoring_run_id=?", (run_id,))
-            config = json.loads(run["frozen_config_json"])
-            selected = json.loads(run["frozen_activity_ids_json"])
-        else:
-            ai, profile = self.store.settings("ai"), self.store.settings("profile")
-            provider = params.get("provider") or ai["active"]
-            collab_mode = params.get("collaboration_mode") or effective_scoring_mode(ai)
-            requested = set(params.get("activity_ids") or [])
-            if collab_mode == "local_only" or provider == "local_algo":
-                if requested:
-                    with self.store.write() as conn:
-                        for aid in requested:
-                            conn.execute(
-                                """UPDATE activities SET status='ready'
-                                WHERE activity_id=? AND status IN ('ai_evaluating','ai_failed')
-                                AND EXISTS (SELECT 1 FROM activity_evaluations e WHERE e.activity_id=activities.activity_id AND e.is_current=1)""",
-                                (aid,),
-                            )
-                return "纯本地模式无需 AI 评价"
-            history_init = self._load_history_rows()
-            selected = [row["activity_id"] for row in history_init if row["activity_id"] in requested]
-            if not selected:
-                return "没有需要 AI 评价的活动"
-            config = self._build_config(
-                ai,
-                profile,
-                {**params, "recalibrate_fit": False},
-                force_local=False,
-                override_provider=provider,
-                override_collab_mode=collab_mode,
-            )
-            config["source_mode"] = params.get("source_mode") or "single"
-            config["base_run_ids"] = params.get("base_run_ids") or {}
-            config["base_baseline_run_id"] = params.get("base_baseline_run_id")
-            config["silent"] = list(params.get("silent") or [])
-            if "previous_latest" in params:
-                config["previous_latest"] = params["previous_latest"]
-            run_id = uuid4().hex
-            with self.store.write() as conn:
-                conn.execute(
-                    """INSERT INTO scoring_runs(scoring_run_id,run_mode,granularity,frozen_activity_ids_json,
-                    frozen_config_json,frozen_inputs_json,status,started_at) VALUES(?,?,?,?,?,?,'running',?)""",
-                    (
-                        run_id,
-                        "ai_refine",
-                        params.get("granularity", "per_item"),
-                        dump(selected),
-                        dump(config),
-                        "[]",
-                        now(),
-                    ),
-                )
-                conn.execute(
-                    "UPDATE background_tasks SET scoring_run_id=?,total_items=?,processed_items=0 WHERE task_id=?",
-                    (run_id, len(selected), ctx.task_id),
-                )
-            run = self.store.one("SELECT * FROM scoring_runs WHERE scoring_run_id=?", (run_id,))
-
-        completed = {
-            row["activity_id"]: json.loads(row["output_json"])
-            for row in self.store.rows(
-                "SELECT activity_id,output_json FROM activity_evaluations WHERE scoring_run_id=?", (run_id,)
-            )
-        }
-        base_run_ids = config.get("base_run_ids") or {}
-        remaining = [aid for aid in selected if aid not in completed]
-
-        def _is_still_current_base(aid):
-            expected = base_run_ids.get(aid)
-            if not expected:
-                return True
-            cur = self.store.one(
-                "SELECT scoring_run_id FROM activity_evaluations WHERE activity_id=? AND is_current=1",
-                (aid,),
-            )
-            return bool(cur and cur["scoring_run_id"] == expected)
-
-        remaining = [aid for aid in remaining if _is_still_current_base(aid)]
-        if remaining:
-            with self.store.write() as conn:
-                for aid in remaining:
-                    conn.execute(
-                        "UPDATE activities SET status='ai_evaluating' WHERE activity_id=? AND status IN ('ai_failed','ai_evaluating')",
-                        (aid,),
-                    )
-
-        collab_mode = config["collaboration_mode"]
-        review_only = collab_mode == "algo_score_ai_review"
-        batch_size = config["window_size"] if run["granularity"] == "window_batch" else 1
-        source_mode = config.get("source_mode") or "single"
-        silent = set(config.get("silent") or [])
-
-        ctx.event("ai_refine", f"AI 已评价 {len(completed)}/{len(selected)}", len(completed), len(selected))
-
-        for start in range(0, len(remaining), batch_size):
-            ctx.check()
-            raw_chunk = remaining[start : start + batch_size]
-            chunk = [aid for aid in raw_chunk if _is_still_current_base(aid)]
-            if not chunk:
-                continue
-
-            history = self._load_history_rows()
-            positions = {item["activity_id"]: idx for idx, item in enumerate(history)}
-            chunk = [aid for aid in chunk if aid in positions]
-            if not chunk:
-                continue
-            loads = load_history(history)
-            inputs, algo_baselines, loads, guard_weights, guard_trail_weights = self._prepare_chunk_inputs(
-                run_id, chunk, history, positions, loads, config, review_only
-            )
-            validate = self._build_validator(
-                chunk,
-                inputs,
-                algo_baselines,
-                collab_mode,
-                review_only,
-                batch_size,
-                guard_weights,
-                guard_trail_weights,
-            )
-            if review_only:
-                target_schema = ReviewOnlyOutput if batch_size == 1 else WindowBatchReviewOnlyOutput
-            else:
-                target_schema = SingleEvaluationOutput if batch_size == 1 else WindowBatchEvaluationOutput
-
-            try:
-                results = self.ask(
-                    config,
-                    inputs[0] if batch_size == 1 else {"ordered_activities": inputs, "carry_forward": True},
-                    target_schema,
-                    validate,
-                    ctx,
-                    mode=source_mode,
-                    run_id=run_id,
-                    activity_ids=chunk,
-                )
-            except NeedsAI:
-                with self.store.write() as conn:
-                    for pending_aid in remaining[start:]:
-                        expected = base_run_ids.get(pending_aid)
-                        if expected:
-                            cur = conn.execute(
-                                "SELECT scoring_run_id FROM activity_evaluations WHERE activity_id=? AND is_current=1",
-                                (pending_aid,),
-                            ).fetchone()
-                            if not cur or cur["scoring_run_id"] != expected:
-                                continue
-                        conn.execute(
-                            "UPDATE activities SET status='ai_failed' WHERE activity_id=? AND status='ai_evaluating'",
-                            (pending_aid,),
-                        )
-                raise NeedsAI(
-                    "AI 评价未通过：本地算法评分已保留；请检查 AI Provider 配置、配额或返回格式，本轮已保留断点"
-                ) from None
-
-            scoring_ver = f"1.0+{collab_mode}"
-            channel = self.store.settings("feishu")["mode"]
-            with self.store.write() as conn:
-                disc_profile = self._discipline_profile(conn)
-                published_any = False
-                for identity, result in zip(chunk, results):
-                    expected = base_run_ids.get(identity)
-                    if expected:
-                        cur = conn.execute(
-                            "SELECT scoring_run_id FROM activity_evaluations WHERE activity_id=? AND is_current=1",
-                            (identity,),
-                        ).fetchone()
-                        if not cur or cur["scoring_run_id"] != expected:
-                            continue
-                    overall, scores = result["overall_scores_update"], result["single_scores"]
-                    for table in ("activity_evaluations", "ability_snapshots"):
-                        conn.execute(
-                            f"UPDATE {table} SET is_current=0 WHERE is_current=1 AND activity_id=?",
-                            (identity,),
-                        )
-                    conn.execute(
-                        """INSERT INTO activity_evaluations VALUES(?,?,?,?,?,?,?,?,?,1,?)""",
-                        (
-                            run_id,
-                            identity,
-                            config["provider"],
-                            config["provider_config"]["model"],
-                            scoring_ver,
-                            config["prompt_hash"],
-                            scores["ability_score"],
-                            scores["quality_score"],
-                            dump(result),
-                            now(),
-                        ),
-                    )
-                    conn.execute(
-                        "INSERT INTO ability_snapshots VALUES(?,?,?,?,?,1)",
-                        (
-                            run_id,
-                            identity,
-                            overall["road_ability_score"],
-                            overall["trail_ability_score"],
-                            dump(overall),
-                        ),
-                    )
-                    conn.execute("UPDATE activities SET status='ready' WHERE activity_id=?", (identity,))
-                    completed[identity] = result
-                    published_any = True
-                    if source_mode in {"incremental", "retry_pending"} and identity not in silent:
-                        self._enqueue_single_run_card(
-                            conn, identity, run_id, result, disc_profile, channel
-                        )
-                if published_any:
-                    conn.execute(
-                        "UPDATE scoring_runs SET status='published',published_at=coalesce(published_at,?) WHERE scoring_run_id=?",
-                        (now(), run_id),
-                    )
-                conn.execute(
-                    "UPDATE background_tasks SET processed_items=?,checkpoint_activity_id=? WHERE task_id=?",
-                    (len(completed), chunk[-1], ctx.task_id),
-                )
-            ctx.event("ai_refine", f"AI 已评价 {len(completed)}/{len(selected)}", len(completed), len(selected))
-            if start + batch_size < len(remaining) and config["provider_config"]["cooldown_s"] > 0:
-                ctx.sleep(config["provider_config"]["cooldown_s"])
-
-        ctx.check()
-        baseline = None
-        if selected and source_mode in {"zip", "full_sync"} and completed and not run["baseline_json"]:
-            history_final = self._load_history_rows()
-            pos_final = {item["activity_id"]: idx for idx, item in enumerate(history_final)}
-            ordered_done = [aid for aid in selected if aid in completed and aid in pos_final]
-            if ordered_done:
-                last = completed[ordered_done[-1]]["overall_scores_update"]
-                has_road = any(entry["run_subtype"] != "trail_run" for entry in history_final)
-                has_trail = any(entry["run_subtype"] == "trail_run" for entry in history_final)
-                disc_profile = "dual" if (has_road and has_trail) else ("trail_only" if has_trail else "road_only")
-                baseline = self.ask(
-                    config,
-                    {
-                        "task": "历史初始化基线报告",
-                        "count": len(ordered_done),
-                        "discipline_profile": disc_profile,
-                        "latest": scores_for_prompt(last),
-                        "from": history_final[pos_final[ordered_done[0]]]["start_time_local"],
-                        "to": history_final[pos_final[ordered_done[-1]]]["start_time_local"],
-                    },
-                    BaselineReportOutput,
-                    lambda output: output.model_dump(),
-                    ctx,
-                    mode="baseline",
-                    run_id=run_id,
-                    activity_ids=selected,
-                )
-
-        channel = self.store.settings("feishu")["mode"]
-        with self.store.write() as conn:
-            if baseline:
-                conn.execute(
-                    "UPDATE scoring_runs SET status='published',published_at=?,baseline_json=? WHERE scoring_run_id=?",
-                    (now(), dump(baseline), run_id),
-                )
-                if config.get("base_baseline_run_id"):
-                    conn.execute(
-                        "UPDATE scoring_runs SET baseline_json=NULL WHERE scoring_run_id=?",
-                        (config["base_baseline_run_id"],),
-                    )
-                ordered_done = [aid for aid in selected if aid in completed]
-                latest = completed[ordered_done[-1]]["overall_scores_update"]
-                disc_profile = self._discipline_profile(conn)
-                enqueue_card(
-                    conn,
-                    f"backfill_summary:{ctx.task_id}",
-                    "backfill_summary",
-                    channel,
-                    {
-                        "title": "历史基线",
-                        "count": len(ordered_done),
-                        "discipline_profile": disc_profile,
-                        "overall": latest,
-                        "baseline": baseline,
-                        "previous": config.get("previous_latest"),
-                    },
-                )
-            elif completed:
-                conn.execute(
-                    "UPDATE scoring_runs SET status='published',published_at=coalesce(published_at,?) WHERE scoring_run_id=?",
-                    (now(), run_id),
-                )
-        if completed:
-            persist_loads(self.store)
-        return "AI 异步评价与修正已完成" if completed else "已被更新的评分版本覆盖，无需重复 AI 评价"
+        return missing_reviews

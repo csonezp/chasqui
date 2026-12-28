@@ -1175,7 +1175,7 @@ export default function Dashboard({
 
                   <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                     <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
-                      {(item.status === "ai_evaluating" || item.status === "ai_failed") && (
+                      {(item.status === "ai_evaluating" || item.status === "review_missing") && (
                         <StatusPill
                           tone={statusTone(item.status)}
                           dot
@@ -1193,7 +1193,7 @@ export default function Dashboard({
                             执行 {item.single_quality_score?.toFixed(1) ?? "—"}
                           </StatusPill>
                         </>
-                      ) : item.status !== "ai_evaluating" && item.status !== "ai_failed" ? (
+                      ) : item.status !== "ai_evaluating" && item.status !== "review_missing" ? (
                         <StatusPill tone={statusTone(item.status)} dot>
                           {STATES[item.status] ?? item.status}
                         </StatusPill>

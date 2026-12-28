@@ -86,6 +86,8 @@ export function statusTone(status: string): Tone {
     case "paused":
     case "interrupted":
     case "pending_ai":
+    case "review_missing":
+      return "warning";
     case "ai_failed":
     case "pending":
     case "uncertain":

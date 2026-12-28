@@ -85,17 +85,5 @@ class Scheduler:
             if first["status"] == "paused" and first["current_message"].startswith("评分未通过"):
                 self.manager.control(first["task_id"], "resume")
             return
-        paused_ai = self.store.one("""SELECT task_id,current_message FROM background_tasks
-            WHERE task_type='ai_refine' AND status='paused'
-              AND (current_message LIKE 'AI 评价未通过%' OR current_message LIKE '评分未通过%')
-            ORDER BY rowid LIMIT 1""")
-        if paused_ai:
-            self.manager.control(paused_ai["task_id"], "resume")
-            return
-        active_ai = self.store.one(
-            "SELECT 1 FROM background_tasks WHERE task_type='ai_refine' AND status IN ('queued','running') LIMIT 1"
-        )
-        if active_ai:
-            return
-        if self.store.one("SELECT 1 FROM activities WHERE status IN ('pending_ai','ai_failed') LIMIT 1"):
+        if self.store.one("SELECT 1 FROM activities WHERE status='pending_ai' LIMIT 1"):
             self.manager.submit("retry_pending")

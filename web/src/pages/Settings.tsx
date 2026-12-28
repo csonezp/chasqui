@@ -793,7 +793,7 @@ function SettingsForm({
               <div>
                 <h2 className="text-base font-bold text-ink">评分算法与 AI 辅助引擎</h2>
                 <p className="mt-0.5 text-xs text-ink-subtle">
-                  算法为主、AI 为辅：本地运动生理算法始终优先完成双五维评分与初版复盘；启用 AI 协同模式时，日常跑步将在后台异步线程完成 AI 评价与打分修正（全量重跑时严格串行推进）。
+                  算法为主、AI 为辅：本地运动生理算法始终优先完成双五维评分与初版复盘；启用 AI 协同模式时，AI 评价和重评会进入同一评分队列。
                 </p>
               </div>
               <StatusPill tone={effectiveCollabMode === "local_only" ? "success" : "coral"} dot>
@@ -811,7 +811,7 @@ function SettingsForm({
                 <div className="min-w-0 flex-1">
                   <h3 className="text-sm font-bold text-ink">算法与 AI 协同模式</h3>
                   <p className="mt-0.5 text-xs text-ink-subtle">
-                    前两种模式均采用「本地先出初版 + 异步线程 AI 评价与修正」，记录展示「AI 评价中」状态并在完成后自动更新；全量/区间重评保持串行。
+                    日常训练先显示本地初分，AI 评价按序执行。自动重试耗尽后以本地分数定稿，稍后可单独补评语。
                   </p>
                 </div>
                 <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-ink-muted">

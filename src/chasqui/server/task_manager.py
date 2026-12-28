@@ -27,7 +27,6 @@ from chasqui.scoring.engine import NeedsAI, persist_loads
 
 SYNC_TASKS = {"zip", "full_sync", "incremental"}
 REPORT_TASKS = {"weekly_report", "monthly_report", "retry_report"}
-AI_TASKS = {"ai_refine"}
 TERMINAL = {"completed", "failed", "paused", "interrupted", "cancelled"}
 
 
@@ -90,25 +89,87 @@ class TaskManager:
         self.reports = reports
         self.stopping = threading.Event()
         self.wake = threading.Event()
-        self.ai_wake = threading.Event()
         self.report_wake = threading.Event()
         self.thread = None
-        self.ai_thread = None
         self.report_thread = None
 
     def _wake_all(self):
         self.wake.set()
-        self.ai_wake.set()
         self.report_wake.set()
+
+    def _recover_reviews(self, conn):
+        # Older releases could commit the base version and crash before enqueuing its follow-up.
+        orphaned = conn.execute("""SELECT a.activity_id,a.status,e.scoring_run_id,r.run_mode,r.granularity,
+                r.baseline_json,r.frozen_config_json,t.task_id,t.cursor_json,t.params_json
+            FROM activities a JOIN activity_evaluations e ON a.activity_id=e.activity_id AND e.is_current=1
+            JOIN scoring_runs r USING(scoring_run_id) LEFT JOIN background_tasks t USING(scoring_run_id)
+            WHERE a.status IN ('ai_evaluating','ai_failed') AND NOT EXISTS (
+                SELECT 1 FROM background_tasks owner,json_each(owner.params_json,'$.base_run_ids') b
+                WHERE owner.task_type='ai_refine' AND owner.status IN ('queued','running','paused','interrupted')
+                  AND b.key=a.activity_id AND b.value=e.scoring_run_id)
+            ORDER BY a.start_time_local,a.start_time_utc,a.activity_id""").fetchall()
+        groups = {}
+        for row in orphaned:
+            base = row["scoring_run_id"]
+            cfg = json.loads(row["frozen_config_json"])
+            target = cfg.get("async_ai_target")
+            if not target or row["status"] == "ai_failed":
+                conn.execute(
+                    "UPDATE activities SET status='review_missing' WHERE activity_id=?", (row["activity_id"],)
+                )
+                continue
+            params = groups.setdefault(
+                base,
+                {
+                    **target,
+                    "activity_ids": [],
+                    "base_run_ids": {},
+                    "parent_task_id": row["task_id"],
+                    "source_mode": row["run_mode"],
+                    "base_baseline_run_id": base if row["baseline_json"] else None,
+                    "granularity": row["granularity"],
+                    "window_size": cfg.get("window_size", 5),
+                    "silent": json.loads(row["cursor_json"] or "{}").get("silent", []),
+                },
+            )
+            params["activity_ids"].append(row["activity_id"])
+            params["base_run_ids"][row["activity_id"]] = base
+        for params in groups.values():
+            self.insert(conn, "ai_refine", params, uuid4().hex)
+        # These paused jobs exhausted the old provider retry loop; finalise them without
+        # granting another automatic round. Explicit user pauses remain intact.
+        legacy = conn.execute("""SELECT t.task_id,t.params_json,r.granularity,r.frozen_activity_ids_json
+            FROM background_tasks t JOIN scoring_runs r USING(scoring_run_id)
+            WHERE t.task_type='ai_refine' AND t.status='paused' AND t.current_message LIKE 'AI 评价未通过%'""").fetchall()
+        for task in legacy:
+            params = json.loads(task["params_json"])
+            bases = params.get("base_run_ids", {})
+            remaining = [
+                aid
+                for aid in json.loads(task["frozen_activity_ids_json"])
+                if conn.execute(
+                    "SELECT 1 FROM activity_evaluations WHERE activity_id=? AND scoring_run_id=? AND is_current=1",
+                    (aid, bases.get(aid)),
+                ).fetchone()
+            ]
+            size = params.get("window_size", 5) if task["granularity"] == "window_batch" else 1
+            params["legacy_exhausted_ids"] = remaining[:size]
+            conn.execute(
+                "UPDATE background_tasks SET params_json=? WHERE task_id=?", (dump(params), task["task_id"])
+            )
+            self.transition(conn, task["task_id"], "queued", "恢复已耗尽重试的旧评分任务")
 
     def start(self):
         with self.store.write() as conn:
             for row in conn.execute("SELECT task_id FROM background_tasks WHERE status='running'").fetchall():
                 self.transition(conn, row[0], "interrupted", "服务上次中断，可从断点恢复")
+            conn.execute("""UPDATE background_tasks SET status='queued',pause_requested=0
+                            WHERE status='interrupted' AND (task_type='ai_refine' OR (
+                                task_type NOT IN ('weekly_report','monthly_report','retry_report') AND scoring_run_id IN
+                                (SELECT scoring_run_id FROM scoring_runs WHERE status='published')))""")
+            self._recover_reviews(conn)
         self.thread = threading.Thread(target=self.worker, daemon=True, name="chasqui-worker")
         self.thread.start()
-        self.ai_thread = threading.Thread(target=self.ai_worker, daemon=True, name="chasqui-ai-worker")
-        self.ai_thread.start()
         self.report_thread = threading.Thread(target=self.report_worker, daemon=True, name="chasqui-reports")
         self.report_thread.start()
 
@@ -117,8 +178,6 @@ class TaskManager:
         self._wake_all()
         if self.thread:
             self.thread.join()
-        if self.ai_thread:
-            self.ai_thread.join()
         if self.report_thread:
             self.report_thread.join()
 
@@ -126,9 +185,7 @@ class TaskManager:
         identity = task_id or uuid4().hex
         with self.store.write() as conn:
             result = self.insert(conn, kind, params or {}, identity)
-        if kind in AI_TASKS:
-            self.ai_wake.set()
-        elif kind in REPORT_TASKS:
+        if kind in REPORT_TASKS:
             self.report_wake.set()
         else:
             self.wake.set()
@@ -183,17 +240,7 @@ class TaskManager:
                         (task["scoring_run_id"],),
                     )
                 if task["task_type"] == "ai_refine":
-                    task_params = json.loads(task["params_json"])
-                    for aid in task_params.get("activity_ids") or []:
-                        conn.execute(
-                            """UPDATE activities SET status='ready'
-                            WHERE activity_id=? AND status IN ('ai_evaluating','ai_failed')
-                            AND EXISTS (
-                                SELECT 1 FROM activity_evaluations e
-                                WHERE e.activity_id=activities.activity_id AND e.is_current=1
-                            )""",
-                            (aid,),
-                        )
+                    self._restore_ai_status(conn, json.loads(task["params_json"]), "review_missing")
             else:
                 raise PublicError("当前任务状态不接受此操作", 409)
         if action == "cancel" and task["task_type"] == "zip":
@@ -201,67 +248,104 @@ class TaskManager:
         self._wake_all()
         return {"task_id": identity}
 
+    @staticmethod
+    def _restore_ai_status(conn, params, status, *, excluding=""):
+        if params.get("source_mode") == "manual_review":
+            status = params.get("restore_status", status)
+        for aid, base in (params.get("base_run_ids") or {}).items():
+            conn.execute(
+                """UPDATE activities SET status=? WHERE activity_id=? AND status='ai_evaluating'
+                AND EXISTS (SELECT 1 FROM activity_evaluations WHERE activity_id=? AND scoring_run_id=? AND is_current=1)
+                AND NOT EXISTS (SELECT 1 FROM background_tasks t, json_each(t.params_json,'$.base_run_ids') b
+                    WHERE t.task_id!=? AND t.task_type='ai_refine' AND t.status IN ('queued','running','paused','interrupted')
+                      AND b.key=? AND b.value=?)""",
+                (status, aid, aid, base, excluding, aid, base),
+            )
+
+    def retry_review(self, identity):
+        ai = self.store.settings("ai")
+        if effective_scoring_mode(ai) == "local_only":
+            raise PublicError("补评语需要先启用 AI 协同模式", 409)
+        with self.store.write() as conn:
+            row = conn.execute(
+                """SELECT a.status,e.scoring_run_id,s.run_mode FROM activities a
+                LEFT JOIN activity_evaluations e ON e.activity_id=a.activity_id AND e.is_current=1
+                LEFT JOIN scoring_runs s USING(scoring_run_id) WHERE a.activity_id=?""",
+                (identity,),
+            ).fetchone()
+            if not row or row["status"] in {"ignored_short", "conflict", "error"} or not row["scoring_run_id"]:
+                raise PublicError("该活动没有可补评语的已发布评分", 409)
+            base = row["scoring_run_id"]
+            existing = conn.execute(
+                """SELECT t.task_id FROM background_tasks t,json_each(t.params_json,'$.base_run_ids') b
+                WHERE t.task_type='ai_refine' AND t.status IN ('queued','running')
+                  AND b.key=? AND b.value=? LIMIT 1""",
+                (identity, base),
+            ).fetchone()
+            if existing:
+                return {"task_id": existing[0], "joined": True}
+            parent = conn.execute(
+                "SELECT cursor_json,params_json FROM background_tasks WHERE scoring_run_id=?", (base,)
+            ).fetchone()
+            previous = json.loads(parent["params_json"]) if parent else {}
+            cursor = json.loads(parent["cursor_json"]) if parent else {}
+            silent = cursor.get("silent", previous.get("silent", []))
+            origin = previous.get("source_mode", row["run_mode"])
+            notification_base = previous.get("notification_base") or previous.get("base_run_ids", {}).get(
+                identity, base
+            )
+            params = {
+                "activity_ids": [identity],
+                "base_run_ids": {identity: base},
+                "provider": ai["active"],
+                "collaboration_mode": "algo_score_ai_review",
+                "source_mode": "manual_review",
+                "silent": silent,
+                "notify_single": origin in {"incremental", "retry_pending"}
+                or previous.get("notify_single", False),
+                "notification_base": notification_base,
+                "restore_status": "ready" if row["status"] == "ready" else "review_missing",
+            }
+            result = self.insert(conn, "ai_refine", params, uuid4().hex)
+            conn.execute("UPDATE activities SET status='ai_evaluating' WHERE activity_id=?", (identity,))
+        self.wake.set()
+        return result
+
+    def _claim_scoring_task(self, *, ai_only=False):
+        # A refinement inherits its parent’s place, ahead of later syncs and replays.
+        # A single worker owns all scoring, including provisional numeric publications.
+        with self.store.write() as conn:
+            row = conn.execute(
+                """SELECT t.* FROM background_tasks t
+                LEFT JOIN background_tasks parent ON parent.task_id=json_extract(t.params_json,'$.parent_task_id')
+                WHERE t.task_type NOT IN ('weekly_report','monthly_report','retry_report')
+                  AND t.status IN ('queued','paused','interrupted') AND (?=0 OR t.task_type='ai_refine')
+                ORDER BY coalesce(parent.rowid,t.rowid),t.rowid LIMIT 1""",
+                (ai_only,),
+            ).fetchone()
+            if not row or row["status"] != "queued":
+                return None
+            self.transition(conn, row["task_id"], "running", "开始执行")
+            conn.execute(
+                "UPDATE background_tasks SET started_at=coalesce(started_at,?) WHERE task_id=?",
+                (now(), row["task_id"]),
+            )
+            return dict(row)
+
     def worker(self):
         while not self.stopping.is_set():
-            with self.store.write() as conn:
-                row = conn.execute("""SELECT * FROM background_tasks
-                    WHERE task_type NOT IN ('weekly_report','monthly_report','retry_report','ai_refine')
-                      AND status IN ('queued','paused','interrupted')
-                    ORDER BY rowid LIMIT 1""").fetchone()
-                if row and row["status"] == "queued":
-                    self.transition(conn, row["task_id"], "running", "开始执行")
-                    conn.execute(
-                        "UPDATE background_tasks SET started_at=coalesce(started_at,?) WHERE task_id=?",
-                        (now(), row["task_id"]),
-                    )
-                else:
-                    row = None
-            if not row:
+            row = self._claim_scoring_task()
+            if row:
+                self._run_row(row)
+            else:
                 self.wake.wait(1)
                 self.wake.clear()
-                continue
-            self._run_row(dict(row))
-
-    def ai_worker(self):
-        """Dedicated async AI refinement lane so local-first sync/scoring never waits on LLM latency."""
-        while not self.stopping.is_set():
-            row = None
-            with self.store.write() as conn:
-                replay_busy = conn.execute("""SELECT 1 FROM background_tasks
-                    WHERE task_type IN ('full_replay','range_replay') AND status='running' LIMIT 1""").fetchone()
-                if not replay_busy:
-                    row = conn.execute("""SELECT * FROM background_tasks
-                        WHERE task_type='ai_refine' AND status='queued'
-                        ORDER BY rowid LIMIT 1""").fetchone()
-                    if row:
-                        self.transition(conn, row["task_id"], "running", "开始 AI 异步评价与修正")
-                        conn.execute(
-                            "UPDATE background_tasks SET started_at=coalesce(started_at,?) WHERE task_id=?",
-                            (now(), row["task_id"]),
-                        )
-            if not row:
-                self.ai_wake.wait(0.5)
-                self.ai_wake.clear()
-                continue
-            self._run_row(dict(row))
 
     def drain_ai(self):
-        """Synchronously execute all queued ai_refine tasks (used by tests without daemon threads)."""
+        """Run the AI follow-ups in fixture managers which have no worker thread."""
         ran = []
-        while True:
-            with self.store.write() as conn:
-                row = conn.execute("""SELECT * FROM background_tasks
-                    WHERE task_type='ai_refine' AND status='queued'
-                    ORDER BY rowid LIMIT 1""").fetchone()
-                if row:
-                    self.transition(conn, row["task_id"], "running", "开始 AI 异步评价与修正")
-                    conn.execute(
-                        "UPDATE background_tasks SET started_at=coalesce(started_at,?) WHERE task_id=?",
-                        (now(), row["task_id"]),
-                    )
-            if not row:
-                break
-            self._run_row(dict(row))
+        while row := self._claim_scoring_task(ai_only=True):
+            self._run_row(row)
             ran.append(row["task_id"])
         return ran
 
@@ -312,12 +396,7 @@ class TaskManager:
                 (state, ctx.task_id),
             )
             if row["task_type"] == "ai_refine" and state == "failed":
-                task_params = json.loads(row["params_json"])
-                for aid in task_params.get("activity_ids") or []:
-                    conn.execute(
-                        "UPDATE activities SET status='ai_failed' WHERE activity_id=? AND status='ai_evaluating'",
-                        (aid,),
-                    )
+                self._restore_ai_status(conn, json.loads(row["params_json"]), "review_missing")
         if state == "completed" and row["task_type"] == "zip":
             (self.store.files.root / "uploads_tmp" / f"{ctx.task_id}.zip").unlink(missing_ok=True)
 
@@ -325,7 +404,10 @@ class TaskManager:
         kind = task["task_type"]
         params = json.loads(task["params_json"])
         if kind == "ai_refine":
-            return self.engine.refine_with_ai(ctx, params)
+            result = self.engine.score(ctx, kind, params["activity_ids"], params)
+            if result.get("missing_reviews"):
+                return f"评分已定稿，{result['missing_reviews']} 条缺 AI 评语"
+            return "评价结束，评分已定稿"
         if kind in REPORT_TASKS:
             if not self.reports:
                 raise PublicError("周期报告服务未初始化", 500)
@@ -409,56 +491,15 @@ class TaskManager:
                 item["activity_id"]
                 for item in self.store.rows("SELECT activity_id FROM activities WHERE status='pending_ai'")
             ]
-            ai_failed_rows = self.store.rows(
-                """SELECT a.activity_id, e.scoring_run_id
-                   FROM activities a
-                   LEFT JOIN activity_evaluations e ON e.activity_id=a.activity_id AND e.is_current=1
-                   WHERE a.status='ai_failed'
-                   ORDER BY a.start_time_local, a.start_time_utc, a.activity_id"""
-            )
-            ai_cfg = self.store.settings("ai")
-            eff_mode = effective_scoring_mode(ai_cfg)
-            ai_failed_ids = []
-            base_run_ids = {}
-            for row in ai_failed_rows:
-                if row["scoring_run_id"]:
-                    ai_failed_ids.append(row["activity_id"])
-                    base_run_ids[row["activity_id"]] = row["scoring_run_id"]
-                else:
-                    pending_ids.append(row["activity_id"])
-            if ai_failed_ids:
-                if eff_mode == "local_only":
-                    with self.store.write() as conn:
-                        for aid in ai_failed_ids:
-                            conn.execute(
-                                "UPDATE activities SET status='ready' WHERE activity_id=? AND status='ai_failed'",
-                                (aid,),
-                            )
-                else:
-                    with self.store.write() as conn:
-                        for aid in ai_failed_ids:
-                            conn.execute(
-                                "UPDATE activities SET status='ai_evaluating' WHERE activity_id=? AND status='ai_failed'",
-                                (aid,),
-                            )
-                    self.submit(
-                        "ai_refine",
-                        {
-                            "activity_ids": ai_failed_ids,
-                            "base_run_ids": base_run_ids,
-                            "source_mode": "retry_pending",
-                            "provider": ai_cfg["active"],
-                            "collaboration_mode": eff_mode,
-                        },
-                    )
-            if not pending_ids:
-                if ai_failed_ids:
-                    return (
-                        "已切为纯本地模式，保留本地评分"
-                        if eff_mode == "local_only"
-                        else f"已提交 {len(ai_failed_ids)} 条记录的 AI 异步评价重试"
-                    )
-                return "没有待评分或 AI 失败的活动"
+            if params.get("include_missing_reviews") and effective_scoring_mode(self.store.settings("ai")) != "local_only":
+                missing = self.store.rows("""SELECT activity_id FROM activities WHERE status IN ('review_missing','ai_failed')
+                    ORDER BY start_time_local,start_time_utc,activity_id""")
+                for item in missing:
+                    self.retry_review(item["activity_id"])
+                if missing and not pending_ids:
+                    return f"已排队补写 {len(missing)} 条活动的评语"
+            if not pending_ids and not task["scoring_run_id"]:
+                return "没有待评分活动"
             ids = pending_ids
         outcome = self.engine.score(ctx, kind, ids, params)
         if outcome and outcome.get("deferred_ai"):

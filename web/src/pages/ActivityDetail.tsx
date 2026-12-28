@@ -186,7 +186,7 @@ export default function ActivityDetail({
   async function triggerRecalc() {
     if (!data) return;
     if (!cascade) {
-      await command("单条重新校准与评分任务已提交", () =>
+      await command("已排队重新校准本次训练并更新后续评分", () =>
         api(`/activities/${id}/recalc`, "POST", { cascade: false, recalibrate_fit: true })
       );
       return;
@@ -370,7 +370,7 @@ export default function ActivityDetail({
                 onClick={() =>
                   setConfirmState({
                     title: "更正运动子类型并重新评分？",
-                    description: `将此活动由「${SUBTYPE_LABELS[data.run_subtype]}」更正为「${SUBTYPE_LABELS[pendingSubtype]}」，并自动触发重新校准与单条评分。`,
+                    description: `将此活动由「${SUBTYPE_LABELS[data.run_subtype]}」更正为「${SUBTYPE_LABELS[pendingSubtype]}」，并更新本次及后续已评分训练的能力曲线。`,
                     confirmLabel: "确认更正",
                     onConfirm: () => {
                       setConfirmState(null);
@@ -392,7 +392,7 @@ export default function ActivityDetail({
                 checked={cascade}
                 onChange={(e) => setCascade(e.target.checked)}
               />
-              级联重评后续记录
+              同时重新校准后续记录
             </label>
           </div>
 
@@ -609,9 +609,9 @@ export default function ActivityDetail({
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-pulse-dot shrink-0" />
               <div className="min-w-0">
-                <p className="font-bold">AI 评价中 · 当前展示本地算法初版评分与复盘</p>
+                <p className="font-bold">AI 评价已排队或正在进行，当前展示已发布的评分</p>
                 <p className="mt-0.5 text-[11px] text-blue-800">
-                  后台异步线程正在结合训练语境进行 AI 评价与打分修正，完成后将自动更新此页面，无需刷新。
+                  评分任务按顺序执行，完成后本页会自动更新。
                 </p>
               </div>
             </div>
@@ -621,14 +621,14 @@ export default function ActivityDetail({
           </div>
         )}
 
-        {data.status === "ai_failed" && (
+        {data.status === "review_missing" && (
           <div className="rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
             <div className="flex items-start gap-2.5 min-w-0">
               <AlertCircleIcon size={16} className="text-amber-600 mt-0.5 shrink-0" />
               <div className="min-w-0">
-                <p className="font-bold">AI 异步评价未完成，已保留本地算法完整评分与复盘</p>
+                <p className="font-bold">本地评分已定稿，缺少 AI 评语</p>
                 <p className="mt-0.5 text-[11px] text-amber-900">
-                  请检查「系统设置 → 算法」中的 AI Provider 配置或配额后点击右侧重试 AI 评价。
+                  可以稍后手动补评语，已定稿的分数会保留。
                 </p>
               </div>
             </div>
@@ -636,13 +636,13 @@ export default function ActivityDetail({
               type="button"
               className="btn-coral py-1.5 px-3 text-xs shrink-0"
               onClick={() =>
-                command("已提交 AI 异步评价重试任务", () =>
+                command("已排队补写 AI 评语", () =>
                   api(`/activities/${id}/retry-ai`, "POST")
                 )
               }
             >
               <RefreshIcon size={13} />
-              重试 AI 评价
+              补 AI 评语
             </button>
           </div>
         )}

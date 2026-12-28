@@ -89,7 +89,7 @@ export default function SyncCenter({
   } | null>(null);
 
   // Replay studio state (dedicated date picker & window size)
-  const [granularity, setGranularity] = useState<"per_item" | "window_batch">("per_item");
+  const [requestedGranularity, setGranularity] = useState<"per_item" | "window_batch">("per_item");
   const [windowSize, setWindowSize] = useState(5);
   const [recalibrateFit, setRecalibrateFit] = useState(false);
   const [replayStartDate, setReplayStartDate] = useState("");
@@ -224,6 +224,8 @@ export default function SyncCenter({
   });
 
   const activeProviderLabel = formatActiveEngineLabel(boot);
+  const canBatch = boot?.collaboration_mode === "algo_score_ai_review" || boot?.collaboration_mode === "local_only";
+  const granularity = canBatch ? requestedGranularity : "per_item";
   const runningTasksCount = (tasks.data ?? []).filter((t) => ACTIVE_TASK_STATES.has(t.status)).length;
   const issueTasksCount = (tasks.data ?? []).filter((t) => RESUMABLE_TASK_STATES.has(t.status)).length;
   const liveBannerTask = (tasks.data ?? []).find(
@@ -1137,7 +1139,7 @@ export default function SyncCenter({
           </div>
 
           <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-ink-muted leading-relaxed">
-            全量与区间重评始终严格<strong className="text-ink">串行逐条推进</strong>（等上一条产出结果后再处理下一条，避免并发污染长期因果曲线）；启动后自动冻结当前模式（<strong className="text-ink">{activeProviderLabel}</strong>）、档案与活动顺序，中途单条失败将停在断点。日常增量同步与单条重评则优先由本地算法即时出分，再异步进行 AI 评价与修正。
+            全量与区间重评始终严格<strong className="text-ink">串行逐条推进</strong>（等上一条产出结果后再处理下一条，避免并发污染长期因果曲线）；启动后自动冻结当前模式（<strong className="text-ink">{activeProviderLabel}</strong>）、档案与活动顺序，AI 重试耗尽后按本地分数继续。日常增量同步与单条重评则优先由本地算法即时出分，再异步进行 AI 评价与修正。
           </div>
 
           {/* Granularity radio cards */}
@@ -1158,6 +1160,7 @@ export default function SyncCenter({
             </button>
             <button
               type="button"
+              disabled={!canBatch}
               onClick={() => setGranularity("window_batch")}
               className={`rounded-xl border p-3 text-left transition ${
                 granularity === "window_batch"
@@ -1167,7 +1170,7 @@ export default function SyncCenter({
             >
               <p className="text-xs font-bold text-ink">窗口批量串行（高速）</p>
               <p className="mt-1 text-[11px] text-ink-muted">
-                按正序 5–10 条打包调用，适合大批量历史快速重定标。
+                纯本地或只写评语时可按 5–10 条分批。AI 修正数值时逐条计算下一次基线。
               </p>
             </button>
           </div>
@@ -1237,10 +1240,10 @@ export default function SyncCenter({
                 type="button"
                 className="btn-secondary"
                 onClick={() =>
-                  queueTask("/replays/retry-pending", undefined, "待评分 / AI 失败补偿任务已提交")
+                  queueTask("/replays/retry-pending", undefined, "待评分和缺失评语的补偿任务已提交")
                 }
               >
-                补偿待评分 / AI 失败项
+                补待评分活动与缺失评语
               </button>
             </div>
 

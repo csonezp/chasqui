@@ -611,9 +611,9 @@ def create_app(directory=None, web_dir=None):
     @app.post(PREFIX + "/replays/retry-pending", status_code=202)
     def retry():
         first = store.one("""SELECT task_id FROM background_tasks WHERE status='paused'
-            AND (current_message LIKE '评分未通过%' OR current_message LIKE 'AI 评价未通过%')
+            AND current_message LIKE '评分未通过%'
             ORDER BY rowid LIMIT 1""")
-        return manager.control(first["task_id"], "resume") if first else manager.submit("retry_pending")
+        return manager.control(first["task_id"], "resume") if first else manager.submit("retry_pending", {"include_missing_reviews": True})
 
     @app.get(PREFIX + "/tasks")
     def tasks():
@@ -828,31 +828,7 @@ def create_app(directory=None, web_dir=None):
 
     @app.post(PREFIX + "/activities/{identity}/retry-ai", status_code=202)
     def retry_activity_ai(identity: str):
-        item = detail(identity)
-        if item["status"] in {"ignored_short", "conflict", "error"}:
-            raise PublicError("该活动当前状态不支持 AI 评价", 409)
-        ai_cfg = store.settings("ai")
-        eff_mode = effective_scoring_mode(ai_cfg)
-        if eff_mode == "local_only":
-            raise PublicError("当前为纯本地算法模式，请先在「系统设置 → 算法」切换到 AI 协同模式", 409)
-        current = store.one(
-            "SELECT scoring_run_id FROM activity_evaluations WHERE activity_id=? AND is_current=1",
-            (identity,),
-        )
-        if not current:
-            return manager.submit("single", {"activity_id": identity})
-        with store.write() as conn:
-            conn.execute("UPDATE activities SET status='ai_evaluating' WHERE activity_id=?", (identity,))
-        return manager.submit(
-            "ai_refine",
-            {
-                "activity_ids": [identity],
-                "base_run_ids": {identity: current["scoring_run_id"]},
-                "source_mode": "single",
-                "provider": ai_cfg["active"],
-                "collaboration_mode": eff_mode,
-            },
-        )
+        return manager.retry_review(identity)
 
     @app.patch(PREFIX + "/activities/{identity}/subtype", status_code=202)
     def subtype(identity: str, body: TypeChange):

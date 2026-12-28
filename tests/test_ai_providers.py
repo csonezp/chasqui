@@ -3,10 +3,10 @@ import sys
 
 import httpx
 import pytest
-from conftest import FakeExecutor, evaluation, seed
+from conftest import evaluation, seed
 
 from chasqui.ai.providers import BINARIES, Executor
-from chasqui.ai.schemas import BaselineReportOutput, SingleEvaluationOutput, WindowBatchEvaluationOutput
+from chasqui.ai.schemas import BaselineReportOutput, SingleEvaluationOutput, WindowBatchReviewOnlyOutput
 from chasqui.config import PublicError, dump
 from chasqui.scoring.engine import Engine
 from chasqui.server.task_manager import Context, TaskManager
@@ -63,20 +63,24 @@ def test_llm_http_schema(store):
 
 def test_window_retry_and_baseline_record_actual_io(store, tmp_path):
     ids = seed(store, tmp_path, 3)
-    store.update("ai", {"providers": {"llm_api": {"retries": 2, "cooldown_s": 0}}})
+    store.update("ai", {"collaboration_mode": "algo_score_ai_review", "providers": {"llm_api": {"retries": 2, "cooldown_s": 0}}})
     sent = []
     replies = []
-    fake = FakeExecutor()
 
     def respond(request):
         body = json.loads(request.content)
         sent.append(body)
         prompt = body["messages"][1]["content"]
-        schema = WindowBatchEvaluationOutput if "ordered_activities" in json.loads(prompt)["data"] else BaselineReportOutput
+        items = json.loads(prompt)["data"].get("ordered_activities")
         if len(sent) == 1:
             content = "not JSON"
         else:
-            value = fake.call("llm_api", {}, prompt, schema)
+            if items:
+                value = WindowBatchReviewOnlyOutput.model_validate({"items": [
+                    {"activity_id": item["activity_id"], "ai_review": evaluation()["ai_review"]} for item in items
+                ]})
+            else:
+                value = BaselineReportOutput(headline="基线", summary="完成初始化", recommendations=["保持规律"])
             if len(sent) == 2:
                 value.items.reverse()  # Parsed successfully, then rejected by the scoring guard.
             content = value.model_dump_json(by_alias=True)

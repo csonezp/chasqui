@@ -362,7 +362,7 @@ export default function Activities({
               onChange={(e) => patchFilters({ status: e.target.value })}
             >
               <option value="">全部状态</option>
-              {["ready", "ai_evaluating", "ai_failed", "pending_ai", "conflict", "ignored_short"].map((key) => (
+              {["ready", "ai_evaluating", "review_missing", "pending_ai", "conflict", "ignored_short"].map((key) => (
                 <option key={key} value={key}>
                   {STATES[key]}
                 </option>
@@ -554,7 +554,7 @@ export default function Activities({
                             ITRA 估算 {row.itra_realized_score}
                           </span>
                         )}
-                        {(row.status === "ai_evaluating" || row.status === "ai_failed") && (
+                        {(row.status === "ai_evaluating" || row.status === "review_missing") && (
                           <StatusPill
                             tone={statusTone(row.status)}
                             dot
@@ -908,7 +908,7 @@ export default function Activities({
                 onChange={(e) => patchFilters({ status: e.target.value })}
               >
                 <option value="">全部状态</option>
-                {["ready", "ai_evaluating", "ai_failed", "pending_ai", "conflict", "ignored_short"].map((key) => (
+                {["ready", "ai_evaluating", "review_missing", "pending_ai", "conflict", "ignored_short"].map((key) => (
                   <option key={key} value={key}>
                     {STATES[key]}
                   </option>

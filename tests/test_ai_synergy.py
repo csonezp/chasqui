@@ -16,7 +16,7 @@ from chasqui.ai.schemas import (
 )
 from chasqui.config import dump, effective_report_provider, effective_scoring_mode
 from chasqui.garmin.dedup import ingest
-from chasqui.scoring.engine import Engine, NeedsAI
+from chasqui.scoring.engine import Engine
 from chasqui.server.app import create_app
 from chasqui.server.task_manager import Context, TaskManager
 
@@ -100,9 +100,9 @@ def test_algo_anchored_injects_facts_without_past_advice_and_blocks_hallucinatio
     store.update("ai", {"providers": {"llm_api": {"model": "test", "retries": 1, "cooldown_s": 0}}})
     manager = TaskManager(store, None, None, Engine(store, bad_exec))
     tid = manager.submit("full_replay")["task_id"]
-    with pytest.raises(NeedsAI):
-        manager.engine.score(Context(manager, tid), "full_replay", None, {})
-    assert len(bad_exec.prompts) == 2
+    manager.engine.score(Context(manager, tid), "full_replay", None, {})
+    assert len(bad_exec.prompts) == 2 * len(ids)
+    assert {row["ai_provider"] for row in store.rows("SELECT ai_provider FROM activity_evaluations")} == {"local_algo"}
     assert "偏离本地算法基线" in bad_exec.prompts[1]["correction"]
 
     # A historical replay carries measured facts but cannot turn later advice into a prior plan.
@@ -337,7 +337,7 @@ def test_local_first_then_async_ai_refines_scores_and_review(store, tmp_path, co
     assert version_count == 2
 
 
-def test_async_ai_failure_preserves_local_scores_retry_and_cancel(tmp_path):
+def test_async_ai_failure_finalizes_locally_then_manual_retry_only_changes_review(tmp_path):
     app = create_app(tmp_path / "data")
     store = app.state.store
     store.update("ai", {"providers": {"llm_api": {"model": "test", "retries": 0, "cooldown_s": 0}}})
@@ -357,20 +357,19 @@ def test_async_ai_failure_preserves_local_scores_retry_and_cancel(tmp_path):
     )
     assert local_eval["ai_provider"] == "local_algo"
 
-    # Async AI fails -> local score stays published, status transitions to ai_failed, task pauses
+    # Exhausted retries publish a final local score and release the queue.
     ai_tasks = manager.drain_ai()
     assert len(ai_tasks) == 1
-    assert store.one("SELECT status FROM background_tasks WHERE task_id=?", (ai_tasks[0],))["status"] == "paused"
-    assert store.one("SELECT status FROM activities WHERE activity_id=?", (act_id,))["status"] == "ai_failed"
+    assert store.one("SELECT status FROM background_tasks WHERE task_id=?", (ai_tasks[0],))["status"] == "completed"
+    assert store.one("SELECT status FROM activities WHERE activity_id=?", (act_id,))["status"] == "review_missing"
     still_local = store.one(
         "SELECT ai_provider, single_ability_score FROM activity_evaluations WHERE activity_id=? AND is_current=1",
         (act_id,),
     )
     assert still_local == local_eval
 
-    # Cancelling paused ai_refine resets ai_failed back to ready (never orphaned in ai_evaluating)
-    manager.control(ai_tasks[0], "cancel")
-    assert store.one("SELECT status FROM activities WHERE activity_id=?", (act_id,))["status"] == "ready"
+    before = json.loads(store.one("SELECT output_json FROM activity_evaluations WHERE activity_id=? AND is_current=1", (act_id,))["output_json"])
+    store.update("ai", {"providers": {"local_algo": {"model":"speed_focus"}}})
 
     # Switch to healthy AI executor and call retry-ai endpoint -> updates cleanly to ready + AI version
     app.state.manager.engine.executor = InspectingExecutor(hallucinate=False)
@@ -387,7 +386,10 @@ def test_async_ai_failure_preserves_local_scores_retry_and_cancel(tmp_path):
         detail = client.get(f"/api/v1/activities/{act_id}").json()
         assert detail["status"] == "ready"
         assert detail["versions"][0]["ai_provider"] == "llm_api"
-        assert detail["versions"][0]["evaluation"]["ai_review"]["headline"] == "基线协同微调点评"
+        after = detail["versions"][0]["evaluation"]
+        assert after["ai_review"]["headline"] == "AI 专职私教点评（单条）"
+        stored = json.loads(store.one("SELECT output_json FROM activity_evaluations WHERE activity_id=? AND is_current=1", (act_id,))["output_json"])
+        assert {**stored, "ai_review": before["ai_review"]} == before
 
 
 def test_live_async_ai_thread_shows_ai_evaluating_then_updates_in_place(tmp_path):

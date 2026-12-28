@@ -171,7 +171,7 @@ export default function ActivityDetailDrawer({
                     <StatusPill tone={gradeTone(data.data_quality_grade)}>
                       数据质量 {data.data_quality_grade}
                     </StatusPill>
-                    {(data.status === "ai_evaluating" || data.status === "ai_failed") && (
+                    {(data.status === "ai_evaluating" || data.status === "review_missing") && (
                       <StatusPill
                         tone={statusTone(data.status)}
                         dot
@@ -294,24 +294,24 @@ export default function ActivityDetailDrawer({
                     <span className="flex items-center gap-2">
                       <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse-dot shrink-0" />
                       <span>
-                        <strong>AI 评价中</strong> · 当前展示本地算法初版，完成后自动更新分数与评语
+                        <strong>AI 评价中</strong> · 当前展示已发布的评分，评价完成后自动更新
                       </span>
                     </span>
                   </div>
                 )}
-                {data.status === "ai_failed" && (
+                {data.status === "review_missing" && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/85 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-                    <span>AI 异步评价失败，当前保留本地算法完整评分</span>
+                    <span>本地评分已定稿，可以稍后补 AI 评语</span>
                     <button
                       type="button"
                       className="btn-coral py-1 px-2.5 text-xs"
                       onClick={() =>
-                        command("已提交 AI 异步评价重试任务", () =>
+                        command("已排队补写 AI 评语", () =>
                           api(`/activities/${id}/retry-ai`, "POST")
                         )
                       }
                     >
-                      重试 AI 评价
+                      补 AI 评语
                     </button>
                   </div>
                 )}
@@ -1172,7 +1172,7 @@ export default function ActivityDetailDrawer({
                   checked={cascade}
                   onChange={(e) => setCascade(e.target.checked)}
                 />
-                同时向后串行重评后续活动（增加模型调用）
+                同时重新校准后续记录
               </label>
             </div>
 
@@ -1199,7 +1199,7 @@ export default function ActivityDetailDrawer({
                     void command(
                       cascade
                         ? "已提交当前及后续记录的级联重评任务"
-                        : "单条重新校准与评分任务已提交",
+                        : "已排队重新校准本次训练并更新后续评分",
                       () =>
                         api(`/activities/${id}/recalc`, "POST", {
                           cascade,
