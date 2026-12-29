@@ -706,11 +706,14 @@ def test_feishu_pillow_png_rendering_and_hybrid_image_card_fallback(store):
 
     from PIL import Image, ImageDraw
 
-    from chasqui.feishu.render import _BUNDLED_VF_FONT, _font, render_card_png
+    from chasqui.feishu.render import _BUNDLED_VF_FONT, _font, font_diagnostics, render_card_png
     from chasqui.feishu.sender import Outbox
 
     # Bundled Noto Sans SC must exist in package and render distinct Chinese glyphs (never tofu boxes)
     assert _BUNDLED_VF_FONT.is_file()
+    finfo = font_diagnostics()
+    assert finfo["bundled_exists"] is True and finfo["cjk_ready"] is True
+    assert finfo["bundled_bytes"] > 1_000_000
     reg_f, bold_f = _font(36, bold=False), _font(36, bold=True)
 
     def _glyph_bytes(ch, fnt):
@@ -720,8 +723,13 @@ def test_feishu_pillow_png_rendering_and_hybrid_image_card_fallback(store):
 
     g_pao, g_bu, g_xin = (_glyph_bytes(c, reg_f) for c in ("跑", "步", "心"))
     assert len({g_pao, g_bu, g_xin}) == 3
-    # Bold variable weight (700) must deposit strictly more ink than regular (400)
-    assert sum(255 - px for px in _glyph_bytes("跑", bold_f)) > sum(255 - px for px in g_pao)
+    # Bold variable weight (700) must deposit strictly more ink than regular (400) when FreeType supports VF
+    try:
+        has_var = bool(reg_f.get_variation_axes())
+    except (AttributeError, OSError, NotImplementedError):
+        has_var = False
+    if has_var:
+        assert sum(255 - px for px in _glyph_bytes("跑", bold_f)) > sum(255 - px for px in g_pao)
 
     single_payload = {
         "activity_id": "act-img-1",

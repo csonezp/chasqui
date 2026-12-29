@@ -37,6 +37,7 @@ from chasqui.config import (
     now,
 )
 from chasqui.db.repositories import Store, enqueue_card
+from chasqui.feishu.render import font_diagnostics
 from chasqui.feishu.sender import Outbox
 from chasqui.feishu.ws_listener import Listener
 from chasqui.fit.split_cache import refresh_legacy_splits
@@ -956,6 +957,7 @@ def create_app(directory=None, web_dir=None):
         return {
             "health": health(),
             "ws": listener.status(),
+            "feishu_font": font_diagnostics(),
             "storage": {
                 key: sum(path.stat().st_size for path in (files.root / key).rglob("*") if path.is_file())
                 for key in ("raw_fit", "raw_json", "parsed_series")

@@ -48,7 +48,17 @@ def fetch():
         run("git", "init", "--bare", mirror)
     url = os.environ.get("CHASQUI_REPO", "https://github.com/csonezp/chasqui.git")
     git = ["git", "--git-dir", mirror]
-    run(*git, "fetch", "--quiet", "--depth=1", "--no-tags", url, "+refs/heads/main:refs/heads/main", timeout=55)
+    fetch_timeout = int(os.environ.get("CHASQUI_FETCH_TIMEOUT", "180"))
+    run(
+        *git,
+        "fetch",
+        "--quiet",
+        "--depth=1",
+        "--no-tags",
+        url,
+        "+refs/heads/main:refs/heads/main",
+        timeout=fetch_timeout,
+    )
     return run(
         *git, "rev-parse", "--verify", "refs/heads/main^{commit}", capture_output=True, text=True
     ).stdout.strip()
@@ -84,7 +94,14 @@ def build(sha):
         run("npm", "ci", "--prefer-offline", "--no-audit", "--no-fund", cwd=source / "web", env=env)
         run("npm", "run", "build", cwd=source / "web", env=env)
         run(python, "-m", "pytest", "-q", cwd=source, env=env)
-        run(python, "-c", "from chasqui.cli import main", cwd=release, env=env)
+        run(
+            python,
+            "-c",
+            "from chasqui.cli import main; from chasqui.feishu.render import font_diagnostics; "
+            "info = font_diagnostics(); assert info['cjk_ready'], f'CJK font not ready: {info}'",
+            cwd=release,
+            env=env,
+        )
     shutil.rmtree(source / "web/node_modules")
     (release / "built").touch()
     return release

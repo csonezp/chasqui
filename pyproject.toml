@@ -25,6 +25,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 chasqui = ["db/*.sql", "feishu/fonts/*"]
+"chasqui.feishu" = ["fonts/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

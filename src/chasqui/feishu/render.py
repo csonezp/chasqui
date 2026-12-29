@@ -8,12 +8,18 @@ pace/HR/elevation mini trend chart, and structured physiology grids) with zero b
 from __future__ import annotations
 
 import io
+import logging
+import subprocess
 from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+from PIL import __version__ as PIL_VERSION
+from PIL import features as PIL_FEATURES
 
 from chasqui.ai.schemas import normalize_trail_breakdown
+
+logger = logging.getLogger(__name__)
 
 WIDTH = 1080
 PAD_X = 36
@@ -113,16 +119,37 @@ _FALLBACK_LATIN_FONTS = (
 
 def _load_bundled_cjk_font(size: int, bold: bool = False):
     if not _BUNDLED_VF_FONT.is_file():
+        logger.warning("Bundled CJK font missing at %s", _BUNDLED_VF_FONT)
         return None
     try:
         font = ImageFont.truetype(str(_BUNDLED_VF_FONT), size=size)
         try:
             font.set_variation_by_axes([700 if bold else 400])
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError, NotImplementedError) as exc:
+            logger.debug("Variable font weight axis not applied (%s); using default weight", exc)
         return font
-    except OSError:
+    except OSError as exc:
+        logger.warning("Failed to load bundled CJK font %s: %s", _BUNDLED_VF_FONT, exc)
         return None
+
+
+@lru_cache(maxsize=2)
+def _fontconfig_cjk_path(bold: bool = False) -> str | None:
+    pattern = "sans-serif:lang=zh-cn:weight=bold" if bold else "sans-serif:lang=zh-cn"
+    try:
+        proc = subprocess.run(
+            ["fc-match", "-f", "%{file}\n", pattern],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        candidate = proc.stdout.strip().splitlines()[0].strip() if proc.stdout.strip() else ""
+        if candidate and Path(candidate).is_file():
+            return candidate
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
 
 
 @lru_cache(maxsize=64)
@@ -141,14 +168,58 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.I
                     return ImageFont.truetype(path_str, size=size, index=0)
                 except OSError:
                     continue
+    fc_path = _fontconfig_cjk_path(bold=bold)
+    if fc_path:
+        try:
+            return ImageFont.truetype(fc_path, size=size)
+        except OSError:
+            pass
     for bold_p, reg_p in _FALLBACK_LATIN_FONTS:
         p = bold_p if bold else reg_p
         if Path(p).is_file():
             try:
+                logger.warning("No CJK font found; falling back to Latin-only font %s", p)
                 return ImageFont.truetype(p, size=size)
             except OSError:
                 continue
+    logger.warning("No TrueType font found; falling back to Pillow bitmap default font")
     return ImageFont.load_default()
+
+
+def font_diagnostics() -> dict:
+    """Return runtime font resolution and real glyph-rendering verification for diagnostics."""
+    reg_f = _font(32, bold=False)
+    bold_f = _font(32, bold=True)
+
+    def _glyph_bytes(ch: str, fnt) -> bytes:
+        im = Image.new("L", (44, 44), 255)
+        ImageDraw.Draw(im).text((4, 4), ch, font=fnt, fill=0)
+        return im.tobytes()
+
+    g_notdef = _glyph_bytes("\ufffe", reg_f)
+    g_pao = _glyph_bytes("跑", reg_f)
+    g_bu = _glyph_bytes("步", reg_f)
+    g_xin = _glyph_bytes("心", reg_f)
+    cjk_ready = len({g_pao, g_bu, g_xin}) == 3 and g_notdef not in {g_pao, g_bu, g_xin}
+
+    def _describe(fnt) -> dict:
+        name = fnt.getname() if hasattr(fnt, "getname") else ("default", "")
+        return {
+            "path": getattr(fnt, "path", None),
+            "family": name[0] if isinstance(name, tuple) and len(name) > 0 else str(name),
+            "style": name[1] if isinstance(name, tuple) and len(name) > 1 else "",
+        }
+
+    return {
+        "bundled_path": str(_BUNDLED_VF_FONT),
+        "bundled_exists": _BUNDLED_VF_FONT.is_file(),
+        "bundled_bytes": _BUNDLED_VF_FONT.stat().st_size if _BUNDLED_VF_FONT.is_file() else 0,
+        "cjk_ready": cjk_ready,
+        "regular": _describe(reg_f),
+        "bold": _describe(bold_f),
+        "pillow_version": PIL_VERSION,
+        "freetype_version": PIL_FEATURES.version_module("freetype2"),
+    }
 
 
 def _fmt_pace(sec_per_km, *, with_unit=True):
