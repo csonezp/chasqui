@@ -30,12 +30,18 @@ class Outbox:
         self.stop_event = threading.Event()
 
     def start(self):
+        self.stop_event.clear()
         with self.store.write() as conn:
             conn.execute(
                 "UPDATE notification_outbox SET status='uncertain',last_error='发送中断，待确认' WHERE status='sending'"
             )
         self.thread = threading.Thread(target=self.work, daemon=True, name="chasqui-outbox")
         self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        if hasattr(self, "thread") and self.thread.is_alive():
+            self.thread.join(timeout=5)
 
     def work(self):
         while not self.stop_event.is_set():

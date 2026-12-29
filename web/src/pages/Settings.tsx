@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   aiProviders,
   type AiProviderName,
   api,
   type AuthSession,
+  type BackupExportResult,
+  type BackupRestoreResult,
+  type BackupStagedPreview,
   COLLABORATION_MODES,
   type Command,
   daysUntil,
@@ -32,11 +35,13 @@ import {
   type Settings,
   STATES,
   STORAGE_LABELS,
+  uploadBackupFile,
   useData,
   WEEKDAY_OPTIONS,
   WS_STATUS_LABELS,
 } from "../api";
 import {
+  AlertCircleIcon,
   BellIcon,
   CalendarIcon,
   CheckCircleIcon,
@@ -51,11 +56,14 @@ import {
   ShieldIcon,
   SparklesIcon,
   TrashIcon,
+  UploadIcon,
   UserIcon,
   WatchIcon,
 } from "../components/Icons";
 import {
+  BottomSheet,
   PasswordInput,
+  ProgressBar,
   StatusPill,
   statusTone,
   ToggleSwitch,
@@ -94,6 +102,7 @@ const API_PRESETS = [
 
 export default function SettingsPage(props: Props) {
   const settings = useData<Settings>("/settings");
+  const [restoreGen, setRestoreGen] = useState(0);
   if (!settings.data) {
     return (
       <section className="surface-card p-8 text-center text-sm text-ink-muted">
@@ -101,7 +110,14 @@ export default function SettingsPage(props: Props) {
       </section>
     );
   }
-  return <SettingsForm {...props} initial={settings.data} />;
+  return (
+    <SettingsForm
+      key={restoreGen}
+      {...props}
+      initial={settings.data}
+      onDataRestored={() => setRestoreGen((g) => g + 1)}
+    />
+  );
 }
 
 function SettingsForm({
@@ -109,7 +125,8 @@ function SettingsForm({
   tab,
   setTab,
   command,
-}: Props & { initial: Settings }) {
+  onDataRestored,
+}: Props & { initial: Settings; onDataRestored: () => void }) {
   const [profile, setProfile] = useState(initial.profile);
   const initialPace = initial.profile.threshold_pace;
   const [paceMin, setPaceMin] = useState(
@@ -143,6 +160,22 @@ function SettingsForm({
   const [currentPwd, setCurrentPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [confirmPwd, setConfirmPwd] = useState("");
+
+  // Full data migration export / import state
+  const [exportIncludeCreds, setExportIncludeCreds] = useState(true);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [lastExport, setLastExport] = useState<BackupExportResult | null>(null);
+  const [uploadingBackup, setUploadingBackup] = useState(false);
+  const [backupUploadProgress, setBackupUploadProgress] = useState<{
+    loaded: number;
+    total: number;
+  } | null>(null);
+  const [dragOverBackup, setDragOverBackup] = useState(false);
+  const [stagedBackup, setStagedBackup] = useState<BackupStagedPreview | null>(null);
+  const [restoreIncludeCreds, setRestoreIncludeCreds] = useState(true);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+
   const [goalPreds, setGoalPreds] = useState<{
     hasAbility: boolean;
     items: (GoalPrediction | null)[];
@@ -411,11 +444,84 @@ function SettingsForm({
     }));
   }, [diag.data]);
 
+  async function handleExportBackup() {
+    if (exportingBackup) return;
+    setExportingBackup(true);
+    try {
+      await command("全量迁移包已生成，正在开始下载", async () => {
+        const res = await api<BackupExportResult>("/backup/export", "POST", {
+          include_credentials: exportIncludeCreds,
+        });
+        setLastExport(res);
+        const link = document.createElement("a");
+        link.href = res.download_url;
+        link.download = res.filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      });
+    } finally {
+      setExportingBackup(false);
+    }
+  }
+
+  async function handleBackupFileSelected(file: File | null | undefined) {
+    if (!file || uploadingBackup || restoringBackup) return;
+    setUploadingBackup(true);
+    setBackupUploadProgress({ loaded: 0, total: file.size || 1 });
+    try {
+      await command("迁移包校验通过，请核对内容后确认导入", async () => {
+        const preview = await uploadBackupFile(file, (loaded, total) => {
+          setBackupUploadProgress({ loaded, total });
+        });
+        setStagedBackup(preview);
+        setRestoreIncludeCreds(preview.includes_credentials);
+      });
+    } finally {
+      setUploadingBackup(false);
+      setBackupUploadProgress(null);
+      if (backupInputRef.current) {
+        backupInputRef.current.value = "";
+      }
+    }
+  }
+
+  function handleCancelStaged() {
+    if (restoringBackup) return;
+    const tok = stagedBackup?.token;
+    setStagedBackup(null);
+    if (tok) {
+      api(`/backup/staged/${tok}`, "DELETE").catch(() => {});
+    }
+  }
+
+  async function handleConfirmRestore() {
+    if (!stagedBackup || restoringBackup) return;
+    setRestoringBackup(true);
+    const token = stagedBackup.token;
+    const includeCreds = stagedBackup.includes_credentials ? restoreIncludeCreds : false;
+    let restored = false;
+    try {
+      restored = await command("全量数据导入完成，全部记录与配置已更新", async () => {
+        await api<BackupRestoreResult>("/backup/restore", "POST", {
+          token,
+          restore_credentials: includeCreds,
+        });
+        setStagedBackup(null);
+      });
+    } finally {
+      setRestoringBackup(false);
+    }
+    if (restored) {
+      onDataRestored();
+    }
+  }
+
   const navTabs = [
     { id: "档案", subtitle: "心率阈值与备赛目标", icon: <UserIcon size={16} /> },
     { id: "算法", subtitle: "本地评分模型与 AI 辅助评价", icon: <CpuIcon size={16} /> },
     { id: "飞书", subtitle: "推卡渠道与长连接指令", icon: <BellIcon size={16} /> },
-    { id: "系统", subtitle: "健康状态、存储与诊断", icon: <ServerIcon size={16} /> },
+    { id: "系统", subtitle: "健康状态、数据迁移与安全", icon: <ServerIcon size={16} /> },
   ];
 
   return (
@@ -1936,10 +2042,16 @@ function SettingsForm({
                     <span className="text-[11px] text-ink-subtle">本地数据库</span>
                     <div className="mt-1">
                       <StatusPill
-                        tone={diag.data.health.database === "ok" ? "success" : "warning"}
+                        tone={
+                          ["ok", "sqlite-wal"].includes(diag.data.health.database)
+                            ? "success"
+                            : "warning"
+                        }
                         dot
                       >
-                        {diag.data.health.database === "ok" ? "正常" : diag.data.health.database}
+                        {["ok", "sqlite-wal"].includes(diag.data.health.database)
+                          ? "运行正常"
+                          : diag.data.health.database}
                       </StatusPill>
                     </div>
                   </div>
@@ -2008,6 +2120,267 @@ function SettingsForm({
                     ))}
                   </div>
                 </div>
+
+                {/* Full Server Data Migration (Export / Import) */}
+                <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-road-soft text-road">
+                        <ServerIcon size={16} />
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-ink">全量数据迁移</h3>
+                        <p className="text-xs text-ink-subtle mt-0.5 leading-relaxed">
+                          更换服务器或备份整机数据时，可导出单个压缩文件，在新服务器手动上传即可完整还原。
+                        </p>
+                      </div>
+                    </div>
+                    <StatusPill tone="info" className="shrink-0">
+                      离线文件迁移
+                    </StatusPill>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {/* Export column */}
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 flex flex-col justify-between gap-3.5">
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-bold text-ink">导出迁移包</h4>
+                          <span className="text-[11px] font-mono text-ink-subtle">.zip</span>
+                        </div>
+                        <p className="text-xs text-ink-muted leading-relaxed">
+                          打包全部跑步记录、原始运动文件、历史评分、周期复盘及个人配置；不会包含本机控制台访问密码。
+                        </p>
+                        <div className="rounded-xl border border-slate-200/80 bg-white p-3">
+                          <ToggleSwitch
+                            checked={exportIncludeCreds}
+                            onChange={setExportIncludeCreds}
+                            disabled={exportingBackup}
+                            label="同时导出佳明、AI 与飞书密钥"
+                            description="开启后在新服务器导入即可直接恢复同步与推送；仅做数据归档时可关闭。"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {lastExport && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 leading-relaxed">
+                            已导出{" "}
+                            <strong className="font-mono break-all">{lastExport.filename}</strong>
+                            <span className="inline-block whitespace-nowrap ml-1">
+                              （{formatBytes(lastExport.size_bytes)} · {lastExport.counts.activities}{" "}
+                              条记录）
+                            </span>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-primary w-full"
+                          disabled={exportingBackup || uploadingBackup || restoringBackup}
+                          onClick={handleExportBackup}
+                        >
+                          <DownloadIcon size={15} />
+                          {exportingBackup ? "正在打包迁移文件…" : "打包并导出迁移包"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Import column */}
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 flex flex-col justify-between gap-3.5">
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-bold text-ink">导入迁移包</h4>
+                          <span className="text-[11px] text-ink-subtle">先核对再覆盖</span>
+                        </div>
+                        <p className="text-xs text-ink-muted leading-relaxed">
+                          上传旧服务器导出的迁移包，核对数据条目后一键替换本机数据；当前访问密码保持不变。
+                        </p>
+                      </div>
+
+                      <div>
+                        <input
+                          ref={backupInputRef}
+                          id="backup-upload-input"
+                          type="file"
+                          accept=".zip,application/zip"
+                          className="sr-only"
+                          disabled={uploadingBackup || restoringBackup || exportingBackup}
+                          onChange={(e) => handleBackupFileSelected(e.target.files?.[0])}
+                        />
+                        <label
+                          htmlFor="backup-upload-input"
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            if (!uploadingBackup && !restoringBackup) setDragOverBackup(true);
+                          }}
+                          onDragLeave={() => setDragOverBackup(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setDragOverBackup(false);
+                            const file = e.dataTransfer.files?.[0];
+                            if (file) void handleBackupFileSelected(file);
+                          }}
+                          className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center transition ${
+                            uploadingBackup || restoringBackup || exportingBackup
+                              ? "border-slate-200 bg-white/60 opacity-70 cursor-not-allowed"
+                              : dragOverBackup
+                                ? "border-coral bg-coral-soft/50 cursor-pointer"
+                                : "border-slate-300 bg-white hover:border-coral/70 hover:bg-coral-soft/20 cursor-pointer"
+                          }`}
+                        >
+                          {uploadingBackup ? (
+                            <div className="w-full space-y-2">
+                              <p className="text-xs font-semibold text-ink">
+                                {backupUploadProgress &&
+                                backupUploadProgress.loaded >= backupUploadProgress.total
+                                  ? "文件已上传，正在校验完整性…"
+                                  : "正在上传迁移包…"}
+                              </p>
+                              <ProgressBar
+                                value={backupUploadProgress?.loaded ?? 0}
+                                max={backupUploadProgress?.total ?? 100}
+                                tone="coral"
+                                indeterminate={Boolean(
+                                  backupUploadProgress &&
+                                    backupUploadProgress.loaded >= backupUploadProgress.total
+                                )}
+                              />
+                              {backupUploadProgress && (
+                                <p className="font-mono text-[11px] text-ink-subtle tabular-nums">
+                                  {formatBytes(backupUploadProgress.loaded)} /{" "}
+                                  {formatBytes(backupUploadProgress.total)}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <>
+                              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-ink mb-2">
+                                <UploadIcon size={18} />
+                              </span>
+                              <span className="text-xs font-semibold text-ink">
+                                点击选择或拖入迁移包（.zip）
+                              </span>
+                              <span className="mt-1 text-[11px] text-ink-subtle">
+                                上传后先展示数据清单，不会立即覆盖现有记录
+                              </span>
+                            </>
+                          )}
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Confirm Restore BottomSheet */}
+                <BottomSheet
+                  open={Boolean(stagedBackup)}
+                  onClose={handleCancelStaged}
+                  title="确认导入全量迁移包"
+                  subtitle={
+                    stagedBackup
+                      ? `导出于 ${formatDateTime(stagedBackup.created_at)} · ${formatBytes(stagedBackup.size_bytes)}${stagedBackup.app_version ? ` · v${stagedBackup.app_version}` : ""}`
+                      : undefined
+                  }
+                  icon={<ServerIcon size={18} className="text-road" />}
+                  maxWidthClass="md:max-w-lg"
+                  historyKey="backup-restore"
+                  role="alertdialog"
+                  footer={
+                    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5">
+                      <button
+                        type="button"
+                        className="btn-secondary w-full sm:w-auto"
+                        disabled={restoringBackup}
+                        onClick={handleCancelStaged}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-coral w-full sm:w-auto"
+                        disabled={restoringBackup}
+                        onClick={handleConfirmRestore}
+                      >
+                        <UploadIcon size={14} />
+                        {restoringBackup ? "正在安全导入…" : "确认覆盖并导入"}
+                      </button>
+                    </div>
+                  }
+                >
+                  {stagedBackup && (
+                    <div className="space-y-4">
+                      <div>
+                        <p className="text-xs font-semibold text-ink mb-2">迁移包数据清单</p>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <div className="rounded-xl bg-slate-50 border border-slate-100 p-2.5 text-center">
+                            <span className="block text-[11px] text-ink-subtle">跑步记录</span>
+                            <span className="mt-0.5 block font-mono text-base font-bold text-ink tabular-nums">
+                              {stagedBackup.counts.activities}
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 border border-slate-100 p-2.5 text-center">
+                            <span className="block text-[11px] text-ink-subtle">已评分</span>
+                            <span className="mt-0.5 block font-mono text-base font-bold text-ink tabular-nums">
+                              {stagedBackup.counts.evaluations}
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 border border-slate-100 p-2.5 text-center">
+                            <span className="block text-[11px] text-ink-subtle">周期复盘</span>
+                            <span className="mt-0.5 block font-mono text-base font-bold text-ink tabular-nums">
+                              {stagedBackup.counts.periodic_reports}
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-slate-50 border border-slate-100 p-2.5 text-center">
+                            <span className="block text-[11px] text-ink-subtle">原始文件</span>
+                            <span className="mt-0.5 block font-mono text-base font-bold text-ink tabular-nums">
+                              {stagedBackup.counts.raw_fit_files}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 flex items-start gap-2.5 text-xs text-amber-950 leading-relaxed">
+                        <AlertCircleIcon size={16} className="mt-0.5 text-amber-600 shrink-0" />
+                        <div className="space-y-1">
+                          <p className="font-semibold">导入前请确认</p>
+                          {stagedBackup.current_counts.activities > 0 ? (
+                            <p>
+                              当前服务器已有{" "}
+                              <strong className="font-mono">
+                                {stagedBackup.current_counts.activities}
+                              </strong>{" "}
+                              条跑步记录和{" "}
+                              <strong className="font-mono">
+                                {stagedBackup.current_counts.periodic_reports}
+                              </strong>{" "}
+                              份周期复盘。继续导入将用迁移包完全替换现有数据；本机控制台访问密码会继续保留，不会退出登录。
+                            </p>
+                          ) : (
+                            <p>
+                              当前服务器暂无跑步记录，导入后将完整还原迁移包内的所有记录与配置；本机控制台访问密码会继续保留。
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {stagedBackup.includes_credentials ? (
+                        <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                          <ToggleSwitch
+                            checked={restoreIncludeCreds}
+                            onChange={setRestoreIncludeCreds}
+                            disabled={restoringBackup}
+                            label="同时恢复佳明、AI 与飞书密钥"
+                            description="关闭时将保留当前服务器已配置的外部服务密钥。"
+                          />
+                        </div>
+                      ) : (
+                        <p className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 text-xs text-ink-muted">
+                          此迁移包未包含外部服务密钥，导入后将保留当前服务器现有的密钥配置。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </BottomSheet>
 
                 {/* Single-User Web Password & LAN Security Panel */}
                 <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 space-y-4">

@@ -154,6 +154,8 @@ class Listener:
             self.loop.call_soon_threadsafe(self.loop.stop)
 
     def start(self):
+        self.stop_event.clear()
+        self.changed.clear()
         self.thread = threading.Thread(target=self.run, daemon=True, name="chasqui-feishu-ws")
         self.thread.start()
 

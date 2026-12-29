@@ -99,6 +99,85 @@ export function uploadZipFile(
   });
 }
 
+export interface BackupCounts {
+  activities: number;
+  evaluations: number;
+  scoring_runs: number;
+  periodic_reports: number;
+  raw_fit_files: number;
+  raw_json_files: number;
+  parsed_series_files: number;
+  total_bytes?: number;
+}
+
+export interface BackupExportResult {
+  token: string;
+  filename: string;
+  size_bytes: number;
+  created_at: string;
+  includes_credentials: boolean;
+  counts: BackupCounts;
+  download_url: string;
+}
+
+export interface BackupStagedPreview {
+  token: string;
+  created_at: string | null;
+  app_version: string | null;
+  schema_version: number | null;
+  includes_credentials: boolean;
+  size_bytes: number;
+  uncompressed_bytes: number;
+  counts: BackupCounts;
+  current_counts: BackupCounts;
+}
+
+export interface BackupRestoreResult {
+  ok: boolean;
+  counts: BackupCounts;
+  restored_credentials: boolean;
+  preserved_web_auth: boolean;
+}
+
+export function uploadBackupFile(
+  file: File,
+  onProgress?: (loaded: number, total: number) => void
+): Promise<BackupStagedPreview> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", prefix + "/backup/upload");
+    xhr.setRequestHeader("Content-Type", "application/zip");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        onProgress(ev.loaded, ev.total);
+      }
+    };
+    xhr.onload = () => {
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(xhr.responseText || "{}") as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+      if (xhr.status === 401) {
+        authRequiredHandler?.();
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as unknown as BackupStagedPreview);
+      } else {
+        reject(
+          new Error(
+            typeof data.detail === "string" ? data.detail : `上传失败 (${xhr.status})`
+          )
+        );
+      }
+    };
+    xhr.onerror = () => reject(new Error("网络连接异常，迁移包上传中断"));
+    xhr.onabort = () => reject(new Error("迁移包上传已取消"));
+    xhr.send(file);
+  });
+}
+
 export function useData<T>(path: string, poll = 0, enabled = true) {
   return useQuery({
     queryKey: [path],

@@ -34,6 +34,7 @@ test("本机控制台：冷启动首页引导、保存档案、刷新、空状�
   await expect(page).toHaveTitle(/Chasqui/);
   // Cold start shows 3-step onboarding rather than fake charts
   await expect(page.getByText("立即导入佳明 ZIP 或同步数据")).toBeVisible();
+  await expect(page.getByRole("button", { name: "从旧服务器迁移导入" })).toBeVisible();
 
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "系统设置", exact: true }).click();
   await page.getByLabel("最大心率", { exact: true }).fill("184");
@@ -204,6 +205,28 @@ test("Phase 2 全链路：导入 FIT、能力总览 ECharts（0 CSP 报错）、
   await page.getByLabel("访问密码").fill("chasqui-e2e-2026");
   await page.getByRole("button", { name: "解锁工作台" }).click();
   await expect(page.getByRole("heading", { name: "控制台访问认证" })).toBeHidden();
+
+  // 6b. Full Data Migration (export -> download -> upload preview -> confirm restore with password preserved)
+  await expect(page.getByRole("heading", { name: "全量数据迁移" })).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "打包并导出迁移包" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/^chasqui-backup-.*\.zip$/);
+  const backupPath = await download.path();
+  expect(backupPath).toBeTruthy();
+  await expect(page.getByText(/已导出 chasqui-backup-/)).toBeVisible();
+
+  await page.locator("#backup-upload-input").setInputFiles(backupPath!);
+  const restoreDialog = page.getByRole("alertdialog");
+  await expect(restoreDialog.getByText("确认导入全量迁移包")).toBeVisible();
+  await expect(restoreDialog.getByText("迁移包数据清单")).toBeVisible();
+  await expect(restoreDialog.getByText(/当前服务器已有/)).toBeVisible();
+  await restoreDialog.getByRole("button", { name: "确认覆盖并导入" }).click();
+  await expect(page.getByRole("status")).toContainText("全量数据导入完成");
+  await expect(restoreDialog).toBeHidden();
+  // Still logged in and web password preserved
+  await expect(page.getByText("密码保护已开启")).toBeVisible();
 
   // Disable password to leave clean state
   await page.getByLabel("当前密码").fill("chasqui-e2e-2026");

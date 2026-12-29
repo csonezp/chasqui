@@ -15,9 +15,10 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Body, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from chasqui.ai.call_log import call_context
@@ -58,6 +59,7 @@ from chasqui.server.analytics import (
     sync_profile_reference,
 )
 from chasqui.server.auth import COOKIE_NAME, SESSION_TTL_S, AuthManager
+from chasqui.server.backup import MAX_BACKUP_UPLOAD, SAFETY_FREE_BYTES, BackupService
 from chasqui.server.scheduler import Scheduler
 from chasqui.server.task_manager import TERMINAL, TaskManager
 
@@ -134,9 +136,19 @@ class WebPasswordUpdate(Model):
     current_password: str | None = Field(default=None, max_length=128)
 
 
+class BackupExportRequest(Model):
+    include_credentials: bool = True
+
+
+class BackupRestoreRequest(Model):
+    token: str = Field(min_length=8, max_length=64, pattern=r"^[a-f0-9]+$")
+    restore_credentials: bool = True
+
+
 DEFAULT_PROBE = Probe()
 DEFAULT_REPLAY = Replay()
 DEFAULT_REPORT_GEN = ReportGenerate()
+DEFAULT_BACKUP_EXPORT = BackupExportRequest()
 
 
 def _allowed_hosts():
@@ -159,11 +171,14 @@ def create_app(directory=None, web_dir=None):
     manager = TaskManager(store, personal, password, Engine(store, executor), reports=reports)
     sender, listener = Outbox(store), Listener(store, manager)
     scheduler = Scheduler(store, manager)
+    backup = BackupService(store, app_version="0.2.0")
+    workers_started = False
     for logger in ("garminconnect", "garth", "lark_oapi", "Lark", "httpx", "httpcore"):
         logging.getLogger(logger).setLevel(logging.CRITICAL + 1)
 
     @asynccontextmanager
     async def lifespan(app):
+        nonlocal workers_started
         with (files.root / ".service.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -171,22 +186,31 @@ def create_app(directory=None, web_dir=None):
                 raise RuntimeError("数据目录已由另一个服务使用") from None
             for partial in (files.root / "uploads_tmp").glob("*.part"):
                 partial.unlink(missing_ok=True)
+            backup.cleanup_stale(startup=True)
             manager.start()
             sender.start()
             listener.start()
             scheduler.reload()
             scheduler.clock.start()
+            workers_started = True
             try:
                 yield
             finally:
+                workers_started = False
                 scheduler.clock.shutdown(wait=False)
                 listener.stop()
                 sender.stop_event.set()
                 await asyncio.to_thread(manager.stop)
-                await asyncio.to_thread(sender.thread.join)
+                await asyncio.to_thread(sender.stop)
 
     app = FastAPI(title="Chasqui · 跑步训练日志", version="0.2.0", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.state.store, app.state.manager, app.state.listener, app.state.auth = store, manager, listener, auth
+    app.state.store, app.state.manager, app.state.listener, app.state.auth, app.state.backup = (
+        store,
+        manager,
+        listener,
+        auth,
+        backup,
+    )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts())
 
     @app.get("/docs", include_in_schema=False)
@@ -942,6 +966,115 @@ def create_app(directory=None, web_dir=None):
                 "SELECT event_type,payload_json,created_at FROM task_events ORDER BY event_id DESC LIMIT 20"
             ),
         }
+
+    @app.post(PREFIX + "/backup/export")
+    async def export_backup(body: BackupExportRequest = DEFAULT_BACKUP_EXPORT):
+        result = await asyncio.to_thread(
+            backup.prepare_export, include_credentials=body.include_credentials
+        )
+        return {
+            **result,
+            "download_url": f"{PREFIX}/backup/export/{result['token']}",
+        }
+
+    @app.get(PREFIX + "/backup/export/{token}")
+    def download_backup(token: str):
+        if not token or not all(ch in "0123456789abcdef" for ch in token):
+            raise PublicError("无效的下载凭证", 400)
+        path, filename = backup.pop_export(token)
+        return FileResponse(
+            path,
+            media_type="application/zip",
+            filename=filename,
+            headers={"Cache-Control": "no-store"},
+            background=BackgroundTask(path.unlink, missing_ok=True),
+        )
+
+    @app.post(PREFIX + "/backup/upload")
+    async def upload_backup(request: Request):
+        identity = uuid4().hex
+        target = files.root / "uploads_tmp" / f"restore-{identity}.part"
+        content_type = request.headers.get("content-type", "").split(";")[0]
+        try:
+            declared = int(request.headers.get("content-length", 0))
+        except ValueError:
+            raise PublicError("上传长度无效") from None
+        if declared > MAX_BACKUP_UPLOAD or declared > shutil.disk_usage(target.parent).free - SAFETY_FREE_BYTES:
+            raise PublicError("迁移包过大或服务器磁盘空间不足", 413)
+
+        async def chunks():
+            if content_type == "multipart/form-data":
+                if not declared:
+                    raise PublicError("表单上传需要 Content-Length", 411)
+                async with request.form(max_files=1, max_fields=2) as form:
+                    entry = form.get("file")
+                    if not hasattr(entry, "read"):
+                        raise PublicError("缺少 file 字段")
+                    while part := await entry.read(CHUNK):
+                        yield part
+            elif content_type in {
+                "application/zip",
+                "application/octet-stream",
+                "application/x-zip-compressed",
+            }:
+                async for part in request.stream():
+                    yield part
+            else:
+                raise PublicError("请上传 Chasqui 导出的 .zip 迁移包", 415)
+
+        size = 0
+        try:
+            with target.open("xb") as output:
+                target.chmod(0o600)
+                async for chunk in chunks():
+                    size += len(chunk)
+                    if size > MAX_BACKUP_UPLOAD:
+                        raise PublicError("迁移包超过上传上限", 413)
+                    if not declared and len(chunk) + SAFETY_FREE_BYTES > shutil.disk_usage(target.parent).free:
+                        raise PublicError("临时磁盘空间不足", 507)
+                    await asyncio.to_thread(output.write, chunk)
+            return await asyncio.to_thread(backup.stage_upload, target)
+        finally:
+            target.unlink(missing_ok=True)
+
+    @app.delete(PREFIX + "/backup/staged/{token}")
+    def discard_staged_backup(token: str):
+        if token and all(ch in "0123456789abcdef" for ch in token):
+            backup.discard_staged(token)
+        return {"ok": True}
+
+    @app.post(PREFIX + "/backup/restore")
+    async def restore_backup(body: BackupRestoreRequest):
+        def _pause_workers():
+            password.pending.clear()
+            if workers_started:
+                listener.stop()
+                sender.stop()
+                manager.stop()
+
+        def _resume_workers():
+            if workers_started:
+                manager.start()
+                sender.start()
+                listener.start()
+
+        scheduler_was_running = bool(scheduler.clock.running)
+        if scheduler_was_running:
+            scheduler.clock.pause()
+        try:
+            return await asyncio.to_thread(
+                backup.restore,
+                body.token,
+                restore_credentials=body.restore_credentials,
+                pause_services=_pause_workers,
+                resume_services=_resume_workers,
+            )
+        finally:
+            if scheduler_was_running:
+                try:
+                    scheduler.reload()
+                finally:
+                    scheduler.clock.resume()
 
     dist = Path(web_dir or os.getenv("CHASQUI_WEB", "web/dist"))
     if (dist / "index.html").is_file():

@@ -41,6 +41,7 @@ import {
   FileTextIcon,
   MountainIcon,
   RouteIcon,
+  ServerIcon,
   SparklesIcon,
   UploadIcon,
 } from "../components/Icons";
@@ -648,6 +649,14 @@ export default function Dashboard({
                 >
                   <CpuIcon size={15} />
                   查看算法与 AI 设置
+                </button>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-sm font-medium text-white transition hover:bg-white/15"
+                  onClick={() => onNavigateSettings("系统")}
+                >
+                  <ServerIcon size={15} />
+                  从旧服务器迁移导入
                 </button>
               </div>
             </div>

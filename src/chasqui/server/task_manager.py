@@ -161,6 +161,7 @@ class TaskManager:
             self.transition(conn, task["task_id"], "queued", "恢复已耗尽重试的旧评分任务")
 
     def start(self):
+        self.stopping.clear()
         with self.store.write() as conn:
             for row in conn.execute("SELECT task_id FROM background_tasks WHERE status='running'").fetchall():
                 self.transition(conn, row[0], "interrupted", "服务上次中断，可从断点恢复")
@@ -177,10 +178,10 @@ class TaskManager:
     def stop(self):
         self.stopping.set()
         self._wake_all()
-        if self.thread:
-            self.thread.join()
-        if self.report_thread:
-            self.report_thread.join()
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=10)
+        if self.report_thread and self.report_thread.is_alive():
+            self.report_thread.join(timeout=10)
 
     def submit(self, kind, params=None, task_id=None):
         identity = task_id or uuid4().hex
