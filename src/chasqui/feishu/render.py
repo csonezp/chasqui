@@ -82,7 +82,9 @@ TRAIL_DIMS = (
     ("downhill_control", "下坡"),
 )
 
-_REGULAR_FONTS = (
+_BUNDLED_VF_FONT = Path(__file__).resolve().parent / "fonts" / "NotoSansSC-VF.ttf"
+
+_SYSTEM_REGULAR_CJK_FONTS = (
     ("/System/Library/Fonts/PingFang.ttc", 0),
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
@@ -91,10 +93,9 @@ _REGULAR_FONTS = (
     ("/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf", 0),
     ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
     ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
-    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
 )
 
-_BOLD_FONTS = (
+_SYSTEM_BOLD_CJK_FONTS = (
     ("/System/Library/Fonts/PingFang.ttc", 2),
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 2),
@@ -103,13 +104,34 @@ _BOLD_FONTS = (
     ("/usr/share/fonts/opentype/noto/NotoSansCJKsc-Bold.otf", 0),
     ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
     ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
-    ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
 )
+
+_FALLBACK_LATIN_FONTS = (
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+)
+
+
+def _load_bundled_cjk_font(size: int, bold: bool = False):
+    if not _BUNDLED_VF_FONT.is_file():
+        return None
+    try:
+        font = ImageFont.truetype(str(_BUNDLED_VF_FONT), size=size)
+        try:
+            font.set_variation_by_axes([700 if bold else 400])
+        except (OSError, ValueError):
+            pass
+        return font
+    except OSError:
+        return None
 
 
 @lru_cache(maxsize=64)
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = _BOLD_FONTS if bold else _REGULAR_FONTS
+    # Prefer bundled Noto Sans SC (guaranteed CJK glyphs on bare Linux / Docker / macOS)
+    bundled = _load_bundled_cjk_font(size, bold=bold)
+    if bundled is not None:
+        return bundled
+    candidates = _SYSTEM_BOLD_CJK_FONTS if bold else _SYSTEM_REGULAR_CJK_FONTS
     for path_str, index in candidates:
         if Path(path_str).is_file():
             try:
@@ -119,6 +141,13 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.I
                     return ImageFont.truetype(path_str, size=size, index=0)
                 except OSError:
                     continue
+    for bold_p, reg_p in _FALLBACK_LATIN_FONTS:
+        p = bold_p if bold else reg_p
+        if Path(p).is_file():
+            try:
+                return ImageFont.truetype(p, size=size)
+            except OSError:
+                continue
     return ImageFont.load_default()
 
 
@@ -821,11 +850,11 @@ def _render_single_run_composed(data: dict, series_points: list[dict] | None = N
             d3.text((ix + 14, sy + 12), r["label"], font=f_km, fill=INK if not r["is_partial"] else INK_MUTED)
             tag_x = ix + 14 + _tw(d3, r["label"], f_km) + 10
             if r["is_partial"]:
-                _draw_pill(d3, tag_x, sy + 12, f"{r['distance_m'] / 1000.0:.2f}k", f_tag, "#EEF2F6", INK_MUTED, pad_x=10, pad_y=4)
+                _draw_pill(d3, tag_x, sy + 14, f"{r['distance_m'] / 1000.0:.2f}k", f_tag, "#EEF2F6", INK_MUTED, pad_x=10, pad_y=4)
             elif is_fast:
-                _draw_pill(d3, tag_x, sy + 12, "最快", f_tag, SUCCESS_SOFT, SUCCESS, pad_x=10, pad_y=4)
+                _draw_pill(d3, tag_x, sy + 14, "最快", f_tag, SUCCESS_SOFT, SUCCESS, pad_x=10, pad_y=4)
             elif is_slow:
-                _draw_pill(d3, tag_x, sy + 12, "最慢", f_tag, WARNING_SOFT, WARNING, pad_x=10, pad_y=4)
+                _draw_pill(d3, tag_x, sy + 14, "最慢", f_tag, WARNING_SOFT, WARNING, pad_x=10, pad_y=4)
 
             # Visual pace bar
             p_val = r.get("pace_s_km")
