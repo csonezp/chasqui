@@ -1,7 +1,9 @@
 import base64
 import hashlib
 import hmac
+import io
 import json
+import logging
 import threading
 import time
 from uuid import NAMESPACE_URL, uuid5
@@ -10,6 +12,9 @@ import httpx
 
 from chasqui.config import PublicError, dump, now
 from chasqui.feishu.cards import make_card
+from chasqui.feishu.render import render_card_png
+
+logger = logging.getLogger(__name__)
 
 
 def _api_failure(response):
@@ -114,6 +119,50 @@ class Outbox:
             )
         return True
 
+    def _load_series_points(self, activity_id):
+        if not activity_id:
+            return None
+        try:
+            row = self.store.one("SELECT parsed_series_path FROM activities WHERE activity_id=?", (activity_id,))
+            if not row or not row["parsed_series_path"]:
+                return None
+            path = self.store.files.root / row["parsed_series_path"]
+            if not path.is_file():
+                return None
+            return json.loads(path.read_bytes())
+        except Exception:
+            return None
+
+    def _upload_card_image(self, client, card_type, payload, activity_id=None):
+        """Render HD PNG report and upload via im.v1.image.create; returns None on fallback."""
+        try:
+            series_points = self._load_series_points(activity_id) if card_type == "single_run" else None
+            png_bytes = render_card_png(card_type, payload, series_points=series_points)
+            if not png_bytes:
+                return None
+            from lark_oapi.api.im.v1 import CreateImageRequest, CreateImageRequestBody
+
+            req = (
+                CreateImageRequest.builder()
+                .request_body(
+                    CreateImageRequestBody.builder()
+                    .image_type("message")
+                    .image(io.BytesIO(png_bytes))
+                    .build()
+                )
+                .build()
+            )
+            resp = client.im.v1.image.create(req)
+            if resp.success() and resp.data and resp.data.image_key:
+                return resp.data.image_key
+            logger.warning(
+                "Feishu image upload failed (code=%s); falling back to text Card 2.0",
+                getattr(resp, "code", None),
+            )
+        except Exception as exc:
+            logger.warning("Feishu image render/upload skipped (%s); falling back to text Card 2.0", type(exc).__name__)
+        return None
+
     def send_app(self, config, row, payload):
         import lark_oapi as lark
         from lark_oapi.api.im.v1 import (
@@ -150,6 +199,8 @@ class Outbox:
             )
             response = client.im.v1.message.reply(request)
         else:
+            image_key = self._upload_card_image(client, row["card_type"], payload, row["activity_id"])
+            card_obj = make_card(row["card_type"], payload, config["dashboard_url"], image_key=image_key)
             request = (
                 CreateMessageRequest.builder()
                 .receive_id_type("open_id")
@@ -157,7 +208,7 @@ class Outbox:
                     CreateMessageRequestBody.builder()
                     .receive_id(config["open_id"])
                     .msg_type("interactive")
-                    .content(dump(make_card(row["card_type"], payload, config["dashboard_url"])))
+                    .content(dump(card_obj))
                     .uuid(token)
                     .build()
                 )

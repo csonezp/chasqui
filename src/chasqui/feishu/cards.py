@@ -170,6 +170,17 @@ def _button_element(label, url):
     }
 
 
+def _img_element(image_key, alt_text):
+    return {
+        "tag": "img",
+        "img_key": image_key,
+        "scale_type": "fit_horizontal",
+        "preview": True,
+        "margin": "0px -12px 0px -12px",
+        "alt": {"tag": "plain_text", "content": str(alt_text or "Chasqui 战报")[:100]},
+    }
+
+
 def _metric_col(label, value, sub=None, *, value_size="heading", align="left"):
     """Build a crisp mobile-first vertical KPI column with explicit Card 2.0 text_size hierarchy."""
     elems = [
@@ -544,7 +555,7 @@ def _build_splits_section(splits, *, is_trail=False, total_elev_gain_m=None):
     ]
 
 
-def _build_single_run_card(data, base_url):
+def _build_single_run_card(data, base_url, *, image_key=None):
     result = data["result"]
     scores = result["single_scores"]
     overall = result["overall_scores_update"]
@@ -580,6 +591,59 @@ def _build_single_run_card(data, base_url):
         header_tags.append(_text_tag(f"数据 {grade}", GRADE_COLORS.get(grade, "orange")))
     elif data.get("calibrated"):
         header_tags.append(_text_tag("已校准", "wathet"))
+
+    def _coach_panel():
+        coach_elems = []
+        if review.get("headline"):
+            coach_elems.append(_md(f"**{review['headline']}**", size="heading"))
+        coach_lines = []
+        if review.get("summary"):
+            coach_lines.append(review["summary"])
+        if overall.get("update_reasoning"):
+            coach_lines.append(f"<font color='grey'>{overall['update_reasoning']}</font>")
+        if review.get("highlights"):
+            coach_lines.append("<text_tag color='green'>亮点</text_tag> " + "；".join(review["highlights"][:3]))
+        if review.get("issues"):
+            coach_lines.append("<text_tag color='orange'>待改进</text_tag> " + "；".join(review["issues"][:2]))
+        if review.get("next_workout_suggestion"):
+            coach_lines.append("**下次建议**：" + review["next_workout_suggestion"])
+        if review.get("recovery_tip"):
+            coach_lines.append("**恢复提示**：" + review["recovery_tip"])
+        if coach_lines:
+            coach_elems.append(_md("\n\n".join(coach_lines)[:6000], size="normal"))
+        next_teaser = _short_snippet(review.get("next_workout_suggestion"), limit=20)
+        return _collapsible_panel(
+            "私教复盘与建议",
+            f"下次：{next_teaser}" if next_teaser else "亮点 · 改进 · 恢复建议",
+            coach_elems,
+            expanded=False,
+        )
+
+    header = {
+        "title": {"tag": "plain_text", "content": title},
+        "template": template,
+    }
+    if subtitle:
+        header["subtitle"] = {"tag": "plain_text", "content": subtitle}
+    if header_tags:
+        header["text_tag_list"] = header_tags[:3]
+
+    if image_key:
+        img_elements = [_img_element(image_key, title), _coach_panel()]
+        if base_url:
+            target = f"{base_url}/#/activities/{activity_id}" if activity_id else base_url
+            img_elements.append(_button_element("查看轨迹与配速曲线", target))
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True},
+            "header": header,
+            "body": {
+                "direction": "vertical",
+                "padding": "12px 12px 14px 12px",
+                "vertical_spacing": "10px",
+                "elements": img_elements,
+            },
+        }
 
     elements = []
 
@@ -940,46 +1004,11 @@ def _build_single_run_card(data, base_url):
             )
 
     # --- [Collapsible 4] Coach Review & Suggestions ---
-    coach_elems = []
-    if review.get("headline"):
-        coach_elems.append(_md(f"**{review['headline']}**", size="heading"))
-    coach_lines = []
-    if review.get("summary"):
-        coach_lines.append(review["summary"])
-    if overall.get("update_reasoning"):
-        coach_lines.append(f"<font color='grey'>{overall['update_reasoning']}</font>")
-    if review.get("highlights"):
-        coach_lines.append("<text_tag color='green'>亮点</text_tag> " + "；".join(review["highlights"][:3]))
-    if review.get("issues"):
-        coach_lines.append("<text_tag color='orange'>待改进</text_tag> " + "；".join(review["issues"][:2]))
-    if review.get("next_workout_suggestion"):
-        coach_lines.append("**下次建议**：" + review["next_workout_suggestion"])
-    if review.get("recovery_tip"):
-        coach_lines.append("**恢复提示**：" + review["recovery_tip"])
-    if coach_lines:
-        coach_elems.append(_md("\n\n".join(coach_lines)[:6000], size="normal"))
-    next_teaser = _short_snippet(review.get("next_workout_suggestion"), limit=20)
-    elements.append(
-        _collapsible_panel(
-            "私教复盘与建议",
-            f"下次：{next_teaser}" if next_teaser else "亮点 · 改进 · 恢复建议",
-            coach_elems,
-            expanded=False,
-        )
-    )
+    elements.append(_coach_panel())
 
     if base_url:
         target = f"{base_url}/#/activities/{activity_id}" if activity_id else base_url
         elements.append(_button_element("查看轨迹与配速曲线", target))
-
-    header = {
-        "title": {"tag": "plain_text", "content": title},
-        "template": template,
-    }
-    if subtitle:
-        header["subtitle"] = {"tag": "plain_text", "content": subtitle}
-    if header_tags:
-        header["text_tag_list"] = header_tags[:3]
 
     return {
         "schema": "2.0",
@@ -994,7 +1023,7 @@ def _build_single_run_card(data, base_url):
     }
 
 
-def _build_periodic_report_card(data, base_url):
+def _build_periodic_report_card(data, base_url, *, image_key=None):
     stats = data.get("stats") or {}
     report = data.get("report") or {}
     report_id = data.get("report_id")
@@ -1018,6 +1047,53 @@ def _build_periodic_report_card(data, base_url):
     if vol_pct is not None:
         vol_color = "orange" if vol_pct > 25 else ("green" if vol_pct > 0 else "neutral")
         header_tags.append(_text_tag(f"跑量 {vol_pct:+.1f}%", vol_color))
+
+    def _review_panel():
+        body_elems = []
+        if report.get("headline"):
+            body_elems.append(_md(f"**{report['headline']}**", size="heading"))
+        body_lines = []
+        if report.get("summary"):
+            body_lines.append(report["summary"])
+        if report.get("highlights"):
+            body_lines.append("<text_tag color='green'>亮点</text_tag> " + "；".join(report["highlights"][:3]))
+        if report.get("fatigue_and_risk"):
+            body_lines.append("<text_tag color='orange'>负荷与风险</text_tag> " + report["fatigue_and_risk"])
+        if report.get("next_period_focus"):
+            body_lines.append("**下周期重点**：\n" + "\n".join(f"- {item}" for item in report["next_period_focus"][:4]))
+        if body_lines:
+            body_elems.append(_md("\n\n".join(body_lines)[:6000], size="normal"))
+        if not body_elems:
+            return None
+        return _collapsible_panel("周期复盘总结与下周期重点", "亮点 · 负荷 · 下周期重点", body_elems, expanded=False)
+
+    header = {
+        "title": {"tag": "plain_text", "content": title},
+        "template": template,
+        "text_tag_list": header_tags[:3],
+    }
+    if subtitle:
+        header["subtitle"] = {"tag": "plain_text", "content": subtitle}
+
+    if image_key:
+        img_elements = [_img_element(image_key, title)]
+        rev_panel = _review_panel()
+        if rev_panel:
+            img_elements.append(rev_panel)
+        if base_url:
+            target = f"{base_url}/#/reports/{report_id}" if report_id else f"{base_url}/#/reports"
+            img_elements.append(_button_element("查看完整周期复盘", target))
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True},
+            "header": header,
+            "body": {
+                "direction": "vertical",
+                "padding": "12px 12px 14px 12px",
+                "vertical_spacing": "10px",
+                "elements": img_elements,
+            },
+        }
 
     elements = []
 
@@ -1194,34 +1270,13 @@ def _build_periodic_report_card(data, base_url):
         )
 
     # --- [Collapsible 3] Period Review & Next Focus ---
-    body_elems = []
-    if report.get("headline"):
-        body_elems.append(_md(f"**{report['headline']}**", size="heading"))
-    body_lines = []
-    if report.get("summary"):
-        body_lines.append(report["summary"])
-    if report.get("highlights"):
-        body_lines.append("<text_tag color='green'>亮点</text_tag> " + "；".join(report["highlights"][:3]))
-    if report.get("fatigue_and_risk"):
-        body_lines.append("<text_tag color='orange'>负荷与风险</text_tag> " + report["fatigue_and_risk"])
-    if report.get("next_period_focus"):
-        body_lines.append("**下周期重点**：\n" + "\n".join(f"- {item}" for item in report["next_period_focus"][:4]))
-    if body_lines:
-        body_elems.append(_md("\n\n".join(body_lines)[:6000], size="normal"))
-    if body_elems:
-        elements.append(_collapsible_panel("周期复盘总结与下周期重点", "亮点 · 负荷 · 下周期重点", body_elems, expanded=False))
+    rev_panel = _review_panel()
+    if rev_panel:
+        elements.append(rev_panel)
 
     if base_url:
         target = f"{base_url}/#/reports/{report_id}" if report_id else f"{base_url}/#/reports"
         elements.append(_button_element("查看完整周期复盘", target))
-
-    header = {
-        "title": {"tag": "plain_text", "content": title},
-        "template": template,
-        "text_tag_list": header_tags[:3],
-    }
-    if subtitle:
-        header["subtitle"] = {"tag": "plain_text", "content": subtitle}
 
     return {
         "schema": "2.0",
@@ -1236,10 +1291,35 @@ def _build_periodic_report_card(data, base_url):
     }
 
 
-def _build_test_preview_card(data, base_url):
-    """Mobile-calibrated Card 2.0 sample preview for verifying typography, table, VChart, and panels."""
+def _build_test_preview_card(data, base_url, *, image_key=None):
+    """Mobile-calibrated Card 2.0 sample preview (HD PNG when image_key provided, else text layout)."""
     title = str(data.get("title") or "Chasqui · 测试卡")[:160]
     desc = str(data.get("description") or "飞书投递通道已收到测试消息。")
+
+    if image_key:
+        img_elements = [
+            _img_element(image_key, title),
+            _md("<font color='grey'>飞书自建应用通道与高清战报图上传已验证通过，点击图片可全屏缩放或长按保存。</font>", size="notation"),
+        ]
+        if base_url:
+            img_elements.append(_button_element("打开 Chasqui", base_url))
+        return {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title},
+                "subtitle": {"tag": "plain_text", "content": "高清战报图推送预览"},
+                "template": "green",
+                "text_tag_list": [_text_tag("通道正常", "green"), _text_tag("高清战报图", "blue")],
+            },
+            "body": {
+                "direction": "vertical",
+                "padding": "12px 12px 14px 12px",
+                "vertical_spacing": "10px",
+                "elements": img_elements,
+            },
+        }
+
     elements = [_md(f"<font color='grey'>{desc}</font>", size="notation")]
 
     if data.get("sample_preview"):
@@ -1299,17 +1379,17 @@ def _build_test_preview_card(data, base_url):
     }
 
 
-def make_card(kind, data, dashboard=""):
+def make_card(kind, data, dashboard="", *, image_key=None):
     base_url = _clean_base_url(dashboard)
 
     if kind == "single_run":
-        return _build_single_run_card(data, base_url)
+        return _build_single_run_card(data, base_url, image_key=image_key)
 
     if kind == "periodic_report":
-        return _build_periodic_report_card(data, base_url)
+        return _build_periodic_report_card(data, base_url, image_key=image_key)
 
     if kind == "test":
-        return _build_test_preview_card(data, base_url)
+        return _build_test_preview_card(data, base_url, image_key=image_key)
 
     elements = []
     template = "blue"

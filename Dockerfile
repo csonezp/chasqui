@@ -16,7 +16,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     CHASQUI_HOST=0.0.0.0 \
     CHASQUI_PORT=8080
 
-RUN groupadd --system chasqui \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system chasqui \
  && useradd --system --gid chasqui --home-dir /app --shell /usr/sbin/nologin chasqui \
  && mkdir -p /app /data \
  && chown -R chasqui:chasqui /app /data

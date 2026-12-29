@@ -699,3 +699,152 @@ def test_feishu_api_failure_keeps_card_validation_details():
     assert "200912" in str(error)
     assert "column idx:1" in str(error)
     assert "log_id=20261228195521BE8BC1F2999AAE95336B" in str(error)
+
+
+def test_feishu_pillow_png_rendering_and_hybrid_image_card_fallback(store):
+    import io
+
+    from PIL import Image
+
+    from chasqui.feishu.render import render_card_png
+    from chasqui.feishu.sender import Outbox
+
+    single_payload = {
+        "activity_id": "act-img-1",
+        "title": "香山 20K 爬升拉练",
+        "run_subtype": "trail_run",
+        "start_time_local": "2026-12-28T07:00:00",
+        "data_quality_grade": "A",
+        "calibrated": True,
+        "discipline_profile": "dual",
+        "distance_m": 20000.0,
+        "duration_s": 9000.0,
+        "metrics": {
+            "avg_pace_s_per_km": 450.0,
+            "avg_gap_s_per_km": 325.0,
+            "avg_hr": 152.0,
+            "max_hr": 175.0,
+            "hr_zones_s": [500, 3800, 2900, 1500, 300],
+            "efficiency_factor": 1.25,
+            "aerobic_decoupling_pct": 3.4,
+            "elevation_gain_m": 1050.0,
+            "climbing_vam_m_per_h": 720.0,
+            "avg_cadence": 168.0,
+            "terrain_pace_s_km": {"uphill": 600.0, "flat": 350.0, "downhill": 330.0},
+            "splits": [
+                {
+                    "km": k,
+                    "distance_m": 1000.0,
+                    "time_s": 430.0 + (k % 4) * 20.0,
+                    "pace_s_km": 430.0 + (k % 4) * 20.0,
+                    "avg_gap_s_km": 320.0,
+                    "avg_hr": 148.0 + k,
+                    "elevation_gain_m": 55.0,
+                    "elevation_loss_m": 45.0,
+                }
+                for k in range(1, 26)
+            ],
+        },
+        "result": {
+            "run_type_label_zh": "山地越野拉练",
+            "single_scores": {"ability_score": 71.5, "quality_score": 89.0},
+            "overall_scores_update": {
+                "road_ability_score": 72.0,
+                "road_delta": 0.1,
+                "trail_ability_score": 71.2,
+                "trail_delta": 0.8,
+                "trail_breakdown": {"aerobic_base": 72, "climbing": 73, "trail_gap_efficiency": 70, "mountain_endurance": 69, "downhill_control": 71},
+            },
+            "ai_review": {
+                "headline": "爬升节奏稳健",
+                "summary": "上下坡控制良好，心率漂移低。",
+                "next_workout_suggestion": "明日 40 分钟轻松恢复跑",
+            },
+        },
+    }
+    series = [{"time": i * 60, "speed": 2.3, "gap": 3.1, "hr": 145 + i % 15, "alt": 100 + i * 5} for i in range(40)]
+    png_single = render_card_png("single_run", single_payload, series_points=series)
+    assert png_single is not None and png_single.startswith(b"\x89PNG")
+    im_s = Image.open(io.BytesIO(png_single))
+    assert im_s.width == 1080 and 1200 <= im_s.height <= 4200
+
+    periodic_payload = {
+        "report_id": "rep-img-1",
+        "report_type": "monthly",
+        "period_key": "2026-12",
+        "title": "月报 · 210.5 km",
+        "stats": {
+            "period_start": "2026-12-01",
+            "period_end": "2026-12-31",
+            "discipline_profile": "dual",
+            "run_count": 16,
+            "scored_count": 16,
+            "total_distance_km": 210.5,
+            "total_duration_s": 68400.0,
+            "total_elevation_gain_m": 3200.0,
+            "volume_change_pct": 8.5,
+            "hr_coverage_ratio": 0.96,
+            "hr_zones_s": [6000, 46000, 9000, 5600, 1800],
+            "seiler_80_20": {"low_pct": 76.0, "mid_pct": 13.2, "high_pct": 10.8},
+            "ability_end": {"road_ability_score": 73.1, "trail_ability_score": 71.2},
+            "road_delta": 1.1,
+            "trail_delta": 1.6,
+            "load_end": {"atl": 58.0, "ctl": 60.0, "tsb": 2.0},
+            "key_runs": [
+                {"date": "2026-12-28", "title": "香山 20K", "distance_km": 20.0, "elevation_gain_m": 1050, "ability_score": 71.5, "quality_score": 89.0}
+            ],
+            "upcoming_goals": [
+                {"name": "崇礼 50K", "days_to_race": 45, "target": "7h30m", "prediction": {"estimated_range": "6:50 - 8:10", "target_gap_label_zh": "预估快于目标约 10分钟"}}
+            ],
+        },
+        "report": {"headline": "十二月稳步攀升", "summary": "跑量与爬升双增长。"},
+    }
+    png_rep = render_card_png("periodic_report", periodic_payload)
+    assert png_rep is not None and png_rep.startswith(b"\x89PNG")
+    assert Image.open(io.BytesIO(png_rep)).width == 1080
+
+    png_test = render_card_png("test", {"sample_preview": True})
+    assert png_test is not None and png_test.startswith(b"\x89PNG")
+    assert render_card_png("ops_alert", {"title": "告警"}) is None
+
+    # Hybrid Card 2.0 embeds full-bleed HD image + collapsible coach text + deep link
+    hybrid_s = make_card("single_run", single_payload, dashboard="http://127.0.0.1:8080", image_key="img_v3_single")
+    s_els = hybrid_s["body"]["elements"]
+    assert s_els[0]["tag"] == "img" and s_els[0]["img_key"] == "img_v3_single"
+    assert s_els[0]["scale_type"] == "fit_horizontal" and s_els[0]["preview"] is True
+    assert s_els[1]["tag"] == "collapsible_panel"
+    assert s_els[2]["tag"] == "button"
+
+    hybrid_r = make_card("periodic_report", periodic_payload, dashboard="http://127.0.0.1:8080", image_key="img_v3_rep")
+    assert hybrid_r["body"]["elements"][0]["img_key"] == "img_v3_rep"
+    assert any(el["tag"] == "collapsible_panel" for el in hybrid_r["body"]["elements"])
+
+    hybrid_t = make_card("test", {"title": "测试", "sample_preview": True}, image_key="img_v3_test")
+    assert hybrid_t["body"]["elements"][0]["img_key"] == "img_v3_test"
+
+    # Outbox._upload_card_image succeeds with mock client and degrades gracefully to None on permission error
+    sender = Outbox(store)
+    ok_client = SimpleNamespace(
+        im=SimpleNamespace(
+            v1=SimpleNamespace(
+                image=SimpleNamespace(
+                    create=lambda req: SimpleNamespace(
+                        success=lambda: True,
+                        data=SimpleNamespace(image_key="img_v3_uploaded"),
+                    )
+                )
+            )
+        )
+    )
+    assert sender._upload_card_image(ok_client, "test", {"sample_preview": True}) == "img_v3_uploaded"
+
+    denied_client = SimpleNamespace(
+        im=SimpleNamespace(
+            v1=SimpleNamespace(
+                image=SimpleNamespace(
+                    create=lambda req: SimpleNamespace(success=lambda: False, code=99991672, data=None)
+                )
+            )
+        )
+    )
+    assert sender._upload_card_image(denied_client, "test", {"sample_preview": True}) is None
