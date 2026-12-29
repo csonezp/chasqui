@@ -42,23 +42,35 @@ def linked(name):
     return path.resolve(strict=True) if path.is_symlink() else None
 
 
+def _clear_stale_git_locks(mirror: Path):
+    # `fetch()` runs exclusively under `ROOT/update.lock`, so any leftover `.lock` files
+    # in the private bare mirror come from a previously killed or timed-out `git fetch`.
+    for lock_file in (mirror / "shallow.lock", mirror / "refs/heads/main.lock"):
+        lock_file.unlink(missing_ok=True)
+
+
 def fetch():
     mirror = ROOT / "repo.git"
     if not mirror.exists():
         run("git", "init", "--bare", mirror)
+    _clear_stale_git_locks(mirror)
     url = os.environ.get("CHASQUI_REPO", "https://github.com/csonezp/chasqui.git")
     git = ["git", "--git-dir", mirror]
     fetch_timeout = int(os.environ.get("CHASQUI_FETCH_TIMEOUT", "180"))
-    run(
-        *git,
-        "fetch",
-        "--quiet",
-        "--depth=1",
-        "--no-tags",
-        url,
-        "+refs/heads/main:refs/heads/main",
-        timeout=fetch_timeout,
-    )
+    try:
+        run(
+            *git,
+            "fetch",
+            "--quiet",
+            "--depth=1",
+            "--no-tags",
+            url,
+            "+refs/heads/main:refs/heads/main",
+            timeout=fetch_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        _clear_stale_git_locks(mirror)
+        raise
     return run(
         *git, "rev-parse", "--verify", "refs/heads/main^{commit}", capture_output=True, text=True
     ).stdout.strip()

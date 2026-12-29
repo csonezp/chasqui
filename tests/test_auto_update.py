@@ -89,3 +89,40 @@ def test_busy_release_defers_and_queues_stay_closed_through_restart(releases, st
     assert updater.activate(new)
     assert manager._claim_task()["task_id"] == next_task
     assert manager._claim_task(report=True)["task_id"] == report
+
+
+def test_fetch_clears_stale_git_locks_before_and_after_timeout(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    root = tmp_path / "deployment"
+    mirror = root / "repo.git"
+    (mirror / "refs/heads").mkdir(parents=True)
+    shallow_lock = mirror / "shallow.lock"
+    main_lock = mirror / "refs/heads/main.lock"
+    shallow_lock.write_text("stale")
+    main_lock.write_text("stale")
+    monkeypatch.setattr(updater, "ROOT", root)
+
+    seen_locked = []
+
+    def fake_run(*args, **kwargs):
+        seen_locked.append((shallow_lock.exists(), main_lock.exists()))
+        if "fetch" in args:
+            return SimpleNamespace(stdout="")
+        return SimpleNamespace(stdout="a" * 40 + "\n")
+
+    monkeypatch.setattr(updater, "run", fake_run)
+    assert updater.fetch() == "a" * 40
+    assert seen_locked[0] == (False, False)
+
+    def timeout_run(*args, **kwargs):
+        if "fetch" in args:
+            shallow_lock.write_text("interrupted")
+            raise subprocess.TimeoutExpired(args, 180)
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(updater, "run", timeout_run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        updater.fetch()
+    assert not shallow_lock.exists()
