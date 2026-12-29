@@ -9,7 +9,10 @@ import {
   formatDateTime,
   formatDelta,
   formatDuration,
+  formatLocalModelLabel,
   formatPace,
+  formatProviderLabel,
+  formatRangeText,
   METRIC_FIELD_LABELS,
   ITRA_METHOD_SHORT_LABELS,
   normalizeTrailBreakdown,
@@ -160,17 +163,16 @@ export default function ActivityDetailDrawer({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-mono uppercase tracking-wider text-ink-subtle">
-                  SESSION / 单次复盘
-                </span>
                 {data && (
                   <>
                     <StatusPill tone={subtypeTone(data.run_subtype)}>
                       {SUBTYPE_LABELS[data.run_subtype] ?? data.run_subtype}
                     </StatusPill>
-                    <StatusPill tone={gradeTone(data.data_quality_grade)}>
-                      数据质量 {data.data_quality_grade}
-                    </StatusPill>
+                    {data.data_quality_grade !== "A" && (
+                      <StatusPill tone={gradeTone(data.data_quality_grade)}>
+                        数据质量 {data.data_quality_grade}
+                      </StatusPill>
+                    )}
                     {(data.status === "ai_evaluating" || data.status === "review_missing") && (
                       <StatusPill
                         tone={statusTone(data.status)}
@@ -241,8 +243,8 @@ export default function ActivityDetailDrawer({
                 {(
                   [
                     ["review", "评分与复盘"],
-                    ["metrics", "客观生理与分段"],
-                    ["calibration", `FIT 校准 (${data.calibration_log.filter((s) => s.applied).length}/6)`],
+                    ["metrics", "生理指标与分段"],
+                    ["calibration", `数据校准 (${data.calibration_log.filter((s) => s.applied).length})`],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -271,8 +273,8 @@ export default function ActivityDetailDrawer({
                   >
                     {data.versions.map((ver) => (
                       <option key={ver.scoring_run_id} value={ver.scoring_run_id}>
-                        {ver.is_current ? "当前" : "历史"} · {ver.ai_provider}
-                        {ver.ai_model ? ` (${ver.ai_model})` : ""} · {formatDateTime(ver.created_at)}
+                        {ver.is_current ? "当前" : "历史"} · {formatProviderLabel(ver.ai_provider)}
+                        {ver.ai_model ? ` (${formatLocalModelLabel(ver.ai_model)})` : ""} · {formatDateTime(ver.created_at)}
                       </option>
                     ))}
                   </select>
@@ -598,8 +600,8 @@ export default function ActivityDetailDrawer({
                                 <span className="block text-[10px] text-ink-subtle truncate">
                                   {label} 预估
                                 </span>
-                                <span className="font-mono text-[11px] font-semibold text-ink tabular-nums whitespace-nowrap">
-                                  {val}
+                                <span className="font-mono text-[11px] font-semibold text-ink tabular-nums tracking-tight whitespace-nowrap">
+                                  {formatRangeText(val)}
                                 </span>
                               </div>
                             ))}
@@ -613,10 +615,10 @@ export default function ActivityDetailDrawer({
                 {/* Structured Coach Review */}
                 <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-card space-y-3.5">
                   <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-coral">
+                    <p className="text-[11px] font-semibold text-coral">
                       {version?.ai_provider === "local_algo"
-                        ? "LOCAL ALGORITHM REVIEW · 本地算法复盘"
-                        : "AI COACH REVIEW · AI 辅助私教复盘"}
+                        ? "本地算法复盘"
+                        : "AI 私教复盘"}
                     </p>
                     <h3 className="mt-1 text-base font-bold text-ink">
                       {evaluation.ai_review.headline}
@@ -695,8 +697,8 @@ export default function ActivityDetailDrawer({
                     ["效率因子 EF", fmtNum(metrics.efficiency_factor, 2)],
                     ["有氧解耦 Pw:Hr", fmtNum(metrics.aerobic_decoupling_pct, 1, "%")],
                     [
-                      "有效跑力 VDOT / 锚点",
-                      `${fmtNum(metrics.effective_vdot ?? metrics.estimated_vdot, 1)} / ${fmtNum(metrics.reference_anchor, 1)}`,
+                      "有效跑力 VDOT",
+                      fmtNum(metrics.effective_vdot ?? metrics.estimated_vdot, 1),
                     ],
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-xl bg-slate-50 px-3 py-2.5">
@@ -756,7 +758,7 @@ export default function ActivityDetailDrawer({
                   </div>
                 ) : (
                   <p className="text-xs text-ink-subtle">
-                    本次记录缺少有效心率数据（已严格保留为 null，不以 0 值污染统计）。
+                    本次跑步未记录有效心率数据。
                   </p>
                 )}
               </div>
@@ -1026,7 +1028,7 @@ export default function ActivityDetailDrawer({
                   {metrics.missing_fields && Object.keys(metrics.missing_fields).length > 0 && (
                     <div className="pt-2 border-t border-slate-100">
                       <h3 className="text-xs font-bold text-ink-muted mb-2">
-                        缺失传感器字段（严格保留 NULL，不扣分）
+                        本次未采集的传感器指标（不影响评分）
                       </h3>
                       <div className="flex flex-wrap gap-1.5">
                         {Object.keys(metrics.missing_fields).map((field) => (
@@ -1045,7 +1047,7 @@ export default function ActivityDetailDrawer({
 
               <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
                 <summary className="cursor-pointer font-semibold text-ink-muted">
-                  展开原始客观特征 JSON（调试参考）
+                  查看原始指标数据
                 </summary>
                 <pre className="mt-3 max-h-72 overflow-auto rounded-xl bg-[#111821] p-3 font-mono text-[11px] text-slate-200">
                   {JSON.stringify(metrics, null, 2)}
@@ -1063,7 +1065,7 @@ export default function ActivityDetailDrawer({
                       检测到疑似运动子类型误标：{SUBTYPE_HINT_LABELS[subtypeHint] ?? subtypeHint}
                     </p>
                     <p className="mt-0.5 text-amber-800">
-                      系统仅作客观提示、不擅自篡改原始记录。如需更正归类并重算，可在底部操作栏切换子类型。
+                      系统仅作提示、不会自动更改原始类型。如需修正并重算，可在底部切换子类型。
                     </p>
                   </div>
                 </div>
@@ -1071,7 +1073,7 @@ export default function ActivityDetailDrawer({
 
               <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-card space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-ink">FIT 6 步自动校准审计日志</h3>
+                  <h3 className="text-xs font-bold text-ink">数据校准记录</h3>
                   <StatusPill tone={gradeTone(data.data_quality_grade)}>
                     数据质量等级 {data.data_quality_grade}
                   </StatusPill>

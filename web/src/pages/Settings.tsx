@@ -11,6 +11,8 @@ import {
   type Diagnostics,
   formatBytes,
   formatDateTime,
+  formatLocalModelLabel,
+  formatTaskStage,
   type Goal,
   type GoalPrediction,
   type GoalPredictResponse,
@@ -420,8 +422,8 @@ function SettingsForm({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
       {/* Left Navigation Rail (Sticky frosted horizontal tabs on mobile < lg) */}
       <aside className="sticky top-14 z-20 -mx-3.5 px-3.5 py-2 bg-canvas/95 backdrop-blur-md border-b border-slate-200/70 lg:static lg:mx-0 lg:border-0 lg:bg-white lg:backdrop-blur-none lg:surface-card lg:col-span-3 lg:p-2.5">
-        <p className="hidden lg:block px-3 pt-1.5 pb-2 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
-          系统设置 / SETTINGS
+        <p className="hidden lg:block px-3 pt-1.5 pb-2 text-[11px] font-bold tracking-wider text-ink-subtle">
+          系统设置
         </p>
         <div className="grid grid-cols-4 lg:grid-cols-1 gap-1 rounded-xl bg-slate-200/70 p-1 lg:bg-transparent lg:p-0">
           {navTabs.map((item) => {
@@ -496,7 +498,7 @@ function SettingsForm({
                 }}
               >
                 <WatchIcon size={14} />
-                {syncingRef ? "正在提取…" : "从手表 FIT 拉取心率参考"}
+                {syncingRef ? "正在同步…" : "同步手表心率设置"}
               </button>
             </div>
 
@@ -656,8 +658,8 @@ function SettingsForm({
               <ToggleSwitch
                 checked={profile.share_profile}
                 onChange={(checked) => setProfile({ ...profile, share_profile: checked })}
-                label="允许向当前 AI Provider 发送个人档案、备注与备赛目标"
-                description="关闭时仅发送本次跑步的校准特征与历史基线；开启后 AI 可结合备赛倒计时与伤病备注给出更贴合的私教建议。"
+                label="允许 AI 复盘参考个人档案、备注与备赛目标"
+                description="关闭时仅使用本次跑步的运动指标与历史成绩；开启后 AI 可结合备赛倒计时与伤病备注给出更贴合的建议。"
               />
             </div>
 
@@ -874,15 +876,15 @@ function SettingsForm({
 
             {/* Block 1: Algorithm-First Collaboration Mode */}
             <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 basis-52">
                   <h3 className="text-sm font-bold text-ink">算法与 AI 协同模式</h3>
                   <p className="mt-0.5 text-xs text-ink-subtle">
                     日常训练先显示本地初分，AI 评价按序执行。自动重试耗尽后以本地分数定稿，稍后可单独补评语。
                   </p>
                 </div>
-                <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                  主算法：{localAlgoModel}
+                <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-ink-muted">
+                  当前模型：{formatLocalModelLabel(localAlgoModel)}
                 </span>
               </div>
 
@@ -935,11 +937,11 @@ function SettingsForm({
             {/* Block 2: Primary Local Sports-Science Algorithm Engine */}
             <div className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-bold text-ink">本地专业算法引擎（主引擎）</h3>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-ink">本地专业算法引擎</h3>
                     <StatusPill tone="success" dot>
-                      始终生效 · 零延迟
+                      主引擎 · 零延迟
                     </StatusPill>
                   </div>
                   <p className="mt-0.5 text-xs text-ink-subtle">
@@ -971,73 +973,59 @@ function SettingsForm({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <label className="block">
-                  <span className="field-label">本地算法权重预设</span>
-                  <select
-                    aria-label="本地算法权重预设"
-                    className="field-input text-xs font-medium"
-                    value={localAlgoModel}
-                    onChange={(e) => patchLocalPreset(e.target.value)}
-                  >
-                    {LOCAL_ALGO_PRESETS.map((preset) => (
-                      <option key={preset.value} value={preset.value}>
-                        {preset.label} ({preset.value})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="field-label">越野跑 ITRA 表现分估算模型（单场 + 综合统一生效）</span>
-                  <select
-                    id="itra-score-model"
-                    className="field-input text-xs font-medium"
-                    value={ai.itra_score_model ?? "wr_v2"}
-                    onChange={(e) =>
-                      setAI({ ...ai, itra_score_model: e.target.value as ItraScoreModel })
-                    }
-                  >
-                    {ITRA_SCORE_MODELS.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              <div className="space-y-2.5">
+                <span className="field-label">本地算法权重风格</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {LOCAL_ALGO_PRESETS.map((preset) => {
+                    const active = localAlgoModel === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => patchLocalPreset(preset.value)}
+                        className={`rounded-xl border p-3 text-left transition ${
+                          active
+                            ? "border-coral bg-coral-soft/50 shadow-card"
+                            : "border-slate-200 bg-white hover:border-slate-300"
+                        }`}
+                      >
+                        <p className="text-xs font-bold text-ink">{preset.label}</p>
+                        <p className="mt-0.5 text-[11px] text-ink-muted leading-relaxed">
+                          {preset.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <p className="text-[11px] leading-relaxed text-ink-muted -mt-1">
-                {
-                  (
-                    ITRA_SCORE_MODELS.find(
-                      (item) => item.value === (ai.itra_score_model ?? "wr_v2")
-                    ) ?? ITRA_SCORE_MODELS[0]
-                  ).desc
-                }
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {LOCAL_ALGO_PRESETS.map((preset) => {
-                  const active = localAlgoModel === preset.value;
-                  return (
-                    <button
-                      key={preset.value}
-                      type="button"
-                      onClick={() => patchLocalPreset(preset.value)}
-                      className={`rounded-xl border p-3 text-left transition ${
-                        active
-                          ? "border-coral bg-coral-soft/50"
-                          : "border-slate-200 bg-white hover:border-slate-300"
-                      }`}
-                    >
-                      <p className="text-xs font-bold text-ink">{preset.label}</p>
-                      <p className="mt-0.5 text-[11px] text-ink-muted leading-relaxed">
-                        {preset.desc}
-                      </p>
-                    </button>
-                  );
-                })}
+              <div className="space-y-1.5">
+                <label htmlFor="itra-score-model" className="field-label">
+                  越野跑 ITRA 表现分估算模型（单场与综合统一生效）
+                </label>
+                <select
+                  id="itra-score-model"
+                  className="field-input text-xs font-medium sm:max-w-md"
+                  value={ai.itra_score_model ?? "wr_v2"}
+                  onChange={(e) =>
+                    setAI({ ...ai, itra_score_model: e.target.value as ItraScoreModel })
+                  }
+                >
+                  {ITRA_SCORE_MODELS.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] leading-relaxed text-ink-muted">
+                  {
+                    (
+                      ITRA_SCORE_MODELS.find(
+                        (item) => item.value === (ai.itra_score_model ?? "wr_v2")
+                      ) ?? ITRA_SCORE_MODELS[0]
+                    ).desc
+                  }
+                </p>
               </div>
 
               <details className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs">
@@ -1058,21 +1046,21 @@ function SettingsForm({
             {/* Block 3: Auxiliary AI Review & Refinement Engine */}
             <div className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-bold text-ink">AI 辅助评价引擎（辅引擎）</h3>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-ink">AI 辅助评价引擎</h3>
                     <StatusPill tone={effectiveCollabMode === "local_only" ? "neutral" : "info"}>
                       {effectiveCollabMode === "local_only" ? "纯本地模式下待命" : "异步协同启用中"}
                     </StatusPill>
                   </div>
                   <p className="mt-0.5 text-xs text-ink-subtle">
-                    支持 4 个 AI Provider 独立保存、随时切换；仅在本地算法出分后异步调用（或用于周期复盘），绝不发送原始 FIT 或秒级 GPS。
+                    支持 4 种 AI 渠道独立保存、随时切换；仅在本地算法出分后补充私教复盘，不会上传原始运动文件或 GPS 轨迹。
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
                   <label className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs font-semibold text-ink-muted">
-                    <span>辅助 AI Provider</span>
+                    <span>辅助 AI 渠道</span>
                     <select
                       aria-label="辅助 AI Provider"
                       className="rounded-xl border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs font-semibold text-ink focus:border-coral focus:outline-none"
@@ -1085,7 +1073,7 @@ function SettingsForm({
                     >
                       {aiProviders.map((name) => (
                         <option key={name} value={name}>
-                          {name}
+                          {PROVIDER_META[name].label}
                         </option>
                       ))}
                     </select>
@@ -1109,7 +1097,7 @@ function SettingsForm({
                       <option value="">跟随当前算法/协同模式</option>
                       {providers.map((name) => (
                         <option key={name} value={name}>
-                          {PROVIDER_META[name].label} ({name})
+                          {PROVIDER_META[name].label}
                         </option>
                       ))}
                     </select>
@@ -1335,19 +1323,10 @@ function SettingsForm({
                 {availableEfforts.length > 0 && (
                   <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="text-xs font-bold text-ink">思考强度（Reasoning Effort）</span>
-                        <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                          {editingProvider === "antigravity"
-                            ? "--effort"
-                            : editingProvider === "llm_api"
-                              ? "reasoning_effort"
-                              : "-c model_reasoning_effort"}
-                        </span>
-                      </div>
+                      <span className="text-xs font-bold text-ink">思考深度</span>
                       {(matchedModelOption?.default_effort || currentCaps?.default_effort) && (
                         <span className="font-mono text-[11px] text-ink-subtle">
-                          当前默认：{matchedModelOption?.default_effort || currentCaps?.default_effort}
+                          模型默认：{matchedModelOption?.default_effort || currentCaps?.default_effort}
                         </span>
                       )}
                     </div>
@@ -1585,7 +1564,7 @@ function SettingsForm({
                 onClick={async () => {
                   setTestingAI(true);
                   try {
-                    await command("真实样例已通过 JSON Schema 和评分护栏", async () => {
+                    await command("真实样例已通过校验", async () => {
                       await saveAI();
                       await api("/ai/providers/test", "POST", { provider: editingProvider });
                     });
@@ -1793,7 +1772,7 @@ function SettingsForm({
                 <div>
                   <h3 className="text-xs font-bold text-ink">周报 / 月报定时自动生成与推卡</h3>
                   <p className="text-[11px] text-ink-subtle">
-                    默认关闭，开启后在独立报告后台队列执行，不阻塞日常 Garmin 同步与打分。
+                    默认关闭，开启后按计划自动汇总并推送，不影响日常同步。
                   </p>
                 </div>
               </div>
@@ -1924,9 +1903,9 @@ function SettingsForm({
           <>
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
               <div className="flex-1 min-w-[240px]">
-                <h2 className="text-base font-bold text-ink">本机健康状态与存储诊断</h2>
+                <h2 className="text-base font-bold text-ink">本机运行状态与存储</h2>
                 <p className="mt-0.5 text-xs text-ink-subtle">
-                  单进程默认仅监听 127.0.0.1:8080；导出的诊断包严格脱敏，不包含密钥、密码、原始 GPS 与秒级健康数据。
+                  服务运行在本机，导出的诊断信息已自动去除密码、密钥与位置隐私。
                 </p>
               </div>
               <a
@@ -1935,7 +1914,7 @@ function SettingsForm({
                 className="btn-primary shrink-0"
               >
                 <DownloadIcon size={15} />
-                导出脱敏诊断 JSON
+                导出诊断信息
               </a>
             </div>
 
@@ -1955,9 +1934,14 @@ function SettingsForm({
                   </div>
                   <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
                     <span className="text-[11px] text-ink-subtle">本地数据库</span>
-                    <p className="mt-1 font-mono text-sm font-bold text-ink">
-                      {diag.data.health.database}
-                    </p>
+                    <div className="mt-1">
+                      <StatusPill
+                        tone={diag.data.health.database === "ok" ? "success" : "warning"}
+                        dot
+                      >
+                        {diag.data.health.database === "ok" ? "正常" : diag.data.health.database}
+                      </StatusPill>
+                    </div>
                   </div>
                   <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
                     <span className="text-[11px] text-ink-subtle">磁盘剩余可用</span>
@@ -2033,9 +2017,9 @@ function SettingsForm({
                         <LockIcon size={16} />
                       </span>
                       <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-ink">控制台访问密码与局域网安全</h3>
+                        <h3 className="text-sm font-bold text-ink">访问密码保护</h3>
                         <p className="text-xs text-ink-subtle mt-0.5">
-                          监听非回环地址（如局域网 NAS / Tailscale）前必须开启；修改密码或退出将立即作废所有旧登录 Cookie。
+                          在局域网或远程访问时建议开启；修改密码或退出后，其他设备需重新登录。
                         </p>
                       </div>
                     </div>
@@ -2084,7 +2068,7 @@ function SettingsForm({
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <p className="text-[11px] text-ink-subtle">
-                      远程访问建议通过 <code className="font-mono text-ink">Tailscale Serve (HTTPS)</code> 或反向代理 TLS 转发至 <code className="font-mono text-ink">127.0.0.1:8080</code>。
+                      远程访问建议通过 Tailscale 或 HTTPS 反向代理接入本机服务。
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       {authSession.data?.enabled && (
@@ -2174,9 +2158,9 @@ function SettingsForm({
                   <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 flex items-start gap-2.5 text-xs text-ink-muted">
                     <ShieldIcon size={16} className="mt-0.5 text-emerald-600" />
                     <div className="space-y-1 leading-relaxed">
-                      <p className="font-bold text-ink">本地隐私安全边界</p>
+                      <p className="font-bold text-ink">本机隐私保护</p>
                       <p>
-                        凭据存储于 <code className="font-mono text-ink">data/credentials/</code>（权限 0700/0600），API 读取自动掩码，CLI 强制在只读空目录隔离运行。
+                        所有跑步记录、GPS 轨迹与账号凭据均仅保存在本机受限目录中，不会上传到第三方云端。
                       </p>
                     </div>
                   </div>
@@ -2185,23 +2169,35 @@ function SettingsForm({
                 {diag.data.recent_events.length > 0 && (
                   <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
                     <summary className="cursor-pointer font-semibold text-ink-muted">
-                      查看最近 {diag.data.recent_events.length} 条脱敏任务事件
+                      查看近期运行记录（{diag.data.recent_events.length} 条）
                     </summary>
-                    <div className="mt-3 max-h-56 overflow-y-auto thin-scroll space-y-1.5 font-mono text-[11px]">
-                      {diag.data.recent_events.map((ev, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-start gap-2 border-b border-slate-100 pb-1.5"
-                        >
-                          <span className="text-ink-subtle shrink-0">
-                            {formatDateTime(ev.created_at)}
-                          </span>
-                          <span className="rounded bg-slate-100 px-1.5 text-ink shrink-0">
-                            {ev.event_type}
-                          </span>
-                          <span className="text-ink-muted break-all">{ev.payload_json}</span>
-                        </div>
-                      ))}
+                    <div className="mt-3 max-h-56 overflow-y-auto thin-scroll space-y-1.5 text-[11px]">
+                      {diag.data.recent_events.map((ev, idx) => {
+                        let summaryText = ev.payload_json;
+                        let stageLabel = formatTaskStage(ev.event_type);
+                        try {
+                          const parsed = JSON.parse(ev.payload_json) as Record<string, unknown>;
+                          if (parsed.stage) stageLabel = formatTaskStage(String(parsed.stage));
+                          if (parsed.message) summaryText = String(parsed.message);
+                          else if (parsed.status) summaryText = STATES[String(parsed.status)] ?? String(parsed.status);
+                        } catch {
+                          // keep fallback text
+                        }
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-start gap-2 border-b border-slate-100 pb-1.5"
+                          >
+                            <span className="font-mono text-ink-subtle shrink-0 tabular-nums">
+                              {formatDateTime(ev.created_at)}
+                            </span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-ink shrink-0">
+                              {stageLabel}
+                            </span>
+                            <span className="text-ink-muted break-words">{summaryText}</span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </details>
                 )}

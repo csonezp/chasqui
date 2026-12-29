@@ -437,9 +437,9 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
                     "quality_breakdown": {
                         "heart_rate_control": 94,
                         "pacing_stability": 91,
-                        "intensity_alignment": 93,
-                        "late_stage_durability": 90,
-                        "completion": 92,
+                        "aerobic_decoupling": 93,
+                        "running_form": 90,
+                        "training_fit": 92,
                     },
                 },
                 "overall_scores_update": {
@@ -487,7 +487,7 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
 
     assert card["schema"] == "2.0"
     assert card["header"]["subtitle"]["content"] == "12-28 07:15 · 奥森 12K 阈值巡航"
-    assert len(card["header"]["text_tag_list"]) == 3
+    assert 1 <= len(card["header"]["text_tag_list"]) <= 2
     assert card["body"]["padding"] == "12px 12px 14px 12px"
     assert card["body"]["vertical_spacing"] == "10px"
 
@@ -511,18 +511,24 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
                 assert width == "auto"
 
     top_elements = card["body"]["elements"]
+    # Coach headline takeaway must be immediately visible at top level (before splits)
+    top_md_dump = json.dumps([el for el in top_elements if el["tag"] == "markdown"], ensure_ascii=False)
+    assert "执行度极佳的乳酸阈值巡航" in top_md_dump
+
     # Core KPI column_sets and splits table must be directly visible at top level
     top_tables = [el for el in top_elements if el["tag"] == "table"]
     assert len(top_tables) == 1
     splits_tbl = top_tables[0]
     assert splits_tbl["freeze_first_column"] is True
-    assert splits_tbl["page_size"] == 10
+    assert splits_tbl["page_size"] == 8
     assert splits_tbl["columns"][0]["width"] == "auto"
     assert len(splits_tbl["rows"]) == 12
     tbl_dump = json.dumps(splits_tbl, ensure_ascii=False)
     assert ">快<" in tbl_dump and ">慢<" in tbl_dump and ">0.45<" in tbl_dump
     full_dump = json.dumps(card, ensure_ascii=False)
     assert "最快" in full_dump and "最慢" in full_dump
+    assert "有氧解耦" in full_dump and "跑姿经济" in full_dump and "训练契合" in full_dump
+    assert "NULL" not in full_dump and "参考锚点分" not in full_dump
 
     # Secondary physiology, power/form/terrain, snapshot, and coach review must be collapsible panels (collapsed by default)
     panels = [el for el in top_elements if el["tag"] == "collapsible_panel"]
@@ -643,12 +649,43 @@ def test_rich_feishu_card_v2_splits_table_vchart_panels_and_size_guard():
     assert any(el["tag"] == "chart" and el["chart_spec"]["direction"] == "horizontal" for el in rep_panels[0]["elements"])
     assert "春季半马" in json.dumps(rep_panels[1], ensure_ascii=False)
 
-    # 4. Sample preview test card exercises table + VChart + collapsible_panel
+    # 4. Sample preview test card exercises table + VChart + collapsible_panel without technical Card JSON jargon
     tcard = make_card("test", {"title": "通道测试", "sample_preview": True}, dashboard="http://127.0.0.1:8080")
     t_els = tcard["body"]["elements"]
     assert any(el["tag"] == "table" for el in t_els)
     t_panels = [el for el in t_els if el["tag"] == "collapsible_panel"]
     assert len(t_panels) == 1 and t_panels[0]["elements"][0]["tag"] == "chart"
+    t_dump = json.dumps(tcard, ensure_ascii=False)
+    assert "Card JSON" not in t_dump and "Card 2.0" not in t_dump
+
+    # 5. Flat road run omits noisy GAP/elevation columns in splits table so 4 cols fit 302px mobile cleanly
+    flat_card = make_card(
+        "single_run",
+        {
+            "activity_id": "act-flat",
+            "title": "公园平路 5K",
+            "run_subtype": "road_run",
+            "distance_m": 5000.0,
+            "duration_s": 1500.0,
+            "metrics": {
+                "avg_pace_s_per_km": 300.0,
+                "elevation_gain_m": 12.0,
+                "splits": [
+                    {"km": i, "distance_m": 1000.0, "time_s": 300.0, "pace_s_km": 300.0, "avg_gap_s_km": 299.0, "avg_hr": 148.0, "avg_cadence": 178.0, "elevation_gain_m": 2.0, "elevation_loss_m": 2.0}
+                    for i in range(1, 6)
+                ],
+            },
+            "result": {
+                "run_type_label_zh": "轻松有氧跑",
+                "single_scores": {"ability_score": 68.0, "quality_score": 88.0},
+                "overall_scores_update": {"road_ability_score": 68.5, "road_delta": 0.1, "trail_ability_score": 60.0, "trail_delta": 0.0},
+                "ai_review": {"headline": "轻松稳态恢复", "summary": "心率平稳。"},
+            },
+        },
+    )
+    flat_tbl = next(el for el in flat_card["body"]["elements"] if el["tag"] == "table")
+    flat_col_names = [c["name"] for c in flat_tbl["columns"]]
+    assert flat_col_names == ["km", "pace", "hr", "cad"]
 
 
 

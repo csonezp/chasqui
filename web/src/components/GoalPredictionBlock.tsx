@@ -1,4 +1,4 @@
-import { type GoalPrediction } from "../api";
+import { formatRangeText, type GoalPrediction } from "../api";
 import { ProgressBar, type Tone } from "./UiPrimitives";
 
 const TARGET_BADGE_STYLES: Record<
@@ -119,7 +119,7 @@ export function GoalPredictionBlock({
                       : "text-lg font-extrabold"
                 }`}
               >
-                {prediction.estimated_range}
+                {formatRangeText(prediction.estimated_range)}
               </span>
             </div>
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">

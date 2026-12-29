@@ -5,11 +5,11 @@ import {
   formatDateTime,
   formatDelta,
   formatDuration,
+  formatLocalModelLabel,
   formatNum,
+  formatProviderLabel,
   type PeriodicReportDetail,
   type PeriodicReportSummary,
-  PROVIDER_META,
-  type ProviderName,
   REPORT_TYPE_LABELS,
   STATES,
   SUBTYPE_LABELS,
@@ -90,7 +90,7 @@ export default function Reports({
     const prevTop = items[0]?.report_id ?? "";
     try {
       const ok = await command(
-        `已提交${genType === "weekly" ? "周报" : "月报"}生成任务（独立报告队列，不阻塞同步）`,
+        `已开始生成${genType === "weekly" ? "周报" : "月报"}，完成后将自动刷新`,
         () =>
           api("/reports/generate", "POST", {
             report_type: genType,
@@ -125,7 +125,7 @@ export default function Reports({
           <div className="min-w-0">
             <h1 className="text-base font-bold text-ink">周期训练复盘归档</h1>
             <p className="text-xs text-ink-subtle mt-0.5 leading-relaxed">
-              客观统计快照与 AI / 本地算法解读解耦落盘；同一周期重新生成保留修订版本，绝不静默覆盖历史报告
+              汇总每周与每月的跑量、强度结构与能力趋势，重新生成会自动保留历史版本
             </p>
           </div>
         </div>
@@ -223,9 +223,11 @@ export default function Reports({
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <StatusPill tone={statusTone(item.status)} dot>
-                          {STATES[item.status] ?? item.status}
-                        </StatusPill>
+                        {item.status !== "ready" && (
+                          <StatusPill tone={statusTone(item.status)} dot>
+                            {STATES[item.status] ?? item.status}
+                          </StatusPill>
+                        )}
                         <ChevronRightIcon
                           size={15}
                           className="lg:hidden text-slate-300 group-hover:text-coral"
@@ -243,10 +245,8 @@ export default function Reports({
                           ? `${item.total_distance_km.toFixed(1)} km · ${item.run_count ?? 0} 次`
                           : formatDateTime(item.created_at).slice(0, 10)}
                       </span>
-                      <span>
-                        {item.ai_provider && item.ai_provider !== "none"
-                          ? item.ai_provider
-                          : "休整期"}
+                      <span className="font-sans">
+                        {formatProviderLabel(item.ai_provider)}
                       </span>
                     </div>
                   </button>
@@ -322,9 +322,11 @@ export default function Reports({
                       {report.period_start} ～ {report.period_end}
                     </span>
                     {report.is_partial && <StatusPill tone="warning">进行中周期</StatusPill>}
-                    <StatusPill tone={statusTone(report.status)} dot>
-                      {STATES[report.status] ?? report.status}
-                    </StatusPill>
+                    {report.status !== "ready" && (
+                      <StatusPill tone={statusTone(report.status)} dot>
+                        {STATES[report.status] ?? report.status}
+                      </StatusPill>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -337,7 +339,7 @@ export default function Reports({
                       >
                         {report.revisions.map((rev) => (
                           <option key={rev.report_id} value={rev.report_id}>
-                            第 {rev.revision} 版 · {rev.ai_provider || "none"} ·{" "}
+                            第 {rev.revision} 版 · {formatProviderLabel(rev.ai_provider)} ·{" "}
                             {formatDateTime(rev.created_at).slice(5, 16)}
                           </option>
                         ))}
@@ -349,7 +351,7 @@ export default function Reports({
                       className="btn-secondary min-h-[36px] sm:min-h-0 py-1.5 px-3 text-xs"
                       disabled={report.status !== "ready"}
                       onClick={() =>
-                        command("周期报告卡片已加入飞书发件箱", () =>
+                        command("已加入飞书推送队列", () =>
                           api(`/reports/${encodeURIComponent(report.report_id)}/resend`, "POST")
                         )
                       }
@@ -363,13 +365,10 @@ export default function Reports({
                 <h2 className="text-lg sm:text-xl font-bold tracking-tight text-ink">
                   {report.headline}
                 </h2>
-                <p className="font-mono text-[11px] text-ink-subtle">
-                  生成引擎：
-                  {report.ai_provider in PROVIDER_META
-                    ? PROVIDER_META[report.ai_provider as ProviderName].label
-                    : report.ai_provider || "无（空周期跳过）"}
-                  {report.ai_model ? ` · ${report.ai_model}` : ""} · 更新于{" "}
-                  {formatDateTime(report.updated_at)}
+                <p className="text-[11px] text-ink-subtle">
+                  {formatProviderLabel(report.ai_provider)}
+                  {report.ai_model ? ` · ${formatLocalModelLabel(report.ai_model)}` : ""} · 更新于{" "}
+                  <span className="font-mono tabular-nums">{formatDateTime(report.updated_at)}</span>
                 </p>
               </div>
 
@@ -380,10 +379,10 @@ export default function Reports({
                     <AlertCircleIcon size={18} className="mt-0.5 text-amber-600 shrink-0" />
                     <div className="text-xs text-amber-950 space-y-1">
                       <p className="font-bold">
-                        AI 解读生成未成功，但本周期的客观统计快照已完整保留可读
+                        AI 解读暂未生成，本周期统计数据仍可正常查看
                       </p>
                       <p className="text-amber-900">
-                        失败原因：{report.last_error || "模型调用超时或校验失败"}。点击右侧按钮将沿用原锁定引擎单独重试解读，不重复重算单次活动。
+                        失败原因：{report.last_error || "模型响应超时"}。可点击右侧重试解读。
                       </p>
                     </div>
                   </div>
@@ -391,7 +390,7 @@ export default function Reports({
                     type="button"
                     className="btn-coral py-1.5 px-3.5 text-xs shrink-0 w-full sm:w-auto"
                     onClick={() =>
-                      command("已提交报告解读单独重试任务", () =>
+                      command("已开始重试报告解读", () =>
                         api(
                           `/reports/${encodeURIComponent(report.report_id)}/retry-interpretation`,
                           "POST",
@@ -401,7 +400,7 @@ export default function Reports({
                     }
                   >
                     <RefreshIcon size={13} />
-                    单独重试解读
+                    重试解读
                   </button>
                 </div>
               )}
@@ -639,7 +638,7 @@ export default function Reports({
                       </>
                     ) : (
                       <p className="text-xs text-ink-subtle">
-                        本周期无有效心率时长样本（无心率活动严格不计入低强度占比）。
+                        本周期暂无有效心率数据，无法统计强度分布。
                       </p>
                     )}
                   </div>
@@ -770,7 +769,7 @@ export default function Reports({
             <div className="grid grid-cols-2 gap-2">
               {(
                 [
-                  ["weekly", "自然周报", "周一至周日（ISO 周）"],
+                  ["weekly", "自然周报", "周一至周日完整自然周"],
                   ["monthly", "自然月报", "全月趋势与强度复盘"],
                 ] as const
               ).map(([val, title, desc]) => (

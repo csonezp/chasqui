@@ -194,19 +194,19 @@ export const ITRA_SCORE_MODELS: {
     value: "wr_v2",
     label: "世界纪录基准 v2（默认推荐）",
     short: "WR 基准 v2",
-    desc: "锚定 World Athletics / IAU 平路世界纪录 × 0.92 理论上限 + 85/15 非对称爬降；零过拟合，覆盖 5–300+ km 全距离，同时统一作用于单场与综合 ITRA 预估。",
+    desc: "基于平路世界纪录基准与 85/15 上下坡折算构建，覆盖 5–300+ km 全距离，同时用于单场与综合 ITRA 预估。",
   },
   {
     value: "course_refit_v1",
-    label: "公开赛道拟合（Astra 对比）",
+    label: "公开赛道拟合（对比模型）",
     short: "赛道拟合",
-    desc: "基于 995 条公开中国赛道档案与 7 场官方赛拟合的幂律曲线（平缓百英里与短距离易偏低，供 A/B 对照）。",
+    desc: "基于 995 条公开赛道档案与官方赛事拟合的经验曲线（长距离平缓赛道与短距离易偏低，供对照参考）。",
   },
   {
     value: "legacy",
     label: "旧版公式 v1（历史对照）",
     short: "旧版 v1",
-    desc: "早期按 UTMB 总榜标定的曲线（相对官方单场表现分系统性偏高约 50–90 分，仅作历史版本对照）。",
+    desc: "早期标定曲线，相对官方单场表现分通常偏高约 50–90 分，仅作历史对照。",
   },
 ];
 
@@ -641,19 +641,19 @@ export const COLLABORATION_MODES: {
     value: "algo_anchored",
     title: "本地算法为主 + AI 修正评价",
     badge: "默认推荐",
-    desc: "本地生理算法先秒级出分并展示初版复盘，随后后台异步由 AI 结合语境撰写私教评价并在代码护栏内修正打分（全量重跑时严格串行推进）。",
+    desc: "本地运动生理算法先秒级出分并展示初版复盘，随后在后台由 AI 结合训练背景撰写私教评语，并在合理范围内微调分数。",
   },
   {
     value: "algo_score_ai_review",
     title: "纯本地打分 + AI 评语",
-    badge: "零漂移 · 省 Token",
-    desc: "全部数值分数、五维曲线与完赛预测 100% 锁定本地确定性算法；本地先出初版，随后后台异步由 AI 补充深度私教评语（全量重跑时串行推进）。",
+    badge: "分数稳定 · 省额度",
+    desc: "所有能力分、五维曲线与完赛预测完全由本地算法锁定；后台仅由 AI 补充更有针对性的私教评语与建议。",
   },
   {
     value: "local_only",
     title: "纯本地算法",
-    badge: "离线零成本",
-    desc: "100% 由本地运动生理算法即时产出最终分数与复盘，零延迟、零配额消耗，不调用任何外部 AI。",
+    badge: "离线零消耗",
+    desc: "完全由本地运动生理算法即时产出分数与复盘，无需联网或外部 AI，即时完成。",
   },
 ];
 
@@ -1037,18 +1037,60 @@ export const STATES: Record<string, string> = {
 };
 
 export const TASK_TYPE_LABELS: Record<string, string> = {
-  zip: "官方 ZIP 导入",
-  full_sync: "全量 API 同步",
+  zip: "佳明压缩包导入",
+  full_sync: "历史记录同步",
   incremental: "日常增量同步",
-  full_replay: "全量串行重评",
-  range_replay: "区间串行重评",
-  single: "单条重评",
-  ai_refine: "AI 异步评价与修正",
-  retry_pending: "补偿失败项",
+  full_replay: "全量重新评分",
+  range_replay: "区间重新评分",
+  single: "单次重新评分",
+  ai_refine: "AI 私教复盘",
+  retry_pending: "补齐待评记录",
   weekly_report: "生成训练周报",
   monthly_report: "生成训练月报",
   retry_report: "重试报告解读",
 };
+
+export const TASK_STAGE_LABELS: Record<string, string> = {
+  queued: "排队中",
+  running: "进行中",
+  import: "导入解析",
+  sync: "同步拉取",
+  scoring: "能力评分",
+  local_final: "本地定稿",
+  report: "生成复盘",
+  stage: "阶段切换",
+  progress: "进度更新",
+  log: "执行记录",
+  done: "已完成",
+  completed: "已完成",
+  error: "异常",
+  failed: "失败",
+  paused: "已暂停",
+  interrupted: "已中断",
+  cancelled: "已取消",
+};
+
+export function formatTaskStage(stage: string | null | undefined): string {
+  if (!stage) return "准备中";
+  return TASK_STAGE_LABELS[stage] ?? stage;
+}
+
+export function formatProviderLabel(provider: string | null | undefined): string {
+  if (!provider || provider === "none") return "休整期";
+  if (provider === "local_algo") return "本地算法";
+  return PROVIDER_META[provider as ProviderName]?.label ?? provider;
+}
+
+export function formatLocalModelLabel(model: string | null | undefined): string {
+  if (!model) return "";
+  const preset = LOCAL_ALGO_PRESETS.find((p) => p.value === model);
+  return preset ? preset.label.replace(/（默认）$/, "") : model;
+}
+
+export function formatRangeText(text: string | null | undefined): string {
+  if (!text) return "—";
+  return text.replace(/\s*-\s*/g, "–");
+}
 
 export const SUBTYPE_LABELS: Record<string, string> = {
   road_run: "路跑",
@@ -1091,28 +1133,28 @@ export const PROVIDER_META: Record<
 > = {
   antigravity: {
     label: "Antigravity CLI",
-    badge: "本地 CLI",
-    desc: "通过本机 agy --print 只读沙箱调用，原生 Schema 约束",
+    badge: "本地工具",
+    desc: "调用本机已安装的 Antigravity 工具生成私教复盘",
   },
   traecli: {
     label: "Trae CLI",
-    badge: "本地 CLI",
-    desc: "通过本机 traecli exec 只读沙箱调用，支持指定 Profile",
+    badge: "本地工具",
+    desc: "调用本机已安装的 Trae 工具生成私教复盘，支持切换配置方案",
   },
   codex: {
     label: "Codex CLI",
-    badge: "本地 CLI",
-    desc: "通过本机 codex exec 只读沙箱调用，原生 Schema 约束",
+    badge: "本地工具",
+    desc: "调用本机已安装的 Codex 工具生成私教复盘",
   },
   llm_api: {
     label: "标准 LLM API",
-    badge: "HTTP API",
-    desc: "兼容 OpenAI / Gemini / DeepSeek / 本地 Ollama 接口",
+    badge: "在线 / 本地接口",
+    desc: "兼容 OpenAI、DeepSeek、Gemini 或本机 Ollama 接口",
   },
   local_algo: {
     label: "本地专业算法引擎",
     badge: "离线算法",
-    desc: "零成本本地运动生理模型：Daniels VDOT / Strava GAP / 爬坡与下坡 VAM / 正则化漂移 / Coggan 功率，路跑与越野双五维平等建模",
+    desc: "基于运动生理模型（VDOT、坡度等强配速 GAP、爬降 VAM 与功率效率）完成路跑与越野双五维评估",
   },
 };
 
@@ -1199,10 +1241,10 @@ export const SEGMENT_TYPE_LABELS: Record<string, string> = {
 };
 
 export const STORAGE_LABELS: Record<string, string> = {
-  raw_fit: "原始 FIT 归档",
-  raw_json: "原始摘要 JSON",
-  parsed_series: "秒级与概览时序缓存",
-  SQLite: "SQLite 数据库",
+  raw_fit: "原始运动文件",
+  raw_json: "活动摘要记录",
+  parsed_series: "曲线与轨迹缓存",
+  SQLite: "本地数据库",
 };
 
 export const METRIC_FIELD_LABELS: Record<string, string> = {

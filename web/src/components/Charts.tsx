@@ -176,14 +176,14 @@ export function AbilityRadarChart({
         textStyle: { color: "#52606D", fontSize: 11 },
       },
       radar: {
-        radius: isNarrow ? "56%" : "66%",
-        center: ["50%", "46%"],
+        radius: isNarrow ? "62%" : "68%",
+        center: ["50%", "47%"],
         splitNumber: 4,
         indicator: keys.map((k) => ({ name: labels[k] ?? k, max: 100 })),
-        axisNameGap: isNarrow ? 8 : 12,
+        axisNameGap: isNarrow ? 7 : 12,
         axisName: {
           color: "#2D3B48",
-          fontSize: isNarrow ? 10 : 11,
+          fontSize: isNarrow ? 10.5 : 11,
           fontWeight: 600,
         },
         splitLine: { lineStyle: { color: "#E2E8F0" } },
@@ -634,6 +634,7 @@ export function TrainingLoadChart({ curve }: { curve: LoadPoint[] }) {
           markLine: {
             silent: true,
             symbol: "none",
+            label: { show: false },
             lineStyle: { type: "dashed", color: "#CBD5E1", width: 1 },
             data: [{ yAxis: 0 }],
           },
@@ -696,13 +697,24 @@ export function FitTelemetryChart({
     });
 
     const paceValues = paceMode === "gap" ? series.gap_s_km : series.pace_s_km;
-    const validPaces = paceValues.filter((v): v is number => v != null && Number.isFinite(v));
-    const paceMin = validPaces.length
-      ? Math.max(150, Math.floor((Math.min(...validPaces) - 15) / 10) * 10)
+    const sortedPaces = paceValues
+      .filter((v): v is number => v != null && Number.isFinite(v) && v > 90 && v < 1500)
+      .sort((a, b) => a - b);
+    const p02 = sortedPaces.length
+      ? sortedPaces[Math.floor((sortedPaces.length - 1) * 0.02)]
       : 240;
-    const paceMax = validPaces.length
-      ? Math.min(900, Math.ceil((Math.max(...validPaces) + 20) / 10) * 10)
+    const p98 = sortedPaces.length
+      ? sortedPaces[Math.ceil((sortedPaces.length - 1) * 0.98)]
       : 480;
+    const paceMin = sortedPaces.length
+      ? Math.max(140, Math.floor((p02 - 15) / 10) * 10)
+      : 240;
+    const paceMax = sortedPaces.length
+      ? Math.min(900, Math.max(paceMin + 40, Math.ceil((p98 + 20) / 10) * 10))
+      : 480;
+    const clippedPaceValues = paceValues.map((v) =>
+      v == null || !Number.isFinite(v) ? null : Math.max(paceMin, Math.min(paceMax, v))
+    );
 
     // Build masked HR contiguous markArea bands
     const hrMaskAreas: [{ xAxis: number }, { xAxis: number }][] = [];
@@ -795,7 +807,7 @@ export function FitTelemetryChart({
       smooth: 0.15,
       lineStyle: { width: 1.8, color: "#2563EB" },
       itemStyle: { color: "#2563EB" },
-      data: paceValues,
+      data: clippedPaceValues,
     });
 
     if (hasOverlay) {
@@ -977,7 +989,7 @@ export function FitTelemetryChart({
           const phase = series.phase[idx];
 
           if (phase === "pause") {
-            return `${formatDuration(tVal)} · 计时暂停 / 采样中断（未插值）`;
+            return `${formatDuration(tVal)} · 计时暂停`;
           }
 
           const lines = [
@@ -987,7 +999,7 @@ export function FitTelemetryChart({
           if (hrVal != null || masked) {
             lines.push(
               masked
-                ? "心率 已清洗剔除（疑似光学异常/锁步频）"
+                ? "心率 异常波动已过滤"
                 : `心率 ${Math.round(hrVal as number)} bpm`
             );
           }

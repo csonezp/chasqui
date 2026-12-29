@@ -12,8 +12,11 @@ import {
   formatDateTime,
   formatDelta,
   formatDuration,
+  formatLocalModelLabel,
   formatNum,
   formatPace,
+  formatProviderLabel,
+  formatRangeText,
   ITRA_METHOD_SHORT_LABELS,
   ITRA_SOURCE_LABELS,
   METRIC_FIELD_LABELS,
@@ -41,6 +44,7 @@ import {
   GitCompareIcon,
   RefreshIcon,
   SendIcon,
+  SlidersIcon,
   SparklesIcon,
 } from "../components/Icons";
 import { TrackMap } from "../components/TrackMap";
@@ -67,10 +71,11 @@ function gradeTone(grade: string): Tone {
   return "danger";
 }
 
-function precisionLabel(precision?: string): { text: string; tone: Tone } {
-  if (precision === "raw_1s") return { text: "实测 1Hz 秒级精度", tone: "success" };
-  if (precision === "downsampled_window") return { text: "区间窗口降采样", tone: "info" };
-  return { text: "历史降采样精度", tone: "neutral" };
+function formatVersionOptionLabel(ver: ScoringVersion): string {
+  const provider = formatProviderLabel(ver.ai_provider);
+  const model = formatLocalModelLabel(ver.ai_model);
+  const modeTag = ver.scoring_version ? SCORING_VERSION_LABELS[ver.scoring_version] : null;
+  return `${ver.is_current ? "当前" : "历史"} · ${provider}${model ? ` (${model})` : ""}${modeTag ? ` [${modeTag}]` : ""} · ${formatDateTime(ver.created_at)}`;
 }
 
 export default function ActivityDetail({
@@ -110,6 +115,8 @@ export default function ActivityDetail({
   // Action controls
   const [pendingSubtype, setPendingSubtype] = useState("");
   const [cascade, setCascade] = useState(false);
+  const [showMobileActions, setShowMobileActions] = useState(false);
+  const [splitsExpanded, setSplitsExpanded] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     title: string;
@@ -214,7 +221,7 @@ export default function ActivityDetail({
   if (detail.isLoading && !data) {
     return (
       <section className="surface-card p-10 text-center text-sm text-ink-subtle">
-        正在加载单次跑步秒级详情…
+        正在加载跑步详情…
       </section>
     );
   }
@@ -231,54 +238,179 @@ export default function ActivityDetail({
     );
   }
 
-  const prec = precisionLabel(series.data?.precision ?? data.series_precision);
   const hasGps = Boolean(track.data?.has_gps && track.data.track.length > 0);
   const hasPowerSeries = Boolean(series.data?.power.some((v) => v != null));
   const hasCadenceSeries = Boolean(series.data?.spm.some((v) => v != null));
 
+  const aerobicCards = metrics
+    ? (
+        [
+          metrics.avg_gap_s_per_km != null
+            ? ["等强配速 GAP", `${formatPace(metrics.avg_gap_s_per_km)}/km`]
+            : null,
+          metrics.efficiency_factor != null
+            ? ["效率因子 EF", formatNum(metrics.efficiency_factor, 2)]
+            : null,
+          metrics.aerobic_decoupling_pct != null
+            ? ["有氧解耦 Pw:Hr", formatNum(metrics.aerobic_decoupling_pct, 1, "%")]
+            : null,
+          (metrics.effective_vdot ?? metrics.estimated_vdot) != null
+            ? ["有效跑力 VDOT", formatNum(metrics.effective_vdot ?? metrics.estimated_vdot, 1)]
+            : null,
+          metrics.max_hr != null ? ["最大心率", formatNum(metrics.max_hr, 0, " bpm")] : null,
+          metrics.hr_reserve_pct != null
+            ? ["心率储备 %HRR", formatNum(metrics.hr_reserve_pct, 1, "%")]
+            : null,
+          (metrics.banister_trimp ?? metrics.training_load) != null
+            ? ["训练负荷 TRIMP", formatNum(metrics.banister_trimp ?? metrics.training_load, 1)]
+            : null,
+          metrics.late_fade_pct != null
+            ? ["后半程衰减", formatNum(metrics.late_fade_pct, 1, "%")]
+            : null,
+        ].filter(Boolean) as [string, string][]
+      )
+    : [];
+
+  const formCards = metrics
+    ? (
+        [
+          metrics.avg_cadence != null
+            ? ["平均步频", formatNum(metrics.avg_cadence, 0, " spm")]
+            : null,
+          metrics.avg_stride_length_m != null
+            ? ["平均步幅", formatNum(metrics.avg_stride_length_m, 2, " m")]
+            : null,
+          metrics.gct_ms != null ? ["触地时间 GCT", formatNum(metrics.gct_ms, 0, " ms")] : null,
+          metrics.vertical_oscillation_cm != null || metrics.vertical_ratio_pct != null
+            ? [
+                "垂直振幅 / 比",
+                `${formatNum(metrics.vertical_oscillation_cm, 1, "cm")} / ${formatNum(metrics.vertical_ratio_pct, 1, "%")}`,
+              ]
+            : null,
+          metrics.avg_power_w != null
+            ? [
+                "均功率 / NP",
+                `${formatNum(metrics.avg_power_w, 0, "W")} / ${formatNum(metrics.normalized_power_w, 0, "W")}`,
+              ]
+            : null,
+          metrics.intensity_factor != null || metrics.variability_index != null
+            ? [
+                "强度 IF / 波动 VI",
+                `${formatNum(metrics.intensity_factor, 2)} / ${formatNum(metrics.variability_index, 2)}`,
+              ]
+            : null,
+          metrics.climbing_vam_m_per_h != null || metrics.descending_vam_m_per_h != null
+            ? [
+                "爬坡 / 下坡 VAM",
+                `${formatNum(metrics.climbing_vam_m_per_h, 0)} / ${formatNum(metrics.descending_vam_m_per_h, 0)} m/h`,
+              ]
+            : null,
+          metrics.climb_density_m_km != null || itraEqKm != null
+            ? [
+                "爬升密度 / 等强",
+                `${formatNum(metrics.climb_density_m_km, 1, " m/km")} / ${formatNum(itraEqKm, 1, "km")}`,
+              ]
+            : null,
+          metrics.pace_cv != null || metrics.split_ratio != null
+            ? [
+                "配速波动 / 负劈比",
+                `${metrics.pace_cv != null ? `${(metrics.pace_cv * 100).toFixed(1)}%` : "—"} / ${formatNum(metrics.split_ratio, 2)}`,
+              ]
+            : null,
+          metrics.aerobic_training_effect != null
+            ? [
+                "有氧 / 无氧 TE",
+                `${formatNum(metrics.aerobic_training_effect, 1)} / ${formatNum(metrics.anaerobic_training_effect, 1)}`,
+              ]
+            : null,
+          metrics.avg_respiration_rate != null
+            ? [
+                "呼吸率（均/大）",
+                `${formatNum(metrics.avg_respiration_rate, 1)} / ${formatNum(metrics.max_respiration_rate, 1)}`,
+              ]
+            : null,
+          metrics.atl_snapshot != null || metrics.ctl_snapshot != null
+            ? [
+                "ATL / CTL / TSB",
+                `${formatNum(metrics.atl_snapshot, 0)} / ${formatNum(metrics.ctl_snapshot, 0)} / ${formatNum(metrics.tsb_snapshot, 0)}`,
+              ]
+            : null,
+        ].filter(Boolean) as [string, string][]
+      )
+    : [];
+
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* Top Breadcrumb + War-Room Header */}
-      <section className="surface-card p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+      {/* Top Breadcrumb + Clean Run Header */}
+      <section className="surface-card p-4 sm:p-5 space-y-3.5 sm:space-y-4">
+        <div className="hidden md:flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={onBack}
-            className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-ink-muted hover:text-coral transition"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-muted hover:text-coral transition"
           >
             <ArrowLeftIcon size={14} />
             返回{backLabel}
           </button>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <StatusPill tone={prec.tone}>{prec.text}</StatusPill>
-            <StatusPill tone={gradeTone(data.data_quality_grade)}>
-              数据质量 {data.data_quality_grade}
-            </StatusPill>
-            <StatusPill
-              tone={statusTone(data.status)}
-              dot
-              pulse={data.status === "ai_evaluating"}
-            >
-              {STATES[data.status] ?? data.status}
-            </StatusPill>
+            {data.data_quality_grade !== "A" && (
+              <StatusPill tone={gradeTone(data.data_quality_grade)}>
+                数据质量 {data.data_quality_grade}
+              </StatusPill>
+            )}
+            {data.status !== "ready" && (
+              <StatusPill
+                tone={statusTone(data.status)}
+                dot
+                pulse={data.status === "ai_evaluating"}
+              >
+                {STATES[data.status] ?? data.status}
+              </StatusPill>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3.5 lg:gap-4">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              <StatusPill tone={subtypeTone(data.run_subtype)}>
-                {SUBTYPE_LABELS[data.run_subtype] ?? data.run_subtype}
-              </StatusPill>
-              {evaluation?.run_type_label_zh && (
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-ink">
-                  {evaluation.run_type_label_zh}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+                <StatusPill tone={subtypeTone(data.run_subtype)}>
+                  {SUBTYPE_LABELS[data.run_subtype] ?? data.run_subtype}
+                </StatusPill>
+                {evaluation?.run_type_label_zh && (
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-ink">
+                    {evaluation.run_type_label_zh}
+                  </span>
+                )}
+                {data.status !== "ready" && (
+                  <StatusPill
+                    tone={statusTone(data.status)}
+                    dot
+                    pulse={data.status === "ai_evaluating"}
+                    className="md:hidden"
+                  >
+                    {STATES[data.status] ?? data.status}
+                  </StatusPill>
+                )}
+                <span className="font-mono text-xs text-ink-subtle tabular-nums">
+                  {formatDateTime(data.start_time_local)}
                 </span>
-              )}
-              <span className="font-mono text-xs text-ink-subtle tabular-nums">
-                {formatDateTime(data.start_time_local)}
-              </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowMobileActions((v) => !v)}
+                aria-expanded={showMobileActions}
+                className={`md:hidden inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium shrink-0 transition ${
+                  showMobileActions
+                    ? "border-coral bg-coral-soft text-coral"
+                    : "border-slate-200 bg-white text-ink-muted"
+                }`}
+              >
+                <SlidersIcon size={12} />
+                操作
+              </button>
             </div>
             <h1 className="mt-1.5 text-xl sm:text-2xl font-bold tracking-tight text-ink">
               {data.title}
@@ -298,7 +430,7 @@ export default function ActivityDetail({
                 span: "col-span-2 sm:col-span-1",
               },
               {
-                label: isTrail && metrics?.avg_gap_s_per_km ? "均 GAP / 配速" : "均配速",
+                label: isTrail && metrics?.avg_gap_s_per_km ? "均 GAP" : "均配速",
                 val:
                   isTrail && metrics?.avg_gap_s_per_km
                     ? `${formatPace(metrics.avg_gap_s_per_km)}/km`
@@ -345,8 +477,12 @@ export default function ActivityDetail({
           </div>
         </div>
 
-        {/* Action Strip */}
-        <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+        {/* Action Strip (Always visible on desktop; cleanly collapsible on mobile to keep above-the-fold focused) */}
+        <div
+          className={`pt-3 border-t border-slate-100 flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 ${
+            showMobileActions ? "flex" : "hidden md:flex"
+          }`}
+        >
           <div className="flex flex-wrap items-center gap-2.5">
             <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
               <span>子类型</span>
@@ -439,8 +575,8 @@ export default function ActivityDetail({
                 <h2 className="text-xs font-bold text-ink">FIT 多维时序剖析曲线</h2>
                 <p className="text-[11px] text-ink-subtle">
                   {zoomRange
-                    ? `区间真秒级视图 (${formatDuration(zoomRange.start)}–${formatDuration(zoomRange.end)}) · ${series.data?.point_count ?? 0} 点`
-                    : `概览视图 (${series.data?.point_count ?? 0} 点) · 框选/拖拽下方滑块可缩放至真 1Hz`}
+                    ? `已放大区间 ${formatDuration(zoomRange.start)}–${formatDuration(zoomRange.end)}`
+                    : "拖动底部滑块可放大查看局部配速与心率细节"}
                 </p>
               </div>
             </div>
@@ -527,19 +663,19 @@ export default function ActivityDetail({
               />
               {series.data.hr_masked.some((v) => v === 1) && (
                 <p className="mt-2 text-[11px] text-ink-subtle">
-                  注：心率面板中的灰色阴影区间代表 FIT 校准已识别并清洗的异常心率段（如锁步频/传感器失真），暂停中断处严格保留空白不插值。
+                  灰色阴影区间为自动过滤的异常心率段，暂停处保持断开不插值。
                 </p>
               )}
             </>
           ) : (
             <p className="py-12 text-center text-xs text-ink-subtle">
-              {series.isLoading ? "正在解析 FIT 时序曲线…" : "当前活动暂无可绘制的秒级时序点"}
+              {series.isLoading ? "正在加载配速与心率曲线…" : "当前跑步暂无可绘制的曲线数据"}
             </p>
           )}
         </article>
 
         {hasGps && track.data && (
-          <div className="xl:col-span-5 flex flex-col min-w-0">
+          <div className="order-first xl:order-none xl:col-span-5 flex flex-col min-w-0">
             <TrackMap
               trackData={track.data}
               hoverTime={hoverTime}
@@ -558,13 +694,20 @@ export default function ActivityDetail({
               <h2 className="text-sm font-bold text-ink">双轨评分与复盘</h2>
               <p className="text-xs text-ink-subtle">
                 {versions.length > 1
-                  ? `本活动共归档 ${versions.length} 个已发布评分版本（含本地算法与 AI 评价版本），支持并排对比`
-                  : "本地算法主导双轨评分，AI 辅助补充私教复盘与语境修正"}
+                  ? `共 ${versions.length} 个评分版本，可切换查看或并排对比`
+                  : "综合评估单次表现、执行质量与长期能力变化"}
               </p>
             </div>
           </div>
 
-          {versions.length > 0 && (
+          {versions.length === 1 && leftVersion && (
+            <StatusPill tone="neutral" className="shrink-0">
+              {formatProviderLabel(leftVersion.ai_provider)}
+              {leftVersion.ai_model ? ` · ${formatLocalModelLabel(leftVersion.ai_model)}` : ""}
+            </StatusPill>
+          )}
+
+          {versions.length > 1 && (
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
               <select
                 aria-label="选择查阅版本"
@@ -572,34 +715,25 @@ export default function ActivityDetail({
                 value={leftVersion?.scoring_run_id || ""}
                 onChange={(e) => setSelectedRunId(e.target.value)}
               >
-                {versions.map((ver) => {
-                  const modeTag = ver.scoring_version
-                    ? SCORING_VERSION_LABELS[ver.scoring_version]
-                    : null;
-                  return (
-                    <option key={ver.scoring_run_id} value={ver.scoring_run_id}>
-                      {ver.is_current ? "当前" : "历史"} · {ver.ai_provider}
-                      {ver.ai_model ? ` (${ver.ai_model})` : ""}
-                      {modeTag ? ` [${modeTag}]` : ""} · {formatDateTime(ver.created_at)}
-                    </option>
-                  );
-                })}
+                {versions.map((ver) => (
+                  <option key={ver.scoring_run_id} value={ver.scoring_run_id}>
+                    {formatVersionOptionLabel(ver)}
+                  </option>
+                ))}
               </select>
 
-              {versions.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setCompareMode((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-                    compareMode
-                      ? "border-coral bg-coral-soft text-coral"
-                      : "border-slate-200 bg-white text-ink-muted hover:text-ink"
-                  }`}
-                >
-                  <GitCompareIcon size={13} />
-                  {compareMode ? "退出并排对比" : "并排对比版本"}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setCompareMode((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  compareMode
+                    ? "border-coral bg-coral-soft text-coral"
+                    : "border-slate-200 bg-white text-ink-muted hover:text-ink"
+                }`}
+              >
+                <GitCompareIcon size={13} />
+                {compareMode ? "退出并排对比" : "并排对比版本"}
+              </button>
             </div>
           )}
         </div>
@@ -668,8 +802,7 @@ export default function ActivityDetail({
                   .filter((v) => v.scoring_run_id !== leftVersion.scoring_run_id)
                   .map((ver) => (
                     <option key={ver.scoring_run_id} value={ver.scoring_run_id}>
-                      {ver.is_current ? "当前" : "历史"} · {ver.ai_provider}
-                      {ver.ai_model ? ` (${ver.ai_model})` : ""} · {formatDateTime(ver.created_at)}
+                      {formatVersionOptionLabel(ver)}
                     </option>
                   ))}
               </select>
@@ -692,9 +825,9 @@ export default function ActivityDetail({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span className="text-[11px] font-mono uppercase text-ink-subtle">
-                          {label} · {ver.ai_provider}
-                          {ver.ai_model ? ` / ${ver.ai_model}` : ""}
+                        <span className="text-[11px] font-mono text-ink-subtle">
+                          {label} · {formatProviderLabel(ver.ai_provider)}
+                          {ver.ai_model ? ` / ${formatLocalModelLabel(ver.ai_model)}` : ""}
                         </span>
                         <p className="text-xs font-mono text-ink-muted">
                           {formatDateTime(ver.created_at)}
@@ -888,10 +1021,10 @@ export default function ActivityDetail({
                     </StatusPill>
                   </div>
                   <p className="text-[10px] text-ink-muted">
-                    盲估参考（不含赛后赛道/人群修正系数 K_c 与官方 GPX 差异，非官方认证）· 计分口径：
+                    基于距离、爬升与耗时估算（非官方认证成绩）· 口径：
                     {evaluation.single_scores.itra_score.duration_basis === "moving"
-                      ? "移动耗时（已自动排除 >15% 停表休息或无总时长记录）"
-                      : "总经过时间（贴合正式越野赛规则）"}
+                      ? "移动耗时（已排除较长停表休息）"
+                      : "总经过时间（贴合越野赛规则）"}
                   </p>
                 </div>
               )}
@@ -1096,8 +1229,8 @@ export default function ActivityDetail({
                             <span className="block text-[10px] text-ink-subtle truncate">
                               {label}
                             </span>
-                            <span className="font-mono text-[11px] font-semibold text-ink tabular-nums whitespace-nowrap">
-                              {val}
+                            <span className="font-mono text-[11px] font-semibold text-ink tabular-nums tracking-tight whitespace-nowrap">
+                              {formatRangeText(val)}
                             </span>
                           </div>
                         ))}
@@ -1234,9 +1367,9 @@ export default function ActivityDetail({
             </div>
           </div>
 
-          {/* Mobile Splits Visual List (< sm) */}
+          {/* Mobile Splits Visual List (< sm, compact with expand toggle for long runs) */}
           <div className="sm:hidden divide-y divide-slate-100">
-            {splits.map((s) => {
+            {(splitsExpanded ? splits : splits.slice(0, 10)).map((s) => {
               const isPartial = Boolean(s.is_partial || s.distance_m < 980);
               const cmpPace =
                 splitsPaceMode === "gap" && hasGapCol ? s.avg_gap_s_km : s.pace_s_km;
@@ -1255,16 +1388,16 @@ export default function ActivityDetail({
               return (
                 <div
                   key={s.km}
-                  className={`py-2.5 space-y-1.5 font-mono tabular-nums ${
+                  className={`py-2 space-y-1.5 font-mono tabular-nums ${
                     isPartial ? "opacity-80" : ""
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-ink">KM {s.km}</span>
+                      <span className="text-xs font-bold text-ink">{s.km}K</span>
                       {isPartial && (
                         <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-sans text-[10px] text-ink-muted">
-                          尾段 {(s.distance_m / 1000).toFixed(2)}km
+                          {(s.distance_m / 1000).toFixed(2)}km
                         </span>
                       )}
                       {isFastest && (
@@ -1278,9 +1411,9 @@ export default function ActivityDetail({
                         </span>
                       )}
                     </div>
-                    <div className="flex items-baseline gap-2">
+                    <div className="flex items-baseline gap-2.5">
                       <strong className="text-sm font-bold text-ink">
-                        {splitsPaceMode === "gap" && hasGapCol ? "GAP " : "实际 "}{cmpPace != null ? `${formatPace(cmpPace)}/km` : "—"}
+                        {cmpPace != null ? `${formatPace(cmpPace)}/km` : "—"}
                       </strong>
                       {s.avg_hr != null && (
                         <span className="text-xs text-coral font-semibold">
@@ -1302,11 +1435,11 @@ export default function ActivityDetail({
                               ? "trail"
                               : "road"
                     }
-                    height={6}
+                    height={5}
                   />
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-subtle">
                     {splitsPaceMode === "gap" && hasGapCol ? (
-                      <span>实测 {formatPace(s.pace_s_km)}</span>
+                      <span>实际 {formatPace(s.pace_s_km)}</span>
                     ) : (
                       s.avg_gap_s_km != null && <span>GAP {formatPace(s.avg_gap_s_km)}</span>
                     )}
@@ -1321,6 +1454,17 @@ export default function ActivityDetail({
                 </div>
               );
             })}
+            {splits.length > 10 && (
+              <div className="pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setSplitsExpanded((v) => !v)}
+                  className="btn-secondary w-full py-2 text-xs"
+                >
+                  {splitsExpanded ? "收起分段" : `展开全部 ${splits.length} 段`}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="hidden sm:block overflow-x-auto">
@@ -1437,28 +1581,21 @@ export default function ActivityDetail({
       {/* Band 5: Complete Objective Physiology & Sensor Breakdown */}
       {metrics && (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* Aerobic + HR Zones */}
+          {/* Aerobic + HR Zones */}
           <article className="surface-card lg:col-span-6 p-4 sm:p-5 space-y-4 min-w-0">
             <h2 className="text-sm font-bold text-ink">有氧效率与心率区间</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {[
-                ["等强配速 GAP", `${formatPace(metrics.avg_gap_s_per_km)}/km`],
-                ["效率因子 EF", formatNum(metrics.efficiency_factor, 2)],
-                ["有氧解耦 Pw:Hr", formatNum(metrics.aerobic_decoupling_pct, 1, "%")],
-                ["有效 VDOT", formatNum(metrics.effective_vdot ?? metrics.estimated_vdot, 1)],
-                ["最大心率", formatNum(metrics.max_hr, 0, " bpm")],
-                ["心率储备 %HRR", formatNum(metrics.hr_reserve_pct, 1, "%")],
-                ["参考锚点分", formatNum(metrics.reference_anchor, 1)],
-                ["Banister TRIMP", formatNum(metrics.banister_trimp ?? metrics.training_load, 1)],
-              ].map(([k, v]) => (
-                <div key={k} className="rounded-xl bg-slate-50 px-3 py-2">
-                  <span className="block text-[10px] text-ink-subtle">{k}</span>
-                  <strong className="mt-0.5 block font-mono text-xs text-ink tabular-nums">
-                    {v}
-                  </strong>
-                </div>
-              ))}
-            </div>
+            {aerobicCards.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {aerobicCards.map(([k, v]) => (
+                  <div key={k} className="rounded-xl bg-slate-50 px-3 py-2">
+                    <span className="block text-[10px] text-ink-subtle">{k}</span>
+                    <strong className="mt-0.5 block font-mono text-xs text-ink tabular-nums">
+                      {v}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {zones && totalZoneSec > 0 ? (
               <div className="space-y-2 pt-2 border-t border-slate-100">
@@ -1472,9 +1609,9 @@ export default function ActivityDetail({
                   const pct = (sec / totalZoneSec) * 100;
                   const meta = ZONE_META[idx];
                   return (
-                    <div key={meta.label} className="flex items-center gap-3 text-xs">
+                    <div key={meta.label} className="flex items-center gap-2 sm:gap-3 text-xs">
                       <span
-                        className={`w-16 shrink-0 rounded-md px-2 py-0.5 text-center font-mono text-[11px] font-semibold ${meta.bg}`}
+                        className={`w-14 sm:w-16 shrink-0 rounded-md px-1.5 sm:px-2 py-0.5 text-center font-mono text-[11px] font-semibold ${meta.bg}`}
                       >
                         {meta.label} {meta.name}
                       </span>
@@ -1496,7 +1633,7 @@ export default function ActivityDetail({
                           />
                         </svg>
                       </div>
-                      <span className="w-24 shrink-0 text-right font-mono text-[11px] text-ink-muted tabular-nums">
+                      <span className="w-[96px] sm:w-28 shrink-0 text-right font-mono text-[11px] text-ink-muted tabular-nums whitespace-nowrap">
                         {formatDuration(sec)} ({pct.toFixed(0)}%)
                       </span>
                     </div>
@@ -1505,7 +1642,7 @@ export default function ActivityDetail({
               </div>
             ) : (
               <p className="text-xs text-ink-subtle pt-2 border-t border-slate-100">
-                本次活动缺少有效心率数据（严格保留 NULL，不计入低强度）。
+                本次跑步未记录有效心率数据。
               </p>
             )}
           </article>
@@ -1521,29 +1658,20 @@ export default function ActivityDetail({
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {[
-                ["平均步频", formatNum(metrics.avg_cadence, 0, " spm")],
-                ["平均步幅", formatNum(metrics.avg_stride_length_m, 2, " m")],
-                ["触地时间 GCT", formatNum(metrics.gct_ms, 0, " ms")],
-                ["垂直振幅 / 比", `${formatNum(metrics.vertical_oscillation_cm, 1, "cm")} / ${formatNum(metrics.vertical_ratio_pct, 1, "%")}`],
-                ["均功率 / NP", metrics.avg_power_w != null ? `${formatNum(metrics.avg_power_w, 0, "W")} / ${formatNum(metrics.normalized_power_w, 0, "W")}` : "—"],
-                ["强度 IF / 波动 VI", `${formatNum(metrics.intensity_factor, 2)} / ${formatNum(metrics.variability_index, 2)}`],
-                ["爬坡 / 下坡 VAM", `${formatNum(metrics.climbing_vam_m_per_h, 0)} / ${formatNum(metrics.descending_vam_m_per_h, 0)} m/h`],
-                ["爬升密度 / 等强", `${formatNum(metrics.climb_density_m_km, 1, " m/km")} / ${formatNum(itraEqKm, 1, "km")}`],
-                ["配速 CV / 负劈比", `${metrics.pace_cv != null ? `${(metrics.pace_cv * 100).toFixed(1)}%` : "—"} / ${formatNum(metrics.split_ratio, 2)}`],
-                ["有氧 / 无氧 TE", metrics.aerobic_training_effect != null ? `${formatNum(metrics.aerobic_training_effect, 1)} / ${formatNum(metrics.anaerobic_training_effect, 1)}` : "—"],
-                ["呼吸率（均/大）", metrics.avg_respiration_rate != null ? `${formatNum(metrics.avg_respiration_rate, 1)} / ${formatNum(metrics.max_respiration_rate, 1)}` : "—"],
-                ["ATL / CTL / TSB", `${formatNum(metrics.atl_snapshot, 0)} / ${formatNum(metrics.ctl_snapshot, 0)} / ${formatNum(metrics.tsb_snapshot, 0)}`],
-              ].map(([k, v]) => (
-                <div key={k} className="rounded-xl bg-slate-50 px-3 py-2">
-                  <span className="block text-[10px] text-ink-subtle">{k}</span>
-                  <strong className="mt-0.5 block font-mono text-xs text-ink tabular-nums">
-                    {v}
-                  </strong>
-                </div>
-              ))}
-            </div>
+            {formCards.length > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {formCards.map(([k, v]) => (
+                  <div key={k} className="rounded-xl bg-slate-50 px-3 py-2">
+                    <span className="block text-[10px] text-ink-subtle">{k}</span>
+                    <strong className="mt-0.5 block font-mono text-xs text-ink tabular-nums">
+                      {v}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-ink-subtle">本次跑步未采集到步频、功率或地形动力学指标。</p>
+            )}
 
             {metrics.terrain_pace_s_km &&
               (metrics.terrain_pace_s_km.uphill != null ||
@@ -1557,7 +1685,9 @@ export default function ActivityDetail({
                         上坡（&gt;+3%）
                       </span>
                       <strong className="mt-0.5 block text-xs text-ink">
-                        {formatPace(metrics.terrain_pace_s_km.uphill)}/km
+                        {metrics.terrain_pace_s_km.uphill != null
+                          ? `${formatPace(metrics.terrain_pace_s_km.uphill)}/km`
+                          : "—"}
                       </strong>
                     </div>
                     <div className="rounded-xl border border-road-border/60 bg-road-soft/50 px-3 py-2">
@@ -1565,7 +1695,9 @@ export default function ActivityDetail({
                         平路（±3%）
                       </span>
                       <strong className="mt-0.5 block text-xs text-ink">
-                        {formatPace(metrics.terrain_pace_s_km.flat)}/km
+                        {metrics.terrain_pace_s_km.flat != null
+                          ? `${formatPace(metrics.terrain_pace_s_km.flat)}/km`
+                          : "—"}
                       </strong>
                     </div>
                     <div className="rounded-xl border border-trail-border/60 bg-trail-soft/50 px-3 py-2">
@@ -1573,7 +1705,9 @@ export default function ActivityDetail({
                         下坡（&lt;-3%）
                       </span>
                       <strong className="mt-0.5 block text-xs text-ink">
-                        {formatPace(metrics.terrain_pace_s_km.downhill)}/km
+                        {metrics.terrain_pace_s_km.downhill != null
+                          ? `${formatPace(metrics.terrain_pace_s_km.downhill)}/km`
+                          : "—"}
                       </strong>
                     </div>
                   </div>
@@ -1604,7 +1738,7 @@ export default function ActivityDetail({
             {metrics.missing_fields && Object.keys(metrics.missing_fields).length > 0 && (
               <div className="pt-2 border-t border-slate-100">
                 <p className="text-[11px] font-semibold text-ink-subtle mb-1.5">
-                  缺失传感器字段（严格保留 NULL，不扣分）
+                  本次未采集的传感器指标（不影响评分）
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {Object.keys(metrics.missing_fields).map((field) => (
@@ -1622,12 +1756,15 @@ export default function ActivityDetail({
         </section>
       )}
 
-      {/* Band 6: Collapsible FIT 6-Step Calibration Audit Log */}
-      <details className="surface-card px-5 py-4">
+      {/* Band 6: Collapsible Calibration Record */}
+      <details className="surface-card px-4 sm:px-5 py-3.5 sm:py-4">
         <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-ink">
           <span>
-            FIT 6 步自动校准审计日志（已应用{" "}
-            {data.calibration_log.filter((s) => s.applied).length}/6 项修正）
+            数据校准记录（
+            {data.calibration_log.filter((s) => s.applied).length > 0
+              ? `已修正 ${data.calibration_log.filter((s) => s.applied).length} 项`
+              : "全部校验通过"}
+            ）
           </span>
           <StatusPill tone={gradeTone(data.data_quality_grade)}>
             数据质量 {data.data_quality_grade}

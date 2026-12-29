@@ -15,6 +15,7 @@ import {
   ActivityIcon,
   AlertCircleIcon,
   ChevronRightIcon,
+  CloseIcon,
   ExternalLinkIcon,
   SearchIcon,
   SlidersIcon,
@@ -204,11 +205,21 @@ export default function Activities({
               <input
                 type="search"
                 aria-label="搜索跑步标题或评语"
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-base text-ink placeholder:text-slate-400 focus:border-coral focus:outline-none"
-                placeholder="搜索标题 / AI 评语…"
+                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-8 text-base text-ink placeholder:text-slate-400 focus:border-coral focus:outline-none"
+                placeholder="搜索标题 / 评语…"
                 value={filters.keyword}
                 onChange={(e) => patchFilters({ keyword: e.target.value }, false)}
               />
+              {filters.keyword && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => patchFilters({ keyword: "" }, false)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 active:bg-slate-100"
+                >
+                  <CloseIcon size={14} />
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -276,9 +287,9 @@ export default function Activities({
             <ActivityIcon size={18} />
           </span>
           <div>
-            <h2 className="text-base font-bold text-ink">跑步记录全库检索</h2>
+            <h2 className="text-base font-bold text-ink">跑步记录</h2>
             <p className="text-xs text-ink-subtle">
-              点击任意记录快速展开预览抽屉，或点击「详情页 ↗」进入完整秒级曲线与离线轨迹复盘
+              点击记录快速预览，或进入详情页查看配速曲线与轨迹
             </p>
           </div>
         </div>
@@ -348,11 +359,21 @@ export default function Activities({
               <input
                 type="search"
                 aria-label="全文搜索活动标题或评语"
-                className="w-48 sm:w-56 rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-ink placeholder:text-slate-400 focus:border-coral focus:outline-none"
-                placeholder="全库搜索标题 / AI 评语…"
+                className="w-48 sm:w-56 rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-7 text-xs text-ink placeholder:text-slate-400 focus:border-coral focus:outline-none"
+                placeholder="搜索标题 / 评语…"
                 value={filters.keyword}
                 onChange={(e) => patchFilters({ keyword: e.target.value }, false)}
               />
+              {filters.keyword && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => patchFilters({ keyword: "" }, false)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-ink"
+                >
+                  <CloseIcon size={12} />
+                </button>
+              )}
             </div>
 
             <select
@@ -538,7 +559,7 @@ export default function Activities({
                     onClick={() => onOpenDetail(row.activity_id)}
                     className="w-full p-4 text-left space-y-2.5"
                   >
-                    {/* Row 1: Meta chips & quality badge */}
+                    {/* Row 1: Meta chips & date */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <StatusPill tone={subtypeTone(row.run_subtype)}>
@@ -551,7 +572,7 @@ export default function Activities({
                         )}
                         {row.run_subtype === "trail_run" && row.itra_realized_score != null && (
                           <span className="rounded-md bg-trail-soft border border-trail-border/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-trail tabular-nums">
-                            ITRA 估算 {row.itra_realized_score}
+                            ITRA {row.itra_realized_score}
                           </span>
                         )}
                         {(row.status === "ai_evaluating" || row.status === "review_missing") && (
@@ -563,18 +584,21 @@ export default function Activities({
                             {STATES[row.status] ?? row.status}
                           </StatusPill>
                         )}
-                        <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
-                          {formatDateTime(row.start_time_local)}
-                        </span>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className={`inline-flex h-5 w-5 items-center justify-center rounded-md border font-mono text-[11px] font-bold ${gradeBadgeClass(
-                            row.data_quality_grade
-                          )}`}
-                        >
-                          {row.data_quality_grade}
+                        {row.data_quality_grade && row.data_quality_grade !== "A" && (
+                          <span
+                            title={`数据质量 ${row.data_quality_grade}`}
+                            className={`inline-flex h-5 w-5 items-center justify-center rounded-md border font-mono text-[10px] font-bold ${gradeBadgeClass(
+                              row.data_quality_grade
+                            )}`}
+                          >
+                            {row.data_quality_grade}
+                          </span>
+                        )}
+                        <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
+                          {formatDateTime(row.start_time_local).slice(5)}
                         </span>
                         <ChevronRightIcon size={16} className="text-slate-300" />
                       </div>
@@ -582,7 +606,7 @@ export default function Activities({
 
                     {/* Row 2: Title & headline */}
                     <div>
-                      <h3 className="text-sm font-bold text-ink leading-snug line-clamp-1">
+                      <h3 className="text-[15px] font-bold text-ink leading-snug line-clamp-1">
                         {row.title}
                       </h3>
                       {row.headline && (
@@ -593,10 +617,10 @@ export default function Activities({
                     </div>
 
                     {/* Row 3: 3-column crisp KPI bento */}
-                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50/90 border border-slate-100 px-3 py-2 font-mono tabular-nums">
+                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50/90 border border-slate-100 px-3 py-2.5 font-mono tabular-nums">
                       <div>
                         <span className="block font-sans text-[10px] text-ink-subtle">距离</span>
-                        <strong className="text-xs font-bold text-ink">
+                        <strong className="mt-0.5 block text-[13px] font-bold text-ink">
                           {(row.calibrated_distance_m / 1000).toFixed(2)} km
                         </strong>
                         {row.elevation_gain_m != null && row.elevation_gain_m > 0 && (
@@ -607,7 +631,7 @@ export default function Activities({
                       </div>
                       <div>
                         <span className="block font-sans text-[10px] text-ink-subtle">配速 / 时长</span>
-                        <strong className="text-xs font-bold text-ink">
+                        <strong className="mt-0.5 block text-[13px] font-bold text-ink">
                           {formatPace(avgPace)}/km
                         </strong>
                         <span className="block text-[10px] text-ink-subtle">
@@ -619,13 +643,21 @@ export default function Activities({
                         {row.single_ability_score != null || row.single_quality_score != null ? (
                           <div className="mt-0.5 flex flex-col items-end gap-0.5">
                             <span
-                              className={`text-xs font-bold ${
+                              className={`text-[13px] font-bold ${
                                 row.run_subtype === "trail_run" ? "text-trail" : "text-road"
                               }`}
                             >
                               {row.single_ability_score?.toFixed(1) ?? "—"}
-                              <span className="text-slate-300 mx-0.5">/</span>
-                              <span className="text-emerald-700">
+                              <span className="text-slate-300 mx-0.5 font-normal">/</span>
+                              <span
+                                className={
+                                  row.single_quality_score != null && row.single_quality_score >= 85
+                                    ? "text-emerald-700"
+                                    : row.single_quality_score != null && row.single_quality_score >= 70
+                                      ? "text-road"
+                                      : "text-amber-700"
+                                }
+                              >
                                 {row.single_quality_score?.toFixed(1) ?? "—"}
                               </span>
                             </span>
@@ -643,14 +675,14 @@ export default function Activities({
                     <div className="border-t border-rose-100 bg-rose-50/70 px-4 py-2 flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700">
                         <AlertCircleIcon size={13} />
-                        存在身份指纹冲突，已隔离
+                        检测到疑似重复记录，待确认
                       </span>
                       <button
                         type="button"
                         className="btn-danger min-h-[34px] py-1 px-3 text-xs"
                         onClick={() => setConflictTarget(row)}
                       >
-                        处理冲突
+                        去处理
                       </button>
                     </div>
                   )}
@@ -1025,7 +1057,7 @@ export default function Activities({
       <BottomSheet
         open={Boolean(conflictTarget)}
         onClose={() => setConflictTarget(null)}
-        title="处置身份冲突记录"
+        title="处理疑似重复记录"
         icon={<AlertCircleIcon size={18} className="text-rose-600" />}
         titleId="conflict-modal-title"
         historyKey="conflict-resolve"
@@ -1033,9 +1065,9 @@ export default function Activities({
         {conflictTarget && (
           <div className="space-y-4">
             <p className="text-xs leading-relaxed text-ink-muted">
-              活动 <strong className="text-ink">「{conflictTarget.title}」</strong>（
+              记录 <strong className="text-ink">「{conflictTarget.title}」</strong>（
               {formatDateTime(conflictTarget.start_time_local)}，
-              {(conflictTarget.calibrated_distance_m / 1000).toFixed(2)} km）与另一条已归档记录触发了重复指纹碰撞，已被安全隔离。请选择处置方式：
+              {(conflictTarget.calibrated_distance_m / 1000).toFixed(2)} km）与另一条已有记录的时间和距离高度重合，已暂时隔离。请选择处理方式：
             </p>
             <div className="grid grid-cols-1 gap-2.5 pt-1">
               <button

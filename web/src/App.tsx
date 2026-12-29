@@ -104,7 +104,7 @@ export default function App() {
   if (session.isLoading && !session.data) {
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center text-sm text-ink-subtle">
-        正在连接 Chasqui 本地工作台…
+        正在加载 Chasqui…
       </div>
     );
   }
@@ -145,22 +145,24 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
         {/* Mobile Sub-page Native Back Header (< md on ActivityDetail / Report Detail) */}
         {isMobileSubPage && (
-          <div className="md:hidden h-14 px-2 flex items-center justify-between gap-2">
+          <div className="md:hidden h-14 px-2 grid grid-cols-[1fr_auto_1fr] items-center gap-1">
             <button
               type="button"
               onClick={() => back(backContext.fromHash)}
               aria-label={`返回${backContext.fromLabel}`}
-              className="inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-sm font-semibold text-ink active:bg-slate-100 transition min-h-[44px]"
+              className="justify-self-start inline-flex items-center gap-1 rounded-xl px-2 py-2 text-sm font-semibold text-ink active:bg-slate-100 transition min-h-[44px]"
             >
-              <ArrowLeftIcon size={18} className="text-ink" />
-              <span className="max-w-[96px] truncate">{backContext.fromLabel}</span>
+              <ArrowLeftIcon size={18} className="text-ink shrink-0" />
+              <span className="max-w-[92px] truncate">{backContext.fromLabel}</span>
             </button>
-            <span className="text-sm font-bold text-ink truncate px-1">{mobileSubPageTitle}</span>
+            <span className="text-sm font-bold text-ink truncate px-1 text-center">
+              {mobileSubPageTitle}
+            </span>
             <button
               type="button"
               onClick={() => navigateTab("#/")}
               aria-label="回到能力总览"
-              className="inline-flex items-center justify-center rounded-xl px-2.5 py-2 text-xs font-medium text-ink-muted active:bg-slate-100 transition min-h-[44px] min-w-[44px]"
+              className="justify-self-end inline-flex items-center justify-center rounded-xl px-2.5 py-2 text-xs font-medium text-ink-muted active:bg-slate-100 transition min-h-[44px] min-w-[44px]"
             >
               总览
             </button>
@@ -186,9 +188,6 @@ export default function App() {
               height={38}
               className="block h-8 sm:h-9 w-auto shrink-0"
             />
-            <span className="hidden xl:inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-subtle">
-              LOCAL · v{boot.data?.health?.version ?? "0.2.0"}
-            </span>
           </button>
 
           {/* Primary Segmented Navigation (Desktop >= md) */}
@@ -311,7 +310,7 @@ export default function App() {
         {boot.error && (
           <div className="mb-4 flex items-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
             <AlertCircleIcon size={18} className="text-rose-600 shrink-0" />
-            <span>无法连接本地后端服务：{boot.error.message}</span>
+            <span>暂时无法连接服务：{boot.error.message}</span>
           </div>
         )}
 
@@ -376,9 +375,9 @@ export default function App() {
       {/* Desktop Footer (Hidden on mobile so Bottom Tab Bar feels native) */}
       <footer className="hidden md:block border-t border-slate-200/70 bg-white/60 mt-8">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-subtle">
-          <span>Chasqui（查斯基）· 单进程本地路跑与越野分析工作台</span>
+          <span>Chasqui · 个人路跑与越野训练工作台</span>
           <span className="font-mono">
-            v{boot.data?.health?.version ?? "0.2.0"} · 数据仅存本机 data/ 目录
+            v{boot.data?.health?.version ?? "0.2.0"} · 数据仅保存在本机
           </span>
         </div>
       </footer>

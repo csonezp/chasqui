@@ -35,8 +35,8 @@ export default function LoginView({ onSuccess }: { onSuccess: () => void }) {
             height={48}
             className="h-11 w-auto"
           />
-          <p className="mt-2.5 text-xs font-mono tracking-wider uppercase text-ink-subtle">
-            LOCAL RUNNING TELEMETRY CONSOLE
+          <p className="mt-2.5 text-xs tracking-wide text-ink-subtle">
+            个人路跑与越野训练工作台
           </p>
         </div>
 
@@ -51,7 +51,7 @@ export default function LoginView({ onSuccess }: { onSuccess: () => void }) {
             <div>
               <h1 className="text-base font-bold text-ink">控制台访问认证</h1>
               <p className="text-xs text-ink-subtle mt-0.5">
-                本实例已开启单用户密码保护，请验证后查看本地训练数据
+                已开启访问密码保护，请验证后查看你的训练记录
               </p>
             </div>
           </div>
@@ -91,7 +91,7 @@ export default function LoginView({ onSuccess }: { onSuccess: () => void }) {
           <div className="flex items-start gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-[11px] leading-relaxed text-ink-subtle">
             <ShieldIcon size={14} className="mt-0.5 text-emerald-600 shrink-0" />
             <span>
-              采用本地 scrypt 密钥派生与 HttpOnly 会话 Cookie，连续输错 5 次自动触发 15 分钟 IP 限流保护。
+              密码仅在本机安全校验；连续输错 5 次后将暂时锁定 15 分钟。
             </span>
           </div>
         </form>

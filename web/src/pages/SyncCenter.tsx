@@ -8,6 +8,7 @@ import {
   formatBytes,
   formatCountdown,
   formatDateTime,
+  formatTaskStage,
   formatTimeOnly,
   type NotificationItem,
   prefix,
@@ -204,7 +205,7 @@ export default function SyncCenter({
     setUploading(true);
     setUploadStats({ name: file.name, loaded: 0, total: file.size });
     try {
-      await command("官方 ZIP 已接收并进入后台解析队列", async () => {
+      await command("压缩包已上传，正在后台导入解析", async () => {
         const res = await uploadZipFile(file, (loaded, total) => {
           setUploadStats({ name: file.name, loaded, total });
         }, dates);
@@ -285,29 +286,38 @@ export default function SyncCenter({
               setSelectedTaskId(liveBannerTask.task_id);
               setMobileSection("tasks");
             }}
-            className="w-full rounded-xl border border-coral-border bg-white px-3 py-2 flex items-center justify-between gap-2 text-left shadow-card active:scale-[0.99]"
+            className="w-full rounded-xl border border-coral-border bg-white px-3 py-2 space-y-1.5 text-left shadow-card active:scale-[0.99]"
           >
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`h-2 w-2 rounded-full shrink-0 ${
-                    ACTIVE_TASK_STATES.has(liveBannerTask.status)
-                      ? "bg-coral animate-pulse-dot"
-                      : "bg-amber-500"
-                  }`}
-                />
-                <span className="text-xs font-bold text-ink truncate">
-                  {TASK_TYPE_LABELS[liveBannerTask.task_type] ?? liveBannerTask.task_type}
-                </span>
-                <span className="font-mono text-[11px] text-ink-subtle tabular-nums shrink-0">
-                  {liveBannerTask.processed_items}/{liveBannerTask.total_items || "?"}
-                </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      ACTIVE_TASK_STATES.has(liveBannerTask.status)
+                        ? "bg-coral animate-pulse-dot"
+                        : "bg-amber-500"
+                    }`}
+                  />
+                  <span className="text-xs font-bold text-ink truncate">
+                    {TASK_TYPE_LABELS[liveBannerTask.task_type] ?? liveBannerTask.task_type}
+                  </span>
+                  <span className="font-mono text-[11px] text-ink-subtle tabular-nums shrink-0">
+                    {liveBannerTask.processed_items}/{liveBannerTask.total_items || "?"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-ink-muted truncate mt-0.5">
+                  {liveBannerTask.current_message}
+                </p>
               </div>
-              <p className="text-[11px] text-ink-muted truncate mt-0.5">
-                {liveBannerTask.current_message}
-              </p>
+              <span className="text-xs font-semibold text-coral shrink-0">查看进度 ›</span>
             </div>
-            <span className="text-xs font-semibold text-coral shrink-0">查看日志 ›</span>
+            <ProgressBar
+              value={liveBannerTask.processed_items}
+              max={liveBannerTask.total_items || 100}
+              indeterminate={ACTIVE_TASK_STATES.has(liveBannerTask.status) && !liveBannerTask.total_items}
+              tone={ACTIVE_TASK_STATES.has(liveBannerTask.status) ? "coral" : "warning"}
+              height={4}
+            />
           </button>
         )}
       </div>
@@ -359,7 +369,7 @@ export default function SyncCenter({
               <div className="mt-3.5 flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
                 <AlertCircleIcon size={16} className="text-amber-600" />
                 <span>
-                  已触发佳明 429 频控熔断，冷却剩余{" "}
+                  佳明接口触发限流保护，冷却剩余{" "}
                   <strong className="font-mono tabular-nums">{formatCountdown(cooldownUntil)}</strong>
                   （至 {new Date(cooldownUntil * 1000).toLocaleString("zh-CN")}）
                 </span>
@@ -415,7 +425,7 @@ export default function SyncCenter({
 
                 <div>
                   <label htmlFor="garmin-api-key" className="field-label">
-                    Personal API Key（仅本机 chmod 600 保存）
+                    Personal API Key（仅保存在本机）
                   </label>
                   <PasswordInput
                     id="garmin-api-key"
@@ -509,7 +519,7 @@ export default function SyncCenter({
                   </div>
                   <div>
                     <label htmlFor="garmin-password" className="field-label">
-                      登录密码（仅当次鉴权使用，绝不落盘）
+                      登录密码（仅用于本次验证，不会保存）
                     </label>
                     <PasswordInput
                       id="garmin-password"
@@ -602,11 +612,11 @@ export default function SyncCenter({
                 <div>
                   <h2 className="text-base font-bold text-ink">历史全量导入</h2>
                   <p className="text-xs text-ink-subtle">
-                    双入口共用三级去重、FIT 校准与初始能力基线报告
+                    导入后自动去重、校准数据并生成初始能力评估
                   </p>
                 </div>
               </div>
-              <StatusPill tone="coral">零频控推荐 ZIP</StatusPill>
+              <StatusPill tone="coral">推荐压缩包导入</StatusPill>
             </div>
 
             <div className="mt-4 inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
@@ -714,7 +724,7 @@ export default function SyncCenter({
                         拖拽佳明官方导出 .zip 到此处，或点击选择文件
                       </p>
                       <p className="mt-1 text-xs text-ink-subtle">
-                        支持 1GB+ 大包流式解压，自动过滤跑步类原始 FIT 与汇总 JSON，无需提前登录佳明
+                        直接选择佳明官网导出的完整 .zip 压缩包，自动识别跑步记录，无需登录佳明账号
                       </p>
                     </>
                   )}
@@ -744,8 +754,7 @@ export default function SyncCenter({
             ) : (
               <div className="mt-4 space-y-3.5">
                 <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3.5 text-xs text-ink-muted leading-relaxed">
-                  适合历史记录较少（几十条以内）或补拉指定日期之后的场景。后端强制单线程串行拉取，每次下载 FIT 附带{" "}
-                  <strong className="text-ink">2–4 秒随机间隔</strong> 并持久化断点，支持暂停与断点续传。
+                  适合历史记录较少或补拉近期训练的场景。系统会自动控制拉取节奏防止触发限流，支持随时暂停与继续。
                 </div>
 
                 <div>
@@ -796,8 +805,8 @@ export default function SyncCenter({
           <div className="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-coral-soft/80 to-white px-5 py-3 border-b border-coral-border/40">
             <div className="flex items-center gap-2">
               <SparklesIcon size={16} className="text-coral" />
-              <span className="text-xs font-bold uppercase tracking-wider text-coral">
-                INITIAL BASELINE REPORT · 初始能力基线报告
+              <span className="text-xs font-bold text-coral">
+                初始能力基线报告
               </span>
             </div>
             <StatusPill tone="success">已发布</StatusPill>
@@ -836,9 +845,9 @@ export default function SyncCenter({
               <TerminalIcon size={15} />
             </span>
             <div>
-              <h2 className="text-sm font-bold text-ink">后台任务队列与实时进度（SSE）</h2>
+              <h2 className="text-sm font-bold text-ink">任务进度与日志</h2>
               <p className="text-xs text-ink-subtle">
-                单写互斥调度 · 基于 task_events + Last-Event-ID 持久化事件流，刷新不丢进度
+                按顺序逐项执行，刷新页面也会保留当前进度
               </p>
             </div>
           </div>
@@ -932,14 +941,9 @@ export default function SyncCenter({
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-ink">
-                          {TASK_TYPE_LABELS[activeTask.task_type] ?? activeTask.task_type}
-                        </h3>
-                        <span className="rounded-md bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                          #{activeTask.task_id.slice(0, 8)}
-                        </span>
-                      </div>
+                      <h3 className="text-sm font-bold text-ink">
+                        {TASK_TYPE_LABELS[activeTask.task_type] ?? activeTask.task_type}
+                      </h3>
                       <p className="mt-0.5 text-xs text-ink-muted">
                         {activeTask.current_message}
                       </p>
@@ -957,7 +961,7 @@ export default function SyncCenter({
                   <div className="rounded-xl border border-slate-200/80 bg-white p-3 space-y-2">
                     <div className="flex items-center justify-between text-xs tabular-nums">
                       <span className="font-medium text-ink">
-                        阶段：<span className="font-mono">{activeTask.current_stage}</span>
+                        当前阶段：{formatTaskStage(activeTask.current_stage)}
                       </span>
                       <span className="font-mono font-semibold text-ink">
                         {activeTask.total_items > 0
@@ -992,11 +996,6 @@ export default function SyncCenter({
                           {activeTask.failed_items}
                         </strong>
                       </span>
-                      {activeTask.checkpoint_activity_id && (
-                        <span className="font-mono">
-                          断点 {activeTask.checkpoint_activity_id.slice(0, 8)}
-                        </span>
-                      )}
                     </div>
                   </div>
 
@@ -1023,14 +1022,14 @@ export default function SyncCenter({
                           type="button"
                           className="btn-coral"
                           onClick={() =>
-                            command("已请求沿用冻结配置从断点续跑", async () => {
+                            command("已继续执行任务", async () => {
                               await api(`/tasks/${activeTaskId}/resume`, "POST");
                               setStreamEpoch((n) => n + 1);
                             })
                           }
                         >
                           <PlayIcon size={14} />
-                          沿用冻结配置续跑
+                          继续执行
                         </button>
                       )}
                       {(activeTask.status === "queued" ||
@@ -1040,52 +1039,52 @@ export default function SyncCenter({
                           className="btn-danger"
                           onClick={() =>
                             setConfirmState({
-                              title: "取消该任务并释放队列？",
+                              title: "确认取消该任务？",
                               description:
-                                "取消后未发布的评分草稿将丢弃，但已入库的原始 FIT 文件与旧版已发布评分完全不受影响。",
-                              confirmLabel: "确认取消任务",
+                                "取消后未完成的进度将被放弃，已导入的跑步记录和已有评分不受影响。",
+                              confirmLabel: "确认取消",
                               danger: true,
                               onConfirm: () => {
                                 setConfirmState(null);
-                                void command("任务已取消，队列已释放", () =>
+                                void command("任务已取消", () =>
                                   api(`/tasks/${activeTaskId}/cancel`, "POST")
                                 );
                               },
                             })
                           }
                         >
-                          取消并释放队列
+                          取消任务
                         </button>
                       )}
                     </div>
                   )}
                 </div>
 
-                {/* Dark Terminal SSE Log Box */}
+                {/* Task Activity Log Box */}
                 <div className="rounded-xl bg-[#111821] text-slate-200 overflow-hidden border border-slate-800">
-                  <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2 text-[11px] font-mono text-slate-400">
+                  <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2 text-[11px] text-slate-400">
                     <span className="inline-flex items-center gap-2">
                       <span
                         className={`h-2 w-2 rounded-full ${
                           sseConnected ? "bg-emerald-400 animate-pulse-dot" : "bg-slate-500"
                         }`}
                       />
-                      {sseConnected ? "SSE 实时事件流" : "事件记录（已归档）"}
+                      {sseConnected ? "实时进度动态" : "执行记录"}
                     </span>
-                    <span className="tabular-nums">{logs.length} 条事件</span>
+                    <span className="font-mono tabular-nums">{logs.length} 条</span>
                   </div>
                   <div
                     ref={logBoxRef}
-                    className="h-44 overflow-y-auto thin-scroll p-3 font-mono text-xs leading-relaxed space-y-1"
+                    className="h-44 overflow-y-auto thin-scroll p-3 font-mono text-xs leading-relaxed space-y-1.5"
                   >
                     {logs.length === 0 ? (
-                      <p className="text-slate-500">等待任务事件推送…</p>
+                      <p className="text-slate-500">等待任务进度更新…</p>
                     ) : (
                       logs.map((line, index) => (
                         <div key={`${line.id}-${index}`} className="flex items-start gap-2">
                           <span className="text-slate-500 shrink-0 tabular-nums">{line.time}</span>
                           <span
-                            className={`shrink-0 rounded px-1.5 text-[10px] uppercase ${
+                            className={`shrink-0 rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ${
                               line.kind === "done"
                                 ? "bg-emerald-500/20 text-emerald-300"
                                 : line.kind === "error"
@@ -1093,9 +1092,9 @@ export default function SyncCenter({
                                   : "bg-slate-700 text-slate-300"
                             }`}
                           >
-                            {line.stage}
+                            {formatTaskStage(line.stage)}
                           </span>
-                          <span className="text-slate-100 break-words">{line.message}</span>
+                          <span className="font-sans text-slate-100 break-words">{line.message}</span>
                         </div>
                       ))
                     )}
@@ -1106,8 +1105,8 @@ export default function SyncCenter({
               <div className="flex h-full items-center justify-center py-8">
                 <EmptyState
                   icon={<TerminalIcon size={20} />}
-                  title="选择左侧任务查看实时进度"
-                  description="SSE 事件流仅输出脱敏进度与阶段摘要，绝不包含密钥、GPS 坐标或秒级健康数据。"
+                  title="选择左侧任务查看进度"
+                  description="点击任意同步、导入或重评任务，查看实时状态与执行记录。"
                 />
               </div>
             )}
@@ -1129,9 +1128,9 @@ export default function SyncCenter({
                 <ShieldIcon size={18} />
               </span>
               <div>
-                <h2 className="text-base font-bold text-ink">串行重新评分中心</h2>
+                <h2 className="text-base font-bold text-ink">重新评分</h2>
                 <p className="text-xs text-ink-subtle">
-                  版本隔离与因果锁 · 整轮完成前旧版曲线始终可读
+                  按时间顺序重算能力曲线，完成前原有数据保持可读
                 </p>
               </div>
             </div>
@@ -1139,7 +1138,7 @@ export default function SyncCenter({
           </div>
 
           <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-ink-muted leading-relaxed">
-            全量与区间重评始终严格<strong className="text-ink">串行逐条推进</strong>（等上一条产出结果后再处理下一条，避免并发污染长期因果曲线）；启动后自动冻结当前模式（<strong className="text-ink">{activeProviderLabel}</strong>）、档案与活动顺序，AI 重试耗尽后按本地分数继续。日常增量同步与单条重评则优先由本地算法即时出分，再异步进行 AI 评价与修正。
+            重评将使用当前模式（<strong className="text-ink">{activeProviderLabel}</strong>）按时间从早到晚依次计算，期间原有评分不受影响，全部完成后自动更新曲线。
           </div>
 
           {/* Granularity radio cards */}
@@ -1203,8 +1202,8 @@ export default function SyncCenter({
           <ToggleSwitch
             checked={recalibrateFit}
             onChange={setRecalibrateFit}
-            label="同时重跑 FIT 6 步自动校准"
-            description="若刚调整过心率区间、最大心率或升级校准规则，建议勾选"
+            label="同时重新校准原始运动数据"
+            description="若刚调整过心率区间或最大心率，建议开启"
           />
 
           <div className="pt-2 border-t border-slate-100 space-y-3">
@@ -1305,9 +1304,9 @@ export default function SyncCenter({
               <BellIcon size={16} />
             </span>
             <div>
-              <h2 className="text-sm font-bold text-ink">飞书通知发件箱（Outbox）</h2>
+              <h2 className="text-sm font-bold text-ink">飞书推送记录</h2>
               <p className="text-xs text-ink-subtle">
-                算分与推卡解耦 · Webhook 超时标为「超时待确认」防止盲目重发刷屏
+                查看单次战报与周月报的推送状态，失败记录可手动补发
               </p>
             </div>
           </div>
@@ -1509,7 +1508,7 @@ function ScheduleCard({
             <div>
               <h2 className="text-base font-bold text-ink">日常定时同步策略</h2>
               <p className="text-xs text-ink-subtle">
-                内置 APScheduler 调度器，保存即实时生效，无需配置 crontab
+                开启后按计划自动拉取新训练，保存即生效
               </p>
             </div>
           </div>

@@ -327,7 +327,7 @@ export function TrackMap({
       ctx.fillText(String(marker.km), p.x, p.y + 0.5);
     }
 
-    // 7. Start & Finish pins
+    // 7. Start & Finish pins (offset cleanly on loop routes so both remain legible)
     const startPt = projected[0];
     const endPt = projected[projected.length - 1];
     const drawEndpoint = (p: { x: number; y: number }, label: string, bg: string) => {
@@ -342,8 +342,14 @@ export function TrackMap({
       ctx.font = "700 10px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
       ctx.fillText(label, p.x, p.y + 0.5);
     };
-    drawEndpoint(startPt, "起", "#10B981");
-    drawEndpoint(endPt, "终", "#16202A");
+    const endDist = Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y);
+    if (endDist < 22) {
+      drawEndpoint({ x: startPt.x - 10, y: startPt.y }, "起", "#10B981");
+      drawEndpoint({ x: endPt.x + 10, y: endPt.y }, "终", "#16202A");
+    } else {
+      drawEndpoint(startPt, "起", "#10B981");
+      drawEndpoint(endPt, "终", "#16202A");
+    }
 
     // 8. Live hover sync beacon
     if (activePoint) {
@@ -411,8 +417,8 @@ export function TrackMap({
             <h3 className="text-xs font-bold text-ink">GPS 轨迹染色回放</h3>
             <p className="text-[11px] text-ink-subtle">
               {tileMode === "offline"
-                ? "纯离线渲染 · 零坐标外传 · 点击/悬停与曲线联动"
-                : `已叠加 ${TILE_LABELS[tileMode]} 视口瓦片`}
+                ? "离线绘制 · 点按轨迹可与曲线联动"
+                : `已叠加 ${TILE_LABELS[tileMode]} 底图`}
             </p>
           </div>
         </div>
@@ -583,15 +589,15 @@ export function TrackMap({
 
         <StatusPill tone={tileMode === "offline" ? "success" : "warning"}>
           <ShieldIcon size={11} />
-          {tileMode === "offline" ? "纯离线 · 0 外部请求" : "在线底图已启用"}
+          {tileMode === "offline" ? "纯离线" : "在线底图"}
         </StatusPill>
       </div>
 
       <ConfirmModal
         open={pendingTileMode !== null}
-        title="开启在线地图底图隐私告知"
-        description={`切换至 ${pendingTileMode ? TILE_LABELS[pendingTileMode] : ""} 后，浏览器将向地图服务商请求当前视口覆盖区域的地图瓦片（仅按当前轨迹视口加载，绝不上传 FIT 文件或完整坐标序列，也不批量预取瓦片）。你可随时切回「纯离线轨迹」。`}
-        confirmLabel="知晓并开启底图"
+        title="加载在线地图底图"
+        description={`切换到 ${pendingTileMode ? TILE_LABELS[pendingTileMode] : ""} 后，浏览器会按当前视野加载地图背景，不会上传你的跑步文件或完整轨迹，随时可切回纯离线模式。`}
+        confirmLabel="开启在线底图"
         onConfirm={() => {
           if (pendingTileMode) {
             setTileConsentGiven(true);

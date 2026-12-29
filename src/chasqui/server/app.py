@@ -869,8 +869,8 @@ def create_app(directory=None, web_dir=None):
                 "test",
                 mode,
                 {
-                    "title": "Chasqui · 通道测试与排版预览",
-                    "description": "飞书投递通道已连通，以下为卡片 2.0 宫格、分段表、心率条形图与折叠面板渲染样例。",
+                    "title": "Chasqui · 推送测试与战报预览",
+                    "description": "飞书通知已连通，以下为单次跑步战报的排版示例。",
                     "sample_preview": True,
                 },
             )
