@@ -3,7 +3,7 @@ from collections import deque
 from statistics import StatisticsError, correlation, mean, median
 
 from chasqui.fit.features import features, gap_speed
-from chasqui.fit.splits import SPLITS_VERSION, kilometer_splits
+from chasqui.fit.splits import SPLITS_VERSION, _strip_indoor_terminal_jump, kilometer_splits
 
 CALIBRATION_VERSION = "2.0"
 
@@ -343,12 +343,132 @@ def _has_structured_laps(lap_details, laps):
     return not (triggers.issubset({"distance", "session_end", ""}) and len(intensities) <= 1)
 
 
+def reconcile_treadmill_stream(points, target_distance_m, *, duration_s=None, lap_details=None):
+    """Proportionally reconstruct true treadmill distance, 1Hz speed, GAP, stride & laps from calibrated total.
+
+    Handles all three Garmin treadmill calibration patterns:
+    1. Watch 'Calibrate & Save' updated `session.total_distance`, leaving record distance/speed unscaled.
+    2. Watch firmware overwrote only the last record's distance (creating a terminal teleport/rollback).
+    3. Watch scaled `record.distance` but left `record.speed` (and stride) at uncalibrated wrist guesses.
+    """
+    info = {
+        "applied": False,
+        "dist_scale": 1.0,
+        "speed_scale": 1.0,
+        "raw_stream_m": None,
+        "terminal_jump_stripped": False,
+    }
+    if not points or not target_distance_m or target_distance_m <= 0:
+        return info
+
+    target_d = float(target_distance_m)
+    before_tail = [pt.get("distance") for pt in points[-3:]]
+    cleaned = _strip_indoor_terminal_jump(points)
+    jump_stripped = [pt.get("distance") for pt in cleaned[-3:]] != before_tail
+    if jump_stripped:
+        for i in range(max(0, len(points) - 3), len(points)):
+            points[i]["distance"] = cleaned[i].get("distance")
+    info["terminal_jump_stripped"] = jump_stripped
+
+    valid_dists = [float(pt["distance"]) for pt in points if pt.get("distance") is not None]
+    stream_dist = max(valid_dists) if valid_dists else 0.0
+    info["raw_stream_m"] = round(stream_dist, 1) if stream_dist > 0 else None
+
+    dist_scale = 1.0
+    if stream_dist > 0 and abs(target_d - stream_dist) > stream_dist * 0.005:
+        cand = target_d / stream_dist
+        if 0.45 <= cand <= 2.25:
+            dist_scale = cand
+            for pt in points:
+                if pt.get("distance") is not None:
+                    pt["distance"] = float(pt["distance"]) * dist_scale
+
+    # Determine whether `points` is a full-rate stream (vs downsampled overview) before integrating speed
+    total_dt = sum(max(0.0, float(pt.get("timer_dt", pt.get("dt", 0.0)))) for pt in points)
+    speed_dt = sum(
+        max(0.0, float(pt.get("timer_dt", pt.get("dt", 0.0))))
+        for pt in points
+        if pt.get("speed") is not None and float(pt["speed"]) > 0
+    )
+    speed_dist = sum(
+        float(pt["speed"]) * max(0.0, float(pt.get("timer_dt", pt.get("dt", 0.0))))
+        for pt in points
+        if pt.get("speed") is not None and float(pt["speed"]) > 0
+    )
+    ref_dur = float(duration_s) if duration_s and duration_s > 0 else total_dt
+    is_full_stream = ref_dur > 0 and total_dt >= ref_dur * 0.80 and speed_dt >= total_dt * 0.70
+
+    speed_scale = 1.0
+    if is_full_stream and speed_dist > 0:
+        if abs(target_d - speed_dist) > target_d * 0.005:
+            cand_s = target_d / speed_dist
+            if 0.45 <= cand_s <= 2.25:
+                speed_scale = cand_s
+    elif dist_scale != 1.0:
+        # Downsampled overview series or sparse speed stream: reuse exact distance calibration factor
+        speed_scale = dist_scale
+
+    if speed_scale != 1.0:
+        for pt in points:
+            if pt.get("speed") is not None:
+                pt["speed"] = float(pt["speed"]) * speed_scale
+            if pt.get("gap") is not None:
+                pt["gap"] = float(pt["gap"]) * speed_scale
+            if pt.get("stride_mm") is not None:
+                pt["stride_mm"] = float(pt["stride_mm"]) * speed_scale
+    elif dist_scale != 1.0:
+        for pt in points:
+            if pt.get("stride_mm") is not None:
+                pt["stride_mm"] = float(pt["stride_mm"]) * dist_scale
+
+    # If speed stream is absent but calibrated distance stream exists, derive instantaneous speed from distance
+    if speed_dt == 0 and stream_dist > 0:
+        prev_d = None
+        for pt in points:
+            d = pt.get("distance")
+            dt = float(pt.get("timer_dt", pt.get("dt", 0.0)))
+            if d is not None and prev_d is not None and dt > 0:
+                spd = (float(d) - prev_d) / dt
+                if 0.3 <= spd <= 8.5:
+                    pt["speed"] = spd
+                    if pt.get("gap") is not None:
+                        pt["gap"] = spd
+            if d is not None:
+                prev_d = float(d)
+
+    # If distance stream was completely missing on an indoor FIT, integrate scaled speed into cumulative distance
+    if stream_dist == 0 and speed_dist > 0 and is_full_stream:
+        cum = 0.0
+        for pt in points:
+            dt = max(0.0, float(pt.get("timer_dt", pt.get("dt", 0.0))))
+            if pt.get("speed") is not None and float(pt["speed"]) > 0 and dt > 0:
+                cum += float(pt["speed"]) * dt
+            pt["distance"] = min(target_d, cum)
+
+    # Proportionally scale uncalibrated lap distances so structured workout blocks align with total distance
+    if lap_details:
+        lap_sum = sum(float(lap["distance_m"]) for lap in lap_details if lap.get("distance_m"))
+        if lap_sum > 0 and abs(target_d - lap_sum) > lap_sum * 0.005:
+            lap_scale = target_d / lap_sum
+            if 0.45 <= lap_scale <= 2.25:
+                for lap in lap_details:
+                    if lap.get("distance_m") is not None:
+                        lap["distance_m"] = round(float(lap["distance_m"]) * lap_scale, 2)
+
+    info["dist_scale"] = round(dist_scale, 4)
+    info["speed_scale"] = round(speed_scale, 4)
+    info["applied"] = bool(jump_stripped or dist_scale != 1.0 or speed_scale != 1.0)
+    return info
+
+
 def calibrate(parsed, summary, profile):
     points = [point.copy() for point in parsed["samples"]]
+    lap_details = [dict(lap) for lap in (parsed.get("lap_details") or [])]
     logs = []
     session_meta = parsed.get("session_meta") or {}
     device_profile = parsed.get("device_profile") or {}
     external_hr = session_meta.get("hr_source") == "external_strap"
+    actual_type = summary.get("subtype") or parsed["subtype"]
 
     def log(step, count, detail, before=None, after=None):
         logs.append(
@@ -365,14 +485,44 @@ def calibrate(parsed, summary, profile):
 
     raw = parsed["raw_distance"]
     official = summary.get("distance_m")
-    scale = official / raw if raw and official and abs(official - raw) > raw * 0.01 else 1.0
-    distance = raw * scale if raw else (official or 0)
     duration = parsed["duration"] or summary.get("duration_s") or 0
-    for point in points:
-        for key in ("speed", "distance"):
-            if point[key] is not None:
-                point[key] *= scale
-    log("distance", len(points) if scale != 1 else 0, "以官方校准距离对齐", raw, distance)
+    if actual_type == "treadmill_run":
+        distance = (
+            float(official)
+            if raw and official and abs(official - raw) > raw * 0.005
+            else float(raw or official or 0)
+        )
+        tread_info = reconcile_treadmill_stream(
+            points,
+            distance,
+            duration_s=duration,
+            lap_details=lap_details,
+        )
+        if tread_info["applied"]:
+            eff_scale = tread_info["speed_scale"] if tread_info["speed_scale"] != 1.0 else tread_info["dist_scale"]
+            before_m = tread_info["raw_stream_m"] or raw
+            jump_note = "（已剔除末尾跳变点）" if tread_info["terminal_jump_stripped"] else ""
+            log(
+                "distance",
+                len(points),
+                f"跑步机校准还原：按总距比例 ×{eff_scale:.3f} 重算每秒配速、步幅与分段{jump_note}",
+                before_m,
+                distance,
+            )
+        else:
+            log("distance", 0, "跑步机轨迹与校准总距一致，无需缩放", raw, distance)
+    else:
+        scale = official / raw if raw and official and abs(official - raw) > raw * 0.01 else 1.0
+        distance = raw * scale if raw else (official or 0)
+        if scale != 1.0:
+            for point in points:
+                for key in ("speed", "distance", "stride_mm"):
+                    if point.get(key) is not None:
+                        point[key] *= scale
+            for lap in lap_details:
+                if lap.get("distance_m") is not None:
+                    lap["distance_m"] = round(float(lap["distance_m"]) * scale, 2)
+        log("distance", len(points) if scale != 1 else 0, "以官方校准距离对齐", raw, distance)
 
     # Compute GPS speed smoothing & elevation/grade/GAP first so HR anomaly detection
     # can compare true metabolic effort (Power / Strava GAP / slope) instead of raw flat speed.
@@ -441,7 +591,6 @@ def calibrate(parsed, summary, profile):
     log("gps", jumps, "过滤跳点；有效速度取 5 秒中值")
     log("elevation", sum(value is not None for value in altitudes), "7 点平滑、2.5m 滞回、50m 坡度（Strava 经验 GAP）")
 
-    actual_type = summary.get("subtype") or parsed["subtype"]
     hint = None
     if (
         actual_type == "road_run"
@@ -457,7 +606,6 @@ def calibrate(parsed, summary, profile):
 
     segments = []
     laps = parsed.get("laps") or []
-    lap_details = parsed.get("lap_details") or []
     use_lap_groups = _has_structured_laps(lap_details, laps)
     typical = median([pt["speed"] for pt in points if pt["speed"]] or [0])
     typical_hr = median([pt["hr"] for pt in points if pt["hr"]] or [0])

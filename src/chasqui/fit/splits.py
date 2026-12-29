@@ -4,7 +4,27 @@ import math
 
 from chasqui.fit.features import gap_speed
 
-SPLITS_VERSION = 2
+SPLITS_VERSION = 3
+
+
+def _strip_indoor_terminal_jump(points):
+    """Return a non-mutating copy with impossible terminal treadmill calibration jumps stripped."""
+    pts = [dict(p) for p in points]
+    valid_idx = [i for i, p in enumerate(pts) if p.get("distance") is not None]
+    checked = 0
+    while len(valid_idx) >= 3 and checked < 3:
+        checked += 1
+        i_last, i_prev = valid_idx[-1], valid_idx[-2]
+        d_last, d_prev = float(pts[i_last]["distance"]), float(pts[i_prev]["distance"])
+        seg_dt = sum(max(0.0, float(_timer(p))) for p in pts[i_prev + 1 : i_last + 1])
+        delta_d = d_last - d_prev
+        if delta_d > max(50.0, 10.0 * max(1.0, seg_dt)) or delta_d < -5.0:
+            est_spd = pts[i_last].get("speed") or pts[i_prev].get("speed") or 0.0
+            pts[i_last]["distance"] = (d_prev + float(est_spd) * seg_dt) if (est_spd > 0 and seg_dt > 0) else None
+            valid_idx.pop()
+        else:
+            break
+    return pts
 
 
 def _timer(point):
@@ -32,12 +52,22 @@ def _distances(points, distance, scale):
 
 
 def kilometer_splits(points, distance, subtype):
-    recorded = max((p["distance"] for p in points if p.get("distance") is not None), default=0)
+    if subtype == "treadmill_run" and points:
+        points = _strip_indoor_terminal_jump(points)
+    valid_dists = [p["distance"] for p in points if p.get("distance") is not None]
+    recorded = max(valid_dists, default=0)
     if distance <= 0 or recorded <= 0:
         return []
-    # Watches may calibrate the final indoor distance after recording the stream.
-    calibrate_indoor = subtype == "treadmill_run" and points[-1].get("distance") == recorded
-    scale = distance / recorded if calibrate_indoor else 1.0
+    # Watches may calibrate the final indoor distance after recording the stream,
+    # even when trailing pause samples carry distance=None.
+    last_recorded = valid_dists[-1]
+    ratio = distance / recorded
+    calibrate_indoor = (
+        subtype == "treadmill_run"
+        and abs(last_recorded - recorded) <= max(1.0, recorded * 0.002)
+        and 0.45 <= ratio <= 2.25
+    )
+    scale = ratio if calibrate_indoor else 1.0
     covered = distance if calibrate_indoor else min(distance, recorded)
     count = math.ceil(covered / 1000)
     sensors = (("hr", "avg_hr"), ("spm", "avg_cadence"), ("power", "avg_power_w"))

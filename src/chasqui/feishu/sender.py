@@ -123,13 +123,25 @@ class Outbox:
         if not activity_id:
             return None
         try:
-            row = self.store.one("SELECT parsed_series_path FROM activities WHERE activity_id=?", (activity_id,))
+            row = self.store.one(
+                "SELECT parsed_series_path, run_subtype, calibrated_distance_m, moving_duration_s FROM activities WHERE activity_id=?",
+                (activity_id,),
+            )
             if not row or not row["parsed_series_path"]:
                 return None
             path = self.store.files.root / row["parsed_series_path"]
             if not path.is_file():
                 return None
-            return json.loads(path.read_bytes())
+            points = json.loads(path.read_bytes())
+            if points and row["run_subtype"] == "treadmill_run" and (row["calibrated_distance_m"] or 0) > 0:
+                from chasqui.fit.calibration import reconcile_treadmill_stream
+
+                reconcile_treadmill_stream(
+                    points,
+                    row["calibrated_distance_m"],
+                    duration_s=row["moving_duration_s"],
+                )
+            return points
         except Exception:
             return None
 

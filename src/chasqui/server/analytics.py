@@ -11,7 +11,7 @@ from chasqui.ai.local_algo import estimate_goal_prediction, estimate_trail_times
 from chasqui.ai.physiology import DEFAULT_ITRA_SCORE_MODEL, fit_critical_speed
 from chasqui.ai.schemas import normalize_trail_breakdown
 from chasqui.config import PublicError, atomic_write, dump
-from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate
+from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate, reconcile_treadmill_stream
 from chasqui.fit.parser import read_fit
 from chasqui.garmin.dedup import digest
 from chasqui.scoring.engine import load_history
@@ -645,6 +645,7 @@ def _pack_columns(points, t0):
 def activity_series(store, activity_id, mode="overview", start_s=None, end_s=None):
     row = store.one(
         """SELECT activity_id, run_subtype, raw_fit_path, raw_fit_sha256, calibration_version,
+                  calibrated_distance_m, moving_duration_s,
                   parsed_series_path, full_series_path, series_precision, summary_json
            FROM activities WHERE activity_id=?""",
         (activity_id,),
@@ -654,6 +655,13 @@ def activity_series(store, activity_id, mode="overview", start_s=None, end_s=Non
 
     want_full = mode == "range" and start_s is not None and end_s is not None
     points, precision = _load_points(store, row, want_full=want_full)
+    if points and row["run_subtype"] == "treadmill_run" and (row["calibrated_distance_m"] or 0) > 0:
+        points = [dict(pt) for pt in points]
+        reconcile_treadmill_stream(
+            points,
+            row["calibrated_distance_m"],
+            duration_s=row["moving_duration_s"],
+        )
     profile = store.settings("profile")
     rest, maximum = profile["rest_hr"], profile["max_hr"]
     bounds = profile["zones"] or [round(rest + (maximum - rest) * ratio) for ratio in (0.60, 0.70, 0.80, 0.90)]

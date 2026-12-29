@@ -624,3 +624,55 @@ def test_live_race_goal_predictions_dashboard_preview_and_realtime_update(tmp_pa
         assert by_name_after["春季半马"]["prediction"]["mid_seconds"] < hm_pred["mid_seconds"]
         assert by_name_after["崇礼 50K"]["prediction"]["mid_seconds"] < trail_pred["mid_seconds"]
 
+
+def test_legacy_treadmill_activity_refreshes_calibrated_splits_and_series_on_read(tmp_path):
+    import gzip
+
+    app = create_app(tmp_path / "data_treadmill")
+    store = app.state.store
+    fit = tmp_path / "treadmill.fit"
+    # Watch recorded 4200m over 1800s (uncalibrated 7:08/km), official calibrated total = 5000m (6:00/km)
+    fit.write_bytes(make_fit(start=START, distance=4200, duration=1800, hr=150))
+    aid, _ = ingest(
+        store,
+        fit,
+        {
+            "activityId": 94001,
+            "activityName": "冬季跑步机 5K",
+            "activityType": {"typeKey": "treadmill_running"},
+            "startTimeGMT": datetime.fromtimestamp(START, UTC).isoformat(),
+            "distance": 5000,
+            "duration": 1800,
+        },
+        "garmin_personal_api",
+    )
+
+    # Simulate a legacy DB record whose full/overview series & splits_version=2 still held uncalibrated 4200m points + end jump
+    row = store.one("SELECT parsed_series_path, full_series_path FROM activities WHERE activity_id=?", (aid,))
+    legacy_pts = [
+        {"time": START + s, "dt": 0 if s == 0 else 1, "distance": (4200.0 / 1800.0) * s, "speed": 4200.0 / 1800.0, "gap": 4200.0 / 1800.0, "hr": 150.0, "alt": None, "grade": 0.0}
+        for s in range(1801)
+    ]
+    legacy_pts[-1]["distance"] = 5000.0  # Garmin end-stamp teleport jump!
+    (store.files.root / row["parsed_series_path"]).write_bytes(dump(legacy_pts[::5]).encode())
+    (store.files.root / row["full_series_path"]).write_bytes(gzip.compress(dump(legacy_pts).encode()))
+    with store.write() as conn:
+        conn.execute(
+            "UPDATE activity_metrics SET metrics_json=json_set(metrics_json, '$.splits_version', 2, '$.splits[0].pace_s_km', 428.5) WHERE activity_id=? AND is_current=1",
+            (aid,),
+        )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        # 1. Opening activity detail auto-refreshes splits_version -> 3 with calibrated 6:00/km splits
+        det = client.get(f"/api/v1/activities/{aid}").json()
+        assert det["metrics"]["splits_version"] == 3
+        splits = det["metrics"]["splits"]
+        assert len(splits) == 5
+        assert all(abs(sp["pace_s_km"] - 360.0) < 2.5 for sp in splits)
+
+        # 2. Overview & range series endpoints immediately serve calibrated 6:00/km pace curve & 5000m distance axis
+        ser = client.get(f"/api/v1/activities/{aid}/series?mode=overview").json()
+        valid_paces = [p for p in ser["pace_s_km"] if p is not None]
+        assert valid_paces and abs(sum(valid_paces) / len(valid_paces) - 360.0) < 3.0
+        assert max(d for d in ser["dist_m"] if d is not None) == 5000.0
+
