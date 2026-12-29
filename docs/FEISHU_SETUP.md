@@ -2,14 +2,15 @@
 
 ## 完整权限集
 
-要使用 **Chasqui 当前全部飞书功能**，在企业自建应用的**权限管理 → 批量导入/导出**中导入以下 JSON（[独立 JSON 文件](feishu-permissions.json)）。只需要这两项**应用身份权限**，不需要用户身份权限。
+要使用 **Chasqui 当前全部飞书功能**，在企业自建应用的**权限管理 → 批量导入/导出**中导入以下 JSON（[独立 JSON 文件](feishu-permissions.json)）。只需要这三项**应用身份权限**，不需要用户身份权限。
 
 ```json
 {
   "scopes": {
     "tenant": [
       "im:message:send_as_bot",
-      "im:message.p2p_msg:readonly"
+      "im:message.p2p_msg:readonly",
+      "im:resource"
     ],
     "user": []
   }
@@ -20,15 +21,16 @@
 | --- | --- |
 | `im:message:send_as_bot` | [发送](https://open.feishu.cn/document/server-docs/im-v1/message/create?lang=zh-CN)测试卡、单次战报、基线报告、定时周报/月报、告警及手动补发；[回复](https://open.feishu.cn/document/server-docs/im-v1/message/reply?lang=zh-CN)用户发来的指令。 |
 | `im:message.p2p_msg:readonly` | 通过[接收消息事件](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive?lang=zh-CN)接收发给机器人的私聊文本，处理 `帮助`、`状态`、`同步`、`周报`。不会读取用户的其他会话。 |
+| `im:resource` | 通过[上传图片](https://open.feishu.cn/document/server-docs/im-v1/image/create?lang=zh-CN)接口上传单次战报与周/月复盘的高清长图（未开通时会自动降级为纯文字 Card 2.0 卡片）。 |
 
 **权限导入不等于事件订阅。** 要让私聊指令生效，还要完成[机器人回调配置](#3-机器人回调配置)并发布应用版本。周报/月报由 Chasqui 本地调度，卡片随消息直接发送；不用申请飞书日历、通讯录、群消息或卡片管理权限。
 
 ## 1. 创建应用并选择渠道
 
 1. 用接收战报的账号所在企业登录[飞书开发者后台](https://open.feishu.cn/app)，选择**创建企业自建应用**，在**添加应用能力**中添加**机器人**。
-2. 要用全部功能，按上方 JSON [批量导入权限](https://open.feishu.cn/document/server-docs/application-scope/introduction?lang=zh-CN)，或在**开通权限 → 应用身份权限**中逐项搜索这两个标识。
+2. 要用全部功能，按上方 JSON [批量导入权限](https://open.feishu.cn/document/server-docs/application-scope/introduction?lang=zh-CN)，或在**开通权限 → 应用身份权限**中逐项搜索这三个标识。
 
-如果只要机器人**私聊发战报**，可以只开 `im:message:send_as_bot`，不启用长连接。如果只要**向群推送**，见文末的 Webhook 方案：它不需要自建应用权限，与自建应用私聊是二选一的渠道，不支持群内指令。
+如果只要机器人**私聊发高清战报图**，可以只开 `im:message:send_as_bot` 和 `im:resource`（不启用长连接）；若不申请 `im:resource`，战报会自动降级为原生文字卡片。如果只要**向群推送**，见文末的 Webhook 方案：它不需要自建应用权限，与自建应用私聊是二选一的渠道，不支持群内指令。
 
 ## 2. 在 Chasqui 填凭据和接收人
 
