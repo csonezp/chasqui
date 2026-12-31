@@ -167,7 +167,7 @@ def race_observation(src, dst, src_seconds, actual, profile):
     }
 
 
-def road():
+def club_races():
     with zipfile.ZipFile(CACHE / "nrcd-complete.zip") as z:
         sports = {r["sport_id"]: r["sport_name"].lower() for r in csv_member(z, "sport.csv")}
         events = {
@@ -205,6 +205,11 @@ def road():
         end = date.fromisoformat((m["end_date"] or m["start_date"])[:10])
         races[r["athlete_id"]].append((start, end, int(r["result_id"]), key, elapsed, sport))
         sport_counts[sport] += 1
+    return races, revision, len(results), sport_counts
+
+
+def road():
+    races, revision, record_count, sport_counts = club_races()
     tasks = {}
     profile = Profile().model_dump()
     for src, sd in DISTANCES.items():
@@ -240,7 +245,7 @@ def road():
                 tasks[f"{src}_to_{dst}"] = {"n": 0}
     return {
         "snapshot": revision,
-        "records_in_export": len(results),
+        "records_in_export": record_count,
         "eligible_finishes": dict(sport_counts),
         "eligible_athletes": len(races),
         "tasks": tasks,
@@ -485,11 +490,10 @@ def valencia_results(length):
     }
 
 
-def valencia():
+def valencia_pairs():
     half, half_stats = valencia_results("half")
     full, full_stats = valencia_results("marathon")
-    profile = Profile().model_dump()
-    obs = []
+    pairs = []
     matched = 0
     for key in sorted(half.keys() & full.keys()):
         if len(half[key]) != 1 or len(full[key]) != 1:
@@ -500,10 +504,16 @@ def valencia():
             1.5 <= DISTANCES["half_marathon"] / src <= 6.5 and 1.5 <= DISTANCES["marathon"] / actual <= 6.2
         ):
             continue
-        row = race_observation("half_marathon", "marathon", src, actual, profile)
-        obs.append(row)
+        pairs.append((src, actual))
     if matched < 1000:
         raise ValueError(f"Unexpected match count {matched}, check PDF columns")
+    return pairs, half_stats, full_stats, matched
+
+
+def valencia():
+    pairs, half_stats, full_stats, matched = valencia_pairs()
+    profile = Profile().model_dump()
+    obs = [race_observation("half_marathon", "marathon", src, actual, profile) for src, actual in pairs]
     report = summarize(obs, "Riegel")
     report.update(
         half=half_stats,

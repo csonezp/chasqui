@@ -151,7 +151,7 @@ def dashboard_overview(store, range_key="6m", compare_run_id=None):
 
     cutoff_6w = (today - timedelta(days=41)).isoformat()
     rows_6w = [r for r in rows if r["start_time_local"][:10] >= cutoff_6w]
-    weekly_km_6w = round(sum((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 6000.0, 1) if rows_6w else None
+    weekly_km_6w = store.weekly_km_for_road_forecast(rows_6w, cutoff_6w)
     longest_run_km_6w = (
         round(max((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 1000.0, 1) if rows_6w else None
     )
@@ -492,7 +492,7 @@ def predict_race_goals(store, goals: list[dict] | None = None) -> dict:
     trail_90d = [r for r in rows_90d if r["run_subtype"] == "trail_run"]
     rows_6w = [r for r in rows_90d if r["start_time_local"][:10] >= cutoff_6w]
 
-    weekly_km_6w = round(sum((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 6000.0, 1) if rows_6w else None
+    weekly_km_6w = store.weekly_km_for_road_forecast(rows_6w, cutoff_6w)
     longest_run_km_6w = (
         round(max((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 1000.0, 1) if rows_6w else None
     )

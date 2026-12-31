@@ -575,6 +575,8 @@ def estimate_goal_prediction(
                 )
             else:
                 readiness_note = "当前跑量储备偏低，建议先夯实有氧跑量再冲击目标成绩"
+        if weekly_km is None:
+            readiness_note = "近期周跑量未知，准备度按当前耐力水平估算"
 
         itra_cat, itra_pts, expected_itra = None, None, None
 
@@ -1536,6 +1538,21 @@ def _evaluate_activity(
     else:
         ev_speed = _clamp(base_road_ability * 0.96, 10.0, 99.0)
         obs_sd_speed = 18.0
+        # A timed road effort establishes a speed floor even in a summary-only import.
+        # Keep the weak observation variance: the runner may have been jogging.
+        if (
+            subtype == "road_run"
+            and proven_speed_sc is None
+            and duration_s >= 300
+            and distance_m > 0
+            and metrics.get("avg_hr") is None
+            and metrics.get("hr_reserve_pct") is None
+        ):
+            gap_pace = metrics.get("avg_gap_s_per_km")
+            flat_distance = 1000.0 * duration_s / gap_pace if gap_pace and gap_pace > 0 else distance_m
+            elapsed_s = max(duration_s, float(packet.get("elapsed_duration_s") or 0.0))
+            achieved_score = vdot_to_ability_score(estimate_vdot(flat_distance, elapsed_s))
+            ev_speed = max(ev_speed, _clamp(achieved_score, 10.0, 99.0))
 
     # 3c. Endurance evidence (aerobic base + 6w volume + longest run + long-run durability)
     hist_maturity = _clamp(prior_runs / 4.0, 0.0, 1.0)
@@ -1831,13 +1848,15 @@ def _evaluate_activity(
 
     road_confidence = "high" if road_count_90d >= 4 else "medium" if road_count_90d >= 2 else "low"
     trail_confidence = "high" if trail_count_90d >= 4 else "medium" if trail_count_90d >= 2 else "low"
+    # The first imported activity cannot establish a six-week training volume.
+    first_logged_run = history_summary.get("prior_run_count") == 0 and runs_6w == 1
     race_times = _estimate_race_times(
         road_score,
         dims["aerobic_efficiency"],
         dims["endurance"],
         dims["speed"],
         dims["consistency"],
-        weekly_km=weekly_km,
+        weekly_km=None if first_logged_run else weekly_km,
         longest_km=longest_km,
         variant=physiology_variant,
         cs_vdot=cs_vdot,

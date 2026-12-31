@@ -209,9 +209,7 @@ def aggregate_period(store, period: dict) -> dict:
                  AND substr(start_time_local, 1, 10) <= ?""",
             (since_6w, period["as_of"]),
         )
-        weekly_km_6w = (
-            round(sum((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 6000.0, 1) if rows_6w else None
-        )
+        weekly_km_6w = store.weekly_km_for_road_forecast(rows_6w, since_6w)
         longest_km_6w = (
             round(max((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 1000.0, 1) if rows_6w else None
         )

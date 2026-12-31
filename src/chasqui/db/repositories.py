@@ -71,6 +71,19 @@ class Store:
         rows = self.rows(query, args)
         return rows[0] if rows else None
 
+    def weekly_km_for_road_forecast(self, rows_6w, window_start):
+        if not rows_6w:
+            return None
+        # A new log with just one activity has unknown habitual mileage. An established
+        # log with one recent activity still provides evidence of a low-volume period.
+        if len(rows_6w) == 1 and not self.one(
+            """SELECT 1 FROM activities a JOIN activity_metrics m USING(activity_id)
+               WHERE m.is_current=1 AND a.status NOT IN ('ignored_short','conflict','error')
+                 AND a.start_time_local < ? LIMIT 1""", (window_start,)
+        ):
+            return None
+        return round(sum((r["calibrated_distance_m"] or 0.0) for r in rows_6w) / 6000.0, 1)
+
     def get(self, key, default=None):
         row = self.one("SELECT value_json FROM app_settings WHERE key=?", (key,))
         return json.loads(row["value_json"]) if row else default

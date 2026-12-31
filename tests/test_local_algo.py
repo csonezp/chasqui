@@ -6,9 +6,62 @@ from chasqui.ai.providers import Executor
 from chasqui.ai.schemas import BaselineReportOutput, SingleEvaluationOutput, WindowBatchEvaluationOutput
 from chasqui.config import Profile, dump
 from chasqui.fit.calibration import calibrate, clean_heart
+from chasqui.fit.features import estimate_vdot, vdot_to_ability_score
 from chasqui.scoring.engine import Engine, guard
 from chasqui.server.app import create_app
 from chasqui.server.task_manager import Context, TaskManager
+
+
+def test_road_summary_speed_uses_timed_performance_with_weak_confidence():
+    def speed(metrics, elapsed=None):
+        packet = {
+            "subtype": "road_run",
+            "distance_m": 5000,
+            "duration_s": 1500,
+            "elapsed_duration_s": elapsed,
+            "metrics": metrics,
+        }
+        result = guard(score_local(dump({"data": packet}), {}, SingleEvaluationOutput), None, 0, road_count=1)
+        return result["overall_scores_update"]["road_five_dimensions"]["speed"]
+
+    vdot = estimate_vdot(5000, 1500)
+    timed = vdot_to_ability_score(vdot)
+    weak_estimate = round(timed * 0.96, 1)
+    assert speed({}) == timed
+    assert speed({}, elapsed=2500) == weak_estimate
+    assert speed({"avg_gap_s_per_km": 350}) == weak_estimate
+    assert speed({"avg_gap_s_per_km": 280}) == vdot_to_ability_score(estimate_vdot(1500 * 1000 / 280, 1500))
+    assert speed({"best_mmp_vdot": 45.0}) == vdot_to_ability_score(45.0)
+    assert speed({"avg_hr": 145, "hr_reserve_pct": 60, "effective_vdot": vdot}) == weak_estimate
+
+
+def test_road_forecast_volume_distinguishes_a_new_log_from_inactivity(store, tmp_path):
+    _, second_id = seed(store, tmp_path, 2)
+    with store.write() as conn:
+        conn.execute("UPDATE activities SET start_time_local='2025-08-01T09:00:00' WHERE activity_id=?", (second_id,))
+    first, second = store.rows(
+        "SELECT start_time_local, calibrated_distance_m FROM activities ORDER BY start_time_local"
+    )
+    assert store.weekly_km_for_road_forecast([first], "2025-05-01") is None
+    assert store.weekly_km_for_road_forecast([second], "2025-06-21") == round(second["calibrated_distance_m"] / 6000, 1)
+
+    def marathon(weekly_km, prior_runs):
+        packet = {
+            "subtype": "road_run",
+            "distance_m": 21097.5,
+            "duration_s": 6600,
+            "recent_history_summary": {
+                "weekly_km_6w": weekly_km,
+                "longest_run_km_6w": 21.1,
+                "runs_6w": 1,
+                "prior_run_count": prior_runs,
+            },
+        }
+        result = score_local(dump({"data": packet}), {}, SingleEvaluationOutput)
+        return result.overall_scores_update.estimated_race_times.marathon
+
+    assert marathon(3.5, 0) == marathon(None, 0)
+    assert marathon(3.5, 4) != marathon(None, 4)
 
 
 def test_local_algo_provider_probe_and_all_presets(store):

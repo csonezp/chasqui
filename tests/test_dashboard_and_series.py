@@ -580,6 +580,7 @@ def test_live_race_goal_predictions_dashboard_preview_and_realtime_update(tmp_pa
         assert hm_pred is not None
         assert hm_pred["estimated_range"] and hm_pred["avg_pace_fmt"] != "—"
         assert hm_pred["target_seconds"] == 6000
+        assert "周跑量未知" in hm_pred["readiness_note"]
         assert hm_pred["target_status"] in {"achievable", "on_track", "stretch", "challenging", "ambitious"}
         assert 0 <= hm_pred["readiness_pct"] <= 100
 
@@ -595,6 +596,7 @@ def test_live_race_goal_predictions_dashboard_preview_and_realtime_update(tmp_pa
                 "goals": [
                     {"name": "", "date": "", "type": "trail", "distance_km": 68.0, "elevation_m": 3800, "target": "12h"},
                     {"name": "", "date": "", "type": "road", "distance_km": 0, "elevation_m": 0, "target": ""},
+                    goals_cfg[2],
                 ]
             },
         )
@@ -604,6 +606,8 @@ def test_live_race_goal_predictions_dashboard_preview_and_realtime_update(tmp_pa
         assert draft_data["predictions"][0]["km_effort"] == 106.0
         assert draft_data["predictions"][0]["itra_category"] == "M"
         assert draft_data["predictions"][1] is None
+        assert draft_data["predictions"][2]["estimated_range"] == hm_pred["estimated_range"]
+        assert draft_data["predictions"][2]["readiness_note"] == hm_pred["readiness_note"]
 
         # 4. Real-time reactivity: ability snapshot improves -> predictions immediately get faster without editing goals
         cur_row = store.one("SELECT activity_id, snapshot_json FROM ability_snapshots WHERE is_current=1")

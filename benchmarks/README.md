@@ -63,3 +63,5 @@ None of these were used for `v2.0` calibration or `v2.4+` weight design; athlete
 Committed reports live in `benchmarks/reports/version_comparison_report.md`, `benchmarks/reports/version_comparison_metrics.json`, `benchmarks/reports/benchmark_report.md`, `benchmarks/reports/benchmark_metrics.json`, `benchmarks/reports/ood_cross_validation_report.md`, `benchmarks/reports/ood_cross_validation_metrics.json`, `benchmarks/reports/itra_benchmark_report.md`, and `benchmarks/reports/itra_benchmark_metrics.json`. Narrative analysis and mathematical details live in [docs/ALGORITHM_BENCHMARK_REPORT.md](../docs/ALGORITHM_BENCHMARK_REPORT.md).
 
 The optional single-race course model has a separate [fit and external validation report](reports/itra_refit_report.md).
+
+The [running ability replay review](reports/ability_replay_review.md) compares cold-start forecasts with later official results and includes a read-only, fixed-heart-rate check for a local training history.
