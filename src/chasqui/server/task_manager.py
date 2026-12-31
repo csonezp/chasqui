@@ -468,6 +468,31 @@ class TaskManager:
                     row["source_type"],
                     summary_override=summary,
                 )
+            if params.get("treadmill_calibration_override") and not task["scoring_run_id"]:
+                summary = json.loads(row["summary_json"])
+                cal_cfg = params["treadmill_calibration_override"]
+                summary["treadmill_calibration"] = cal_cfg
+                if cal_cfg.get("mode") == "auto":
+                    if summary.get("original_distance_m"):
+                        summary["distance_m"] = summary["original_distance_m"]
+                else:
+                    if "original_distance_m" not in summary and summary.get("distance_m") is not None:
+                        summary["original_distance_m"] = summary["distance_m"]
+                    if cal_cfg.get("total_distance_m"):
+                        summary["distance_m"] = float(cal_cfg["total_distance_m"])
+                    elif cal_cfg.get("mode") == "distance_segments" and cal_cfg.get("segments"):
+                        summary["distance_m"] = round(
+                            sum(float(seg["distance_m"]) for seg in cal_cfg["segments"]), 1
+                        )
+                ingest(
+                    self.store,
+                    self.store.files.root / row["raw_fit_path"],
+                    {},
+                    row["source_type"],
+                    summary_override=summary,
+                    force=True,
+                )
+                persist_loads(self.store)
             ids = (
                 [row["activity_id"]]
                 if kind == "single"

@@ -1067,9 +1067,72 @@ export interface ScoringVersion {
   evaluation: EvaluationPayload;
 }
 
+export interface TreadmillCalibrationSegment {
+  index?: number;
+  start_s?: number;
+  end_s?: number;
+  duration_s?: number;
+  distance_m?: number;
+  speed_kmh: number;
+  effective_speed_kmh?: number;
+}
+
+export interface TreadmillCalibrationSummary {
+  mode: "auto" | "distance_segments" | "time_segments" | string;
+  method?: "auto_physio" | "auto_linear" | "distance_segments" | "time_segments" | string | null;
+  active?: {
+    mode?: string;
+    method?: string;
+    hinge_kmh?: number | null;
+    slope_k?: number | null;
+    base_rmse?: number | null;
+    opt_rmse?: number | null;
+    dist_scale?: number | null;
+    speed_scale?: number | null;
+    raw_stream_m?: number | null;
+    distance_m?: number | null;
+    segments?: TreadmillCalibrationSegment[];
+  } | null;
+  saved?: {
+    mode: "auto" | "distance_segments" | "time_segments" | string;
+    segments?: TreadmillCalibrationSegment[];
+    total_distance_m?: number | null;
+  } | null;
+}
+
+export interface TreadmillDetectedPlateau {
+  index: number;
+  start_s: number;
+  end_s: number;
+  duration_s: number;
+  watch_speed_kmh: number;
+  auto_speed_kmh: number;
+  estimated_distance_m: number;
+  avg_hr: number | null;
+}
+
+export interface TreadmillCalibrationInfo {
+  activity_id: string;
+  run_subtype: string;
+  calibrated_distance_m: number;
+  original_distance_m: number;
+  raw_stream_distance_m: number | null;
+  moving_duration_s: number;
+  mode: "auto" | "distance_segments" | "time_segments" | string;
+  saved_config: {
+    mode: "auto" | "distance_segments" | "time_segments" | string;
+    segments?: TreadmillCalibrationSegment[];
+    total_distance_m?: number | null;
+  };
+  active_calibration: TreadmillCalibrationSummary["active"];
+  auto_preview: TreadmillCalibrationSummary["active"];
+  detected_plateaus: TreadmillDetectedPlateau[];
+}
+
 export interface ActivityDetail extends ActivitySummary {
   series_precision?: string;
   discipline_profile?: DisciplineProfile;
+  treadmill_calibration?: TreadmillCalibrationSummary | null;
   calibration_log: CalibrationStep[];
   metrics: ActivityMetrics;
   versions: ScoringVersion[];

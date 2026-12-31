@@ -2,8 +2,13 @@ import math
 from collections import deque
 from statistics import StatisticsError, correlation, mean, median
 
-from chasqui.fit.features import features, gap_speed
+from chasqui.fit.features import _resolve_physiology, features, gap_speed
 from chasqui.fit.splits import SPLITS_VERSION, _strip_indoor_terminal_jump, kilometer_splits
+from chasqui.fit.treadmill import (
+    apply_manual_treadmill_segments,
+    apply_physio_warp,
+    fit_treadmill_physio_warp,
+)
 
 CALIBRATION_VERSION = "2.0"
 
@@ -465,7 +470,7 @@ def calibrate(parsed, summary, profile):
     points = [point.copy() for point in parsed["samples"]]
     lap_details = [dict(lap) for lap in (parsed.get("lap_details") or [])]
     logs = []
-    session_meta = parsed.get("session_meta") or {}
+    session_meta = dict(parsed.get("session_meta") or {})
     device_profile = parsed.get("device_profile") or {}
     external_hr = session_meta.get("hr_source") == "external_strap"
     actual_type = summary.get("subtype") or parsed["subtype"]
@@ -486,7 +491,15 @@ def calibrate(parsed, summary, profile):
     raw = parsed["raw_distance"]
     official = summary.get("distance_m")
     duration = parsed["duration"] or summary.get("duration_s") or 0
+    raw_tread_speeds = None
+    raw_tread_strides = None
+    raw_tread_powers = None
+    tread_info = None
+    treadmill_cal_meta = None
     if actual_type == "treadmill_run":
+        raw_tread_speeds = [pt.get("speed") for pt in points]
+        raw_tread_strides = [pt.get("stride_mm") for pt in points]
+        raw_tread_powers = [pt.get("power") for pt in points]
         distance = (
             float(official)
             if raw and official and abs(official - raw) > raw * 0.005
@@ -569,15 +582,121 @@ def calibrate(parsed, summary, profile):
         point["gap"] = gap_speed(point["speed"], point["grade"])
 
     # Prefer explicit user max_hr (when non-default or accompanied by zones/LTHR); otherwise device_profile
-    user_customized_hr = bool(
-        profile.get("zones") or profile.get("threshold_hr") or (profile.get("max_hr") and profile["max_hr"] != 190)
-    )
-    effective_max_hr = (
-        profile["max_hr"] if user_customized_hr else (device_profile.get("max_hr") or profile.get("max_hr") or 190)
-    )
+    effective_rest_hr, effective_max_hr, _, _ = _resolve_physiology(profile, device_profile)
     hr_cleaned_count = clean_heart(points, effective_max_hr, external_hr=external_hr)
     hr_reconstructed_count = sum(1 for pt in points if pt.get("hr_reconstructed"))
     hr_cleaned_ratio = round(hr_cleaned_count / max(1, len(points)), 4)
+
+    # Apply treadmill-specific post-HR calibration:
+    # 1. Manual segment speed calibration (user override) if provided in summary
+    # 2. Pure-automatic physiological-prior hinged warp to correct nonlinear wrist drift at fast speeds
+    if actual_type == "treadmill_run" and points:
+        manual_cfg = summary.get("treadmill_calibration")
+        before_m = (tread_info or {}).get("raw_stream_m") or raw
+        jump_note = "（已剔除末尾跳变点）" if (tread_info or {}).get("terminal_jump_stripped") else ""
+        manual_applied = False
+        if (
+            isinstance(manual_cfg, dict)
+            and manual_cfg.get("mode") in {"distance_segments", "time_segments"}
+            and manual_cfg.get("segments")
+        ):
+            try:
+                manual_res = apply_manual_treadmill_segments(
+                    points,
+                    manual_cfg,
+                    default_distance_m=distance,
+                    raw_speeds=raw_tread_speeds,
+                    raw_strides=raw_tread_strides,
+                    raw_powers=raw_tread_powers,
+                    lap_details=lap_details,
+                )
+            except (ValueError, TypeError):
+                manual_res = {"applied": False}
+            if manual_res.get("applied"):
+                manual_applied = True
+                distance = float(manual_res["distance_m"])
+                for point in points:
+                    point["gap"] = gap_speed(point["speed"], point["grade"])
+                for pkey in ("avg_power_w", "normalized_power_w", "max_power_w"):
+                    session_meta.pop(pkey, None)
+                mode_label = "按距离分段" if manual_res["mode"] == "distance_segments" else "按时间平台"
+                seg_n = len(manual_res["segments"])
+                logs[0] = {
+                    "step": "distance",
+                    "version": CALIBRATION_VERSION,
+                    "applied": True,
+                    "affected_ratio": 1.0,
+                    "detail": (
+                        f"跑步机手动分段校准（{mode_label}，共 {seg_n} 段）："
+                        f"已按实设时速重建每秒配速、步幅、功率与分段"
+                    ),
+                    "before": before_m,
+                    "after": distance,
+                }
+                treadmill_cal_meta = {
+                    "mode": manual_res["mode"],
+                    "method": manual_res["mode"],
+                    "distance_m": distance,
+                    "raw_stream_m": before_m,
+                    "segments": manual_res["segments"],
+                }
+
+        if not manual_applied:
+            warp = fit_treadmill_physio_warp(
+                points,
+                distance,
+                raw_speeds=raw_tread_speeds,
+                rest_hr=effective_rest_hr,
+                max_hr=effective_max_hr,
+            )
+            if warp.get("applied"):
+                apply_physio_warp(
+                    points,
+                    distance,
+                    warp,
+                    raw_speeds=raw_tread_speeds,
+                    raw_strides=raw_tread_strides,
+                    raw_powers=raw_tread_powers,
+                    lap_details=lap_details,
+                )
+                # Keep gentle 5s median smoothing on speed while preserving exact integrated distance
+                smooth_q = deque()
+                for point in points:
+                    while smooth_q and point["time"] - smooth_q[0][0] > 5:
+                        smooth_q.popleft()
+                    if point["speed"] is not None:
+                        smooth_q.append((point["time"], point["speed"]))
+                        point["speed"] = median(value for _, value in smooth_q)
+                    point["gap"] = gap_speed(point["speed"], point["grade"])
+                for pkey in ("avg_power_w", "normalized_power_w", "max_power_w"):
+                    session_meta.pop(pkey, None)
+                logs[0] = {
+                    "step": "distance",
+                    "version": CALIBRATION_VERSION,
+                    "applied": True,
+                    "affected_ratio": 1.0,
+                    "detail": (
+                        f"跑步机生理先验纠偏：识别高速段非线性漂移（拐点 {warp['hinge_kmh']:.1f} km/h，"
+                        f"斜率 ×{warp['slope_k']:.2f}，心率拟合 RMSE {warp['base_rmse']:.1f}→{warp['opt_rmse']:.1f} bpm），"
+                        f"重建每秒配速、步幅、功率与分段{jump_note}"
+                    ),
+                    "before": before_m,
+                    "after": distance,
+                }
+                treadmill_cal_meta = {
+                    "mode": "auto",
+                    "method": "auto_physio",
+                    "raw_stream_m": before_m,
+                    **warp,
+                }
+            else:
+                treadmill_cal_meta = {
+                    "mode": "auto",
+                    "method": "auto_linear",
+                    "dist_scale": (tread_info or {}).get("dist_scale", 1.0),
+                    "speed_scale": (tread_info or {}).get("speed_scale", 1.0),
+                    "raw_stream_m": before_m,
+                }
     if hr_reconstructed_count:
         hr_detail = (
             f"双路心率交叉校验：以腕式光电无损修复 {hr_reconstructed_count} 秒胸带漂移段，"
@@ -668,6 +787,8 @@ def calibrate(parsed, summary, profile):
     )
     metrics["splits_version"] = SPLITS_VERSION
     metrics["workout_steps"] = parsed.get("workout_steps", [])
+    if treadmill_cal_meta is not None:
+        metrics["treadmill_calibration"] = treadmill_cal_meta
     hr_ratio = sum(pt["dt"] for pt in points if pt["hr"]) / max(1, duration)
     grade_letter = "A" if hr_ratio >= 0.85 and anchor else "B" if hr_ratio >= 0.5 or anchor else "C"
     step = max(1, math.ceil(len(points) / 1500))

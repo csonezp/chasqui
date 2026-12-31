@@ -12,7 +12,8 @@ from chasqui.ai.physiology import DEFAULT_ITRA_SCORE_MODEL, fit_critical_speed
 from chasqui.ai.schemas import normalize_trail_breakdown
 from chasqui.config import PublicError, atomic_write, dump
 from chasqui.fit.calibration import CALIBRATION_VERSION, calibrate, reconcile_treadmill_stream
-from chasqui.fit.parser import read_fit
+from chasqui.fit.parser import NotRunning, read_fit
+from chasqui.fit.treadmill import detect_treadmill_plateaus
 from chasqui.garmin.dedup import digest
 from chasqui.scoring.engine import load_history
 
@@ -897,3 +898,86 @@ def sync_profile_reference(store):
                 "ftp_w": dp.get("ftp_w"),
             }
     raise PublicError("本地归档的 FIT 记录中暂未检测到手表生理阈值信息（请先导入近期佳明跑步记录）", 404)
+
+
+def treadmill_calibration_info(store, activity_id):
+    """Return auto-detected treadmill speed plateaus, auto-warp preview, and saved manual config."""
+    row = store.one(
+        """SELECT a.activity_id, a.run_subtype, a.raw_fit_path, a.raw_distance_m,
+                  a.calibrated_distance_m, a.moving_duration_s, a.summary_json, m.metrics_json
+           FROM activities a
+           JOIN activity_metrics m ON m.activity_id=a.activity_id AND m.is_current=1
+           WHERE a.activity_id=?""",
+        (activity_id,),
+    )
+    if not row:
+        raise PublicError("活动不存在", 404)
+    if row["run_subtype"] != "treadmill_run":
+        raise PublicError("仅支持跑步机记录使用分段时速校准", 409)
+
+    summary = json.loads(row["summary_json"])
+    metrics = json.loads(row["metrics_json"])
+    saved_cfg = summary.get("treadmill_calibration")
+    if not isinstance(saved_cfg, dict):
+        saved_cfg = {"mode": "auto"}
+    original_distance = float(summary.get("original_distance_m") or row["calibrated_distance_m"] or 0.0)
+    raw_stream_m = None
+    detected_plateaus = []
+    auto_meta = None
+
+    fit_file = store.files.root / row["raw_fit_path"]
+    if fit_file.is_file():
+        try:
+            parsed = read_fit(fit_file)
+            samples = parsed["samples"]
+            valid_d = [float(pt["distance"]) for pt in samples if pt.get("distance") is not None]
+            raw_stream_m = round(max(valid_d), 1) if valid_d else round(float(parsed["raw_distance"] or 0.0), 1)
+            plateaus = detect_treadmill_plateaus(samples)
+            auto_summary = {
+                **summary,
+                "distance_m": original_distance or row["calibrated_distance_m"],
+                "subtype": "treadmill_run",
+                "treadmill_calibration": {"mode": "auto"},
+            }
+            auto_cal = calibrate(parsed, auto_summary, store.settings("profile"))
+            auto_pts = auto_cal["full_series"]
+            auto_meta = auto_cal["metrics"].get("treadmill_calibration")
+            for pl in plateaus:
+                a, b = pl["idx_start"], pl["idx_end"]
+                pad_l = min(15, max(0, (b - a) // 4))
+                pad_r = min(10, max(0, (b - a) // 4))
+                seg_pts = auto_pts[a + pad_l : max(a + pad_l + 1, b - pad_r)]
+                spds = [float(pt["speed"]) for pt in seg_pts if pt.get("speed") and float(pt["speed"]) >= 1.0]
+                if not spds:
+                    spds = [float(pt["speed"]) for pt in auto_pts[a:b] if pt.get("speed") and float(pt["speed"]) > 0]
+                auto_spd_ms = sorted(spds)[len(spds) // 2] if spds else pl["watch_speed_ms"]
+                d0 = float(auto_pts[a]["distance"]) if a < len(auto_pts) and auto_pts[a].get("distance") is not None else 0.0
+                d1 = float(auto_pts[b - 1]["distance"]) if b - 1 < len(auto_pts) and auto_pts[b - 1].get("distance") is not None else d0
+                detected_plateaus.append(
+                    {
+                        "index": pl["index"],
+                        "start_s": pl["start_s"],
+                        "end_s": pl["end_s"],
+                        "duration_s": pl["duration_s"],
+                        "watch_speed_kmh": pl["watch_speed_kmh"],
+                        "auto_speed_kmh": round(auto_spd_ms * 3.6, 2),
+                        "estimated_distance_m": round(max(0.0, d1 - d0), 1),
+                        "avg_hr": pl["avg_hr"],
+                    }
+                )
+        except (NotRunning, PublicError, OSError, ValueError):
+            pass
+
+    return {
+        "activity_id": activity_id,
+        "run_subtype": row["run_subtype"],
+        "calibrated_distance_m": row["calibrated_distance_m"],
+        "original_distance_m": original_distance,
+        "raw_stream_distance_m": raw_stream_m,
+        "moving_duration_s": row["moving_duration_s"],
+        "mode": saved_cfg.get("mode", "auto"),
+        "saved_config": saved_cfg,
+        "active_calibration": metrics.get("treadmill_calibration"),
+        "auto_preview": auto_meta,
+        "detected_plateaus": detected_plateaus,
+    }

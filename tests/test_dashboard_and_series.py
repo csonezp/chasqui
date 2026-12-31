@@ -658,14 +658,20 @@ def test_legacy_treadmill_activity_refreshes_calibrated_splits_and_series_on_rea
     (store.files.root / row["full_series_path"]).write_bytes(gzip.compress(dump(legacy_pts).encode()))
     with store.write() as conn:
         conn.execute(
-            "UPDATE activity_metrics SET metrics_json=json_set(metrics_json, '$.splits_version', 2, '$.splits[0].pace_s_km', 428.5) WHERE activity_id=? AND is_current=1",
+            "UPDATE activity_metrics SET metrics_json=json_set(metrics_json, '$.splits_version', 2, '$.splits[0].pace_s_km', 428.5, '$.avg_gap_s_per_km', 428.5) WHERE activity_id=? AND is_current=1",
             (aid,),
         )
 
     with TestClient(app, base_url="http://127.0.0.1") as client:
-        # 1. Opening activity detail auto-refreshes splits_version -> 3 with calibrated 6:00/km splits
+        # 0. Startup lifespan automatically backfilled legacy treadmill splits, GAP, and 1Hz series
+        from chasqui.fit.split_cache import backfill_legacy_treadmill_activities
+
+        assert backfill_legacy_treadmill_activities(store) == 0  # idempotent after startup backfill
+
+        # 1. Activity detail reflects upgraded splits_version -> 4 with calibrated 6:00/km splits & GAP
         det = client.get(f"/api/v1/activities/{aid}").json()
-        assert det["metrics"]["splits_version"] == 3
+        assert det["metrics"]["splits_version"] == 4
+        assert abs(det["metrics"]["avg_gap_s_per_km"] - 360.0) < 2.5
         splits = det["metrics"]["splits"]
         assert len(splits) == 5
         assert all(abs(sp["pace_s_km"] - 360.0) < 2.5 for sp in splits)
@@ -675,4 +681,172 @@ def test_legacy_treadmill_activity_refreshes_calibrated_splits_and_series_on_rea
         valid_paces = [p for p in ser["pace_s_km"] if p is not None]
         assert valid_paces and abs(sum(valid_paces) / len(valid_paces) - 360.0) < 3.0
         assert max(d for d in ser["dist_m"] if d is not None) == 5000.0
+
+
+def _make_variable_treadmill_fit(start=START):
+    import math
+    import struct
+
+    from fitdecode.utils import compute_crc
+
+    fit_epoch = 631065600
+    stamp = start - fit_epoch
+    raw = bytearray()
+
+    def definition(local, message, fields):
+        raw.extend(struct.pack("<BBBHB", 0x40 + local, 0, 0, message, len(fields)))
+        for field in fields:
+            raw.extend(bytes(field))
+
+    def record(local, fmt, *values):
+        raw.extend(bytes([local]) + struct.pack("<" + fmt, *values))
+
+    definition(0, 0, [(0, 1, 0), (4, 4, 0x86)])
+    record(0, "BI", 4, stamp)
+    # 1Hz records: timestamp, distance(cm), speed(mm/s), hr, cadence
+    definition(1, 20, [(253, 4, 0x86), (5, 4, 0x86), (6, 2, 0x84), (3, 1, 2), (4, 1, 2)])
+    cum = 0.0
+    u = 2.5
+    duration = 2155
+    for sec in range(duration + 1):
+        if sec <= 12:
+            v_true = v_watch = 0.0
+        elif sec <= 381:
+            v_true = 9.9 / 3.6
+            v_watch = v_true * 0.98
+        elif sec <= 1281:
+            v_true = 12.0 / 3.6
+            v_watch = v_true * 0.97
+        elif sec <= 1796:
+            v_true = 14.0 / 3.6
+            v_watch = v_true * 1.185
+        else:
+            v_true = 10.0 / 3.6
+            v_watch = v_true * 1.04
+        if sec > 0:
+            cum += v_watch
+            tau = 38.0 if v_true >= u else 60.0
+            u += (1.0 - math.exp(-1.0 / tau)) * (v_true - u)
+        hr = round(52.0 + 27.5 * u + 3.0 * (sec / 3600.0)) if sec >= 15 else 78
+        cad = 91 if v_true < 3.6 else 96
+        record(1, "IIHBB", stamp + sec, round(cum * 100), round(v_watch * 1000), hr, cad)
+    # session: start_time, sport=1(running), sub_sport=1(treadmill), elapsed(ms), timer(ms), total_distance(cm)=7000m
+    definition(2, 18, [(2, 4, 0x86), (5, 1, 0), (6, 1, 0), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86)])
+    record(2, "IBBIII", stamp, 1, 1, duration * 1000, duration * 1000, 7000 * 100)
+    header = struct.pack("<BBHI4s", 12, 0x10, 2100, len(raw), b".FIT")
+    return bytes(header + raw + struct.pack("<H", compute_crc(header + raw)))
+
+
+def test_treadmill_calibration_api_auto_manual_and_reset(tmp_path):
+    app = create_app(tmp_path / "data_treadmill_api")
+    store = app.state.store
+    store.update("ai", {"collaboration_mode": "local_only"})
+    store.update("profile", {"max_hr": 188, "rest_hr": 52})
+
+    tread_fit = tmp_path / "tread_var.fit"
+    tread_fit.write_bytes(_make_variable_treadmill_fit(START))
+    aid, _ = ingest(
+        store,
+        tread_fit,
+        {
+            "activityId": 95001,
+            "activityName": "跑步机变速 7K",
+            "activityType": {"typeKey": "treadmill_running"},
+            "startTimeGMT": datetime.fromtimestamp(START, UTC).isoformat(),
+            "distance": 7000,
+            "duration": 2155,
+        },
+        "garmin_personal_api",
+    )
+
+    road_fit = tmp_path / "road.fit"
+    road_fit.write_bytes(make_fit(start=START + 86400, distance=5000, duration=1500, hr=150))
+    road_id, _ = ingest(
+        store,
+        road_fit,
+        {
+            "activityId": 95002,
+            "activityName": "路跑 5K",
+            "activityType": {"typeKey": "running"},
+            "startTimeGMT": datetime.fromtimestamp(START + 86400, UTC).isoformat(),
+            "distance": 5000,
+            "duration": 1500,
+        },
+        "garmin_personal_api",
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        # 1. Pure-auto physiological warp already applied on ingest
+        det = client.get(f"/api/v1/activities/{aid}").json()
+        assert det["treadmill_calibration"]["mode"] == "auto"
+        assert det["treadmill_calibration"]["method"] == "auto_physio"
+        assert 248.0 <= det["metrics"]["splits"][5]["pace_s_km"] <= 268.0
+
+        # 2. Inspection endpoint returns detected plateaus + auto speeds
+        info = client.get(f"/api/v1/activities/{aid}/treadmill-calibration").json()
+        assert len(info["detected_plateaus"]) == 4
+        assert info["detected_plateaus"][2]["watch_speed_kmh"] > 15.5
+        assert 13.4 <= info["detected_plateaus"][2]["auto_speed_kmh"] <= 14.8
+
+        # 3. Road run rejects treadmill calibration endpoint with 409
+        assert client.get(f"/api/v1/activities/{road_id}/treadmill-calibration").status_code == 409
+        assert (
+            client.patch(
+                f"/api/v1/activities/{road_id}/treadmill-calibration",
+                json={"mode": "auto"},
+            ).status_code
+            == 409
+        )
+
+        # 4. Manual distance segments override -> exact splits (5:00 & 4:17)
+        resp = client.patch(
+            f"/api/v1/activities/{aid}/treadmill-calibration",
+            json={
+                "mode": "distance_segments",
+                "segments": [
+                    {"distance_m": 1000, "speed_kmh": 9.9},
+                    {"distance_m": 3000, "speed_kmh": 12.0},
+                    {"distance_m": 2000, "speed_kmh": 14.0},
+                    {"distance_m": 1000, "speed_kmh": 10.0},
+                ],
+                "cascade": False,
+            },
+        )
+        assert resp.status_code == 202
+        task_id = resp.json()["task_id"]
+        # Wait briefly for worker thread to complete the single task
+        import time
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            t_row = store.one("SELECT status FROM background_tasks WHERE task_id=?", (task_id,))
+            if t_row and t_row["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.05)
+        assert store.one("SELECT status FROM background_tasks WHERE task_id=?", (task_id,))["status"] == "completed"
+
+        det_manual = client.get(f"/api/v1/activities/{aid}").json()
+        assert det_manual["treadmill_calibration"]["mode"] == "distance_segments"
+        assert det_manual["treadmill_calibration"]["method"] == "distance_segments"
+        assert abs(det_manual["metrics"]["splits"][1]["pace_s_km"] - 300.0) < 2.5
+        assert abs(det_manual["metrics"]["splits"][5]["pace_s_km"] - 257.1) < 2.5
+
+        # 5. Reset back to automatic physiological correction
+        resp_auto = client.patch(
+            f"/api/v1/activities/{aid}/treadmill-calibration",
+            json={"mode": "auto", "cascade": False},
+        )
+        assert resp_auto.status_code == 202
+        task_id2 = resp_auto.json()["task_id"]
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            t_row = store.one("SELECT status FROM background_tasks WHERE task_id=?", (task_id2,))
+            if t_row and t_row["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.05)
+        assert store.one("SELECT status FROM background_tasks WHERE task_id=?", (task_id2,))["status"] == "completed"
+
+        det_auto = client.get(f"/api/v1/activities/{aid}").json()
+        assert det_auto["treadmill_calibration"]["mode"] == "auto"
+        assert det_auto["treadmill_calibration"]["method"] == "auto_physio"
 

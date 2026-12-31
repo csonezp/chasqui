@@ -40,7 +40,8 @@ from chasqui.db.repositories import Store, enqueue_card
 from chasqui.feishu.render import font_diagnostics
 from chasqui.feishu.sender import Outbox
 from chasqui.feishu.ws_listener import Listener
-from chasqui.fit.split_cache import refresh_legacy_splits
+from chasqui.fit.split_cache import backfill_legacy_treadmill_activities, refresh_legacy_splits
+from chasqui.fit.treadmill import validate_treadmill_calibration
 from chasqui.garmin.dedup import digest
 from chasqui.garmin.password_auth import PasswordAuth
 from chasqui.garmin.personal_api import PersonalAPI, check_gate
@@ -58,6 +59,7 @@ from chasqui.server.analytics import (
     resolve_conflict,
     resolve_discipline_profile,
     sync_profile_reference,
+    treadmill_calibration_info,
 )
 from chasqui.server.auth import COOKIE_NAME, SESSION_TTL_S, AuthManager
 from chasqui.server.backup import MAX_BACKUP_UPLOAD, SAFETY_FREE_BYTES, BackupService
@@ -102,6 +104,20 @@ class Probe(Model):
 
 class TypeChange(Model):
     subtype: Literal["road_run", "track_run", "trail_run", "treadmill_run", "other_run"]
+
+
+class TreadmillSegmentInput(Model):
+    speed_kmh: float = Field(ge=3.0, le=26.0)
+    distance_m: float | None = Field(default=None, gt=0, le=100000)
+    start_s: float | None = Field(default=None, ge=0)
+    end_s: float | None = Field(default=None, gt=0)
+
+
+class TreadmillCalibrationUpdate(Model):
+    mode: Literal["auto", "distance_segments", "time_segments"]
+    segments: list[TreadmillSegmentInput] = Field(default_factory=list, max_length=40)
+    total_distance_m: float | None = Field(default=None, gt=0, le=200000)
+    cascade: bool = False
 
 
 class ConflictAction(Model):
@@ -188,6 +204,10 @@ def create_app(directory=None, web_dir=None):
             for partial in (files.root / "uploads_tmp").glob("*.part"):
                 partial.unlink(missing_ok=True)
             backup.cleanup_stale(startup=True)
+            try:
+                backfill_legacy_treadmill_activities(store)
+            except Exception:
+                logging.getLogger(__name__).warning("legacy treadmill backfill skipped on startup")
             manager.start()
             sender.start()
             listener.start()
@@ -743,16 +763,34 @@ def create_app(directory=None, web_dir=None):
     @app.get(PREFIX + "/activities/{identity}")
     def detail(identity: str):
         row = store.one(
-            f"""SELECT {ACTIVITY_FIELDS},a.calibration_log_json,a.series_precision,m.calibration_version,m.metrics_json FROM activities a
+            f"""SELECT {ACTIVITY_FIELDS},a.calibration_log_json,a.series_precision,a.summary_json,m.calibration_version,m.metrics_json FROM activities a
             JOIN activity_metrics m ON m.activity_id=a.activity_id AND m.is_current=1 LEFT JOIN activity_evaluations e
             ON e.activity_id=a.activity_id AND e.is_current=1 WHERE a.activity_id=?""",
             (identity,),
         )
         if not row:
             raise PublicError("活动不存在", 404)
+        summary_data = json.loads(row.pop("summary_json"))
         row["calibration_log"] = json.loads(row.pop("calibration_log_json"))
         row["metrics"] = json.loads(row.pop("metrics_json"))
-        refresh_legacy_splits(store, identity, row.pop("calibration_version"), row["metrics"])
+        cal_ver = row.pop("calibration_version")
+        prev_sv = row["metrics"].get("splits_version") or 0
+        refresh_legacy_splits(store, identity, cal_ver, row["metrics"])
+        if row["run_subtype"] == "treadmill_run" and prev_sv < (row["metrics"].get("splits_version") or 0):
+            refreshed_log = store.one(
+                "SELECT calibration_log_json FROM activities WHERE activity_id=?", (identity,)
+            )
+            if refreshed_log:
+                row["calibration_log"] = json.loads(refreshed_log["calibration_log_json"])
+        if row["run_subtype"] == "treadmill_run":
+            saved_tcal = summary_data.get("treadmill_calibration")
+            active_tcal = row["metrics"].get("treadmill_calibration")
+            row["treadmill_calibration"] = {
+                "mode": (saved_tcal or {}).get("mode", "auto") if isinstance(saved_tcal, dict) else "auto",
+                "method": (active_tcal or {}).get("method") if isinstance(active_tcal, dict) else None,
+                "active": active_tcal,
+                "saved": saved_tcal if isinstance(saved_tcal, dict) else {"mode": "auto"},
+            }
         cal_runs = {
             c["scoring_run_id"]
             for c in store.rows(
@@ -877,6 +915,32 @@ def create_app(directory=None, web_dir=None):
     def subtype(identity: str, body: TypeChange):
         detail(identity)
         return manager.submit("single", {"activity_id": identity, "subtype_override": body.subtype})
+
+    @app.get(PREFIX + "/activities/{identity}/treadmill-calibration")
+    def get_treadmill_calibration(identity: str):
+        return treadmill_calibration_info(store, identity)
+
+    @app.patch(PREFIX + "/activities/{identity}/treadmill-calibration", status_code=202)
+    def patch_treadmill_calibration(identity: str, body: TreadmillCalibrationUpdate):
+        item = detail(identity)
+        if item["run_subtype"] != "treadmill_run":
+            raise PublicError("仅支持跑步机记录使用分段时速校准", 409)
+        if item["status"] in {"ignored_short", "conflict", "error"}:
+            raise PublicError("当前活动状态不支持分段校准", 409)
+        try:
+            normalized = validate_treadmill_calibration(
+                body.model_dump(mode="json", exclude={"cascade"}),
+                duration_s=item["moving_duration_s"],
+            )
+        except (ValueError, TypeError) as exc:
+            raise PublicError(str(exc), 422) from None
+        return manager.submit(
+            "range_replay" if body.cascade else "single",
+            {
+                "activity_id": identity,
+                "treadmill_calibration_override": normalized,
+            },
+        )
 
     @app.get(PREFIX + "/feishu/ws/status")
     def ws():

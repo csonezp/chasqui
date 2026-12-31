@@ -4,7 +4,7 @@ import math
 
 from chasqui.fit.features import gap_speed
 
-SPLITS_VERSION = 3
+SPLITS_VERSION = 4
 
 
 def _strip_indoor_terminal_jump(points):

@@ -36,6 +36,7 @@ import {
   useData,
 } from "../api";
 import { FitTelemetryChart } from "../components/Charts";
+import { TreadmillCalibrationPanel } from "../components/TreadmillCalibrationPanel";
 import {
   ActivityIcon,
   AlertCircleIcon,
@@ -116,6 +117,7 @@ export default function ActivityDetail({
   const [pendingSubtype, setPendingSubtype] = useState("");
   const [cascade, setCascade] = useState(false);
   const [showMobileActions, setShowMobileActions] = useState(false);
+  const [showTreadmillCal, setShowTreadmillCal] = useState(false);
   const [splitsExpanded, setSplitsExpanded] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [confirmState, setConfirmState] = useState<{
@@ -137,6 +139,7 @@ export default function ActivityDetail({
       setPaceMode(trailDefault ? "gap" : "pace");
       setSplitsPaceMode("pace");
       setDimView("auto");
+      setShowTreadmillCal(false);
     }
   }, [data?.activity_id, data?.run_subtype]);
 
@@ -1328,13 +1331,47 @@ export default function ActivityDetail({
         <section className="surface-card p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-ink">每公里分段明细（Splits）</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-ink">每公里分段明细（Splits）</h2>
+                {data.run_subtype === "treadmill_run" && data.treadmill_calibration && (
+                  <StatusPill
+                    tone={
+                      data.treadmill_calibration.mode !== "auto"
+                        ? "coral"
+                        : data.treadmill_calibration.method === "auto_physio"
+                          ? "info"
+                          : "neutral"
+                    }
+                  >
+                    {data.treadmill_calibration.mode !== "auto"
+                      ? "手动分段校准"
+                      : data.treadmill_calibration.method === "auto_physio"
+                        ? "生理先验自动纠偏"
+                        : "总距等比校准"}
+                  </StatusPill>
+                )}
+              </div>
               <p className="text-xs text-ink-subtle">
                 实际配速按本段计时和距离计算。GAP 是按坡度估算的平地等效配速，上坡时通常比实际配速快。
                 {(metrics?.splits_version ?? 0) < 2 && " 这条旧记录缺少可恢复的完整分段，实际配速可能偏快。"}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {data.run_subtype === "treadmill_run" &&
+                !["conflict", "ignored_short"].includes(data.status) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTreadmillCal((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                      showTreadmillCal
+                        ? "border-road bg-road-soft text-road"
+                        : "border-slate-200 bg-white text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    <SlidersIcon size={12} />
+                    {showTreadmillCal ? "收起分段校准" : "分段时速校准"}
+                  </button>
+                )}
               {hasGapCol && (
                 <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-medium">
                   <button
@@ -1366,6 +1403,14 @@ export default function ActivityDetail({
               </span>
             </div>
           </div>
+
+          {data.run_subtype === "treadmill_run" && showTreadmillCal && (
+            <TreadmillCalibrationPanel
+              activityId={id}
+              command={command}
+              onClose={() => setShowTreadmillCal(false)}
+            />
+          )}
 
           {/* Mobile Splits Visual List (< sm, compact with expand toggle for long runs) */}
           <div className="sm:hidden divide-y divide-slate-100">
