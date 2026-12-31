@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Field, model_serializer, model_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
 
 from chasqui.config import Model
 
@@ -77,6 +77,13 @@ class OverallItraIndex(Model):
     sample_count_36m: int = Field(default=0, ge=0)
     source: Literal["model_only", "hybrid", "race_anchored"]
     category_scores: dict[str, int]
+
+    @field_validator("category_scores", mode="before")
+    @classmethod
+    def _drop_null_category_scores(cls, value):
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if v is not None}
+        return value
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):

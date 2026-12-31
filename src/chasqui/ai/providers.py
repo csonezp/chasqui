@@ -20,6 +20,9 @@ BINARIES = {"antigravity": "agy", "codex": "codex", "traecli": "traecli"}
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_STRICT_MAP_KEYS = {"category_scores": ("20k", "30k", "50k", "100k")}
+_STDERR_TAIL_BYTES = 8192
+_STDERR_TAIL_CHARS = 1500
 LOCAL_ALGO_PRESET_INFO = (
     ("balanced_v1", "综合标准模型（默认）", "路跑五维（25/25/25/10/15）与越野五维（35/20/15/20/10）1:1 均衡适配"),
     ("endurance_focus", "耐力与长距离导向", "提高路跑耐力（30%）与越野山地耐力（25%）权重，适合全马与长距离越野备赛"),
@@ -65,6 +68,51 @@ def _clean_terminal_lines(text: str) -> list[str]:
         if cleaned:
             lines.append(cleaned)
     return lines
+
+
+def _strict_cli_output_schema(contract: dict) -> dict:
+    """Ensure JSON Schema satisfies OpenAI strict structured-output constraints."""
+
+    def walk(node, field_name: str | None = None):
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key == "properties" and isinstance(value, dict):
+                out[key] = {prop: walk(schema, prop) for prop, schema in value.items()}
+            else:
+                out[key] = walk(value)
+        if (
+            out.get("type") == "object"
+            and "properties" not in out
+            and isinstance(out.get("additionalProperties"), dict)
+            and field_name in _STRICT_MAP_KEYS
+        ):
+            keys = _STRICT_MAP_KEYS[field_name]
+            val_type = out["additionalProperties"].get("type", "integer")
+            out["properties"] = {k: {"type": [val_type, "null"]} for k in keys}
+            out["required"] = list(keys)
+            out["additionalProperties"] = False
+        elif out.get("type") == "object" and isinstance(out.get("properties"), dict):
+            out["additionalProperties"] = False
+            out["required"] = list(out["properties"].keys())
+        return out
+
+    return walk(contract)
+
+
+def _read_stderr_tail(stream) -> str | None:
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    if size <= 0:
+        return None
+    stream.seek(max(0, size - _STDERR_TAIL_BYTES))
+    text = ANSI_RE.sub("", stream.read().decode("utf-8", errors="replace")).strip()
+    if not text:
+        return None
+    return text[-_STDERR_TAIL_CHARS:]
 
 
 def _infer_effort_from_model_id(model_id: str, allowed: tuple[str, ...]) -> str | None:
@@ -632,7 +680,8 @@ class Executor:
         with tempfile.TemporaryDirectory(dir=self.store.files.root / "uploads_tmp") as folder:
             root = Path(folder)
             schema_path = root / "schema.json"
-            schema_path.write_text(dump(contract))
+            cli_contract = _strict_cli_output_schema(contract) if name in {"traecli", "codex"} else contract
+            schema_path.write_text(dump(cli_contract))
             output = root / "final.json"
             effort = config.get("reasoning_effort") or ""
             extra = list(config.get("extra_args", []))
@@ -735,14 +784,14 @@ class Executor:
                     "--",
                     *argv,
                 ]
-            with tempfile.TemporaryFile() as stdout:
+            with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
                 process = subprocess.Popen(
                     argv,
                     cwd=cwd,
                     env=env,
                     stdin=subprocess.PIPE,
                     stdout=stdout,
-                    stderr=subprocess.DEVNULL,
+                    stderr=stderr,
                     start_new_session=True,
                 )
                 try:
@@ -753,6 +802,10 @@ class Executor:
                     raise PublicError("AI 调用超时", 504) from None
                 finally:
                     log.transport_status["exit_code"] = process.returncode
+                    if (process.returncode or (name != "antigravity" and not output.is_file())) and (
+                        tail := _read_stderr_tail(stderr)
+                    ):
+                        log.transport_status["stderr_tail"] = tail
                     if name != "antigravity" and output.is_file():
                         with output.open("rb") as reply:
                             log.response(reply)

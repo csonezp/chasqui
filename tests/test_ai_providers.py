@@ -321,3 +321,64 @@ def test_capabilities_endpoint_caching(tmp_path, monkeypatch):
         assert r3.status_code == 200
         assert r3.json()["cached"] is False
         assert counter.read_text() == "2"
+
+
+def test_traecli_receives_strict_output_schema_and_accepts_null_category_scores(store, tmp_path, monkeypatch):
+    binary = tmp_path / "traecli"
+    captured = tmp_path / "schema_seen.json"
+    payload = evaluation()
+    payload["overall_scores_update"]["itra_index"] = {
+        "score": 480,
+        "range_low": 460,
+        "range_high": 500,
+        "tier_label_zh": "进阶",
+        "model_score": 480,
+        "source": "model_only",
+        "category_scores": {"20k": 490, "30k": 480, "50k": None, "100k": None},
+    }
+    binary.write_text(
+        f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+        f"Path({str(captured)!r}).write_bytes(Path(sys.argv[sys.argv.index('--output-schema')+1]).read_bytes())\n"
+        f"Path(sys.argv[sys.argv.index('-o')+1]).write_text({dump(payload)!r})\n"
+    )
+    binary.chmod(0o700)
+    monkeypatch.setenv("CHASQUI_TRAECLI_BIN", str(binary))
+
+    config = store.settings("ai")["providers"]["traecli"]
+    result = Executor(store).call("traecli", config, "合成样例", SingleEvaluationOutput)
+    assert result.overall_scores_update.itra_index.category_scores == {"20k": 490, "30k": 480}
+
+    schema_seen = json.loads(captured.read_bytes())
+
+    def check_strict(node):
+        if isinstance(node, list):
+            for item in node:
+                check_strict(item)
+        elif isinstance(node, dict):
+            if node.get("type") == "object":
+                assert node.get("additionalProperties") is False
+                assert "properties" in node
+                assert set(node.get("required") or []) == set(node["properties"].keys())
+            for value in node.values():
+                check_strict(value)
+
+    check_strict(schema_seen)
+
+
+def test_cli_failure_records_stderr_tail(store, tmp_path, monkeypatch):
+    binary = tmp_path / "traecli"
+    binary.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        "sys.stderr.write('ERROR Trae chat error: Invalid parameter (4061)\\n')\n"
+        "sys.exit(1)\n"
+    )
+    binary.chmod(0o700)
+    monkeypatch.setenv("CHASQUI_TRAECLI_BIN", str(binary))
+
+    config = store.settings("ai")["providers"]["traecli"]
+    with pytest.raises(PublicError):
+        Executor(store).call("traecli", config, "合成样例", SingleEvaluationOutput)
+    result_path, = (store.files.root / "logs/llm").rglob("result.json")
+    result = json.loads(result_path.read_bytes())
+    assert result["exit_code"] == 1
+    assert "4061" in result["stderr_tail"]
